@@ -37,6 +37,8 @@ signal hw_message(msg: Dictionary)
 ## starts between instructions, so the machine did not change (picosim/server.py
 ## cmd_set_machine).  {machine, insn, done, total}
 signal machine_waiting(msg: Dictionary)
+## Inside a datapath block (picosim/inside.py): gates and truth table for one bit.
+signal inside_received(data: Dictionary)
 
 var tcp := StreamPeerTCP.new()
 var port := 0
@@ -146,6 +148,8 @@ func _handle(msg: Variant) -> void:
 			load_failed.emit(msg["path"], msg["message"], msg.get("errors", []))
 		"machine_wait":
 			machine_waiting.emit(msg)
+		"inside":
+			inside_received.emit(msg)
 		"serial_ports":
 			serial_ports_listed.emit(msg["ports"])
 		"flash_done":

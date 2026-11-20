@@ -85,7 +85,7 @@ SIM_COMMANDS = frozenset({
     'use_last_build', 'reload', 'step_cycle', 'step_insn', 'run', 'step_back', 'goto',
     'set_options', 'run_to_main', 'step_over', 'set_machine', 'set_speed', 'pause', 'set_bp',
     'clear_bp', 'toggle_bp', 'set_reg', 'set_flag', 'write_mem', 'view_mem', 'gpio_set',
-    'console_input', 'state', 'perf', 'heat', 'heat_baseline', 'walkthrough',
+    'console_input', 'state', 'perf', 'heat', 'heat_baseline', 'walkthrough', 'inside',
     'pipe_walkthrough', 'set_mode', 'hw_info', 'hw_discover_status', 'hw_discover_detail',
     'hw_discover_open_case'})
 FILE_COMMANDS = frozenset({'load', 'set_settings', 'heat_export', 'hw_export'})
@@ -112,6 +112,7 @@ ARG_TYPES = {
     'hw_discover_flash': {'campaign': _TEXT, 'action': _TEXT, 'index': _NUM},
     'hw_discover_open_case': {'campaign': _TEXT, 'index': _NUM},
     'console_input': {'text': _TEXT},
+    'inside': {'block': _TEXT, 'bit': _NUM, 'cycle': _NUM, 'what_if': _NUM},
 }
 
 
@@ -195,6 +196,7 @@ class Server:
         self.last_frame = 0.0
         self.waiting_input = False
         self.history = []          # cycles of the current / last instruction
+        self.insn_snap = None      # explain.snap of the machine when that instruction began
         self.changed = set()       # names changed by the last user action
         self.writer = {}           # name -> address of the instruction that changed it
         self.action = 'step'       # what the last user action was (see _begin_action)
@@ -228,6 +230,7 @@ class Server:
         self.out_text = ''           # what the program printed since it was loaded
         self.challenge = None        # the program's @ Expect checks (picosim/challenge.py)
         self.check_results = None    # their results once the program has halted
+        self.stretch_counts = None   # the run's own-code counts for @ Stretch goals (challenge.measure)
         self.heat_overview = heat.Overview()   # coarse heat-map samples past the trace's end
         self.watch_next = 0.0
         # "Explain this step": the machine before the last user action, what
@@ -251,7 +254,7 @@ class Server:
         self.rev = 0
         self.saved = ''
         self.stale = None
-        self.symbols = {}            # label name -> address, for the challenge's mem32 checks
+        self.symbols = {}            # label name -> address, for the challenge's memory checks
         self.walk_job = None         # a walkthrough being sent a page at a time (poll_walk)
 
     # ── transport ────────────────────────────────────────────────────────────
@@ -477,6 +480,7 @@ class Server:
             'history': self.history,
             'changed': sorted(self.changed),
             'checks': self._checks(),
+            'stretch': self._stretch(),
             'changed_by': {n: a for n, a in self.writer.items() if n in self.changed},
             'action': self.action,
             'mem_changed': sorted(self.mem_changed),
@@ -515,14 +519,31 @@ class Server:
     def _checks(self):
         """The challenge's results once the program has finished (not after a
         fault), else None.  Worked out once per halt; Step back clears them.
-        A mem32 check reads SRAM without running anything."""
+        A memory check (mem8 / mem16 / mem32) reads SRAM without running
+        anything; a flags check reads the final N, Z, C and V."""
         c = self.core
         if not (self.challenge and c.halted and self.fault is None and self.mode == 'sim'):
             self.check_results = None
         elif self.check_results is None:
-            peek = lambda a: int.from_bytes(c.get_mem_slice(a, 4), 'little')
-            self.check_results = challenges.run(self.challenge, c.regs, self.out_text, self.symbols, peek)
+            peek = lambda a, n: int.from_bytes(c.get_mem_slice(a, n), 'little')
+            flags = {f: getattr(c, f) for f in 'NZCV'}
+            self.check_results = challenges.run(self.challenge, c.regs, self.out_text, self.symbols, peek, flags)
+            self.stretch_counts = None
+            if self.challenge.get('stretch') and all(r['ok'] for r in self.check_results):
+                g = self.prog.cpu.gpio
+                self.stretch_counts = challenges.measure(c.profile(), challenges.code_bytes(self.prog.sections),
+                                                         g.input_reads if g is not None else 0)
         return self.check_results
+
+    def _stretch(self):
+        """The challenge's Stretch goals (challenge.stretch): listed until
+        the program halts normally with every Expect line passed, then
+        scored on the program's own code (never the OS), or not scored when
+        the run read input.  None without Stretch lines."""
+        if not (self.challenge and self.challenge.get('stretch')):
+            return None
+        results = self._checks()
+        return challenges.stretch(self.challenge, results, self.stretch_counts if results else None)
 
     def os_steps(self):
         """Instructions run inside the built-in OS so far (its start-up and
@@ -603,7 +624,8 @@ class Server:
                    'regions': self.regions(), 'uses_io': uses_io,
                    'challenge': self.challenge and {'task': self.challenge['task'],
                                                     'checks': [t for t, _ in self.challenge['checks']],
-                                                    'hint': self.challenge.get('hint', '')},
+                                                    'hint': self.challenge.get('hint', ''),
+                                                    'stretch': [t for t, _ in self.challenge.get('stretch', [])]},
                    'rev': self.rev, 'saved': self.saved,
                    # every label, data ones too, for the Memory tab's Go to box
                    'labels': {**{name: addr for addr, name in p.sym_map.items()},
@@ -800,6 +822,8 @@ class Server:
             self.waiting_input = True
             return False
         self.waiting_input = False
+        if not c.in_insn:              # the machine as this instruction begins (Inside views)
+            self.insn_snap = explain.snap(c)
         try:
             info = c.step_cycle()
         except (RuntimeError, SimulatorError) as e:
@@ -976,7 +1000,7 @@ class Server:
         self.boot_steps = 0
         self.keys_used, self.journal, self.out_text = [], [], ''
         self.mem_notes = {}
-        self.challenge, self.check_results = None, None
+        self.challenge, self.check_results, self.stretch_counts = None, None, None
         challenge_error = None
         try:
             with open(path, encoding='utf-8', errors='replace') as f:
@@ -1001,9 +1025,9 @@ class Server:
             self.console(f"[loaded {os.path.basename(path)}{note}]\n", 'system')
         if challenge_error:
             self.console(f"[the challenge in this file cannot be checked: {challenge_error}]\n", 'system')
-        for name in (challenges.labels(self.challenge) if self.challenge else []):
+        for kind, name in (challenges.label_checks(self.challenge) if self.challenge else []):
             if name not in self.symbols:
-                self.console(f"[the challenge checks mem32[{name}], but this program has no label "
+                self.console(f"[the challenge checks {kind}[{name}], but this program has no label "
                              f"called {name}]\n", 'system')
         self.send_state()
 
@@ -1480,6 +1504,32 @@ class Server:
         self._begin_action('edit')
         self.mem_changed = set(range(addr, addr + len(data)))
         self.send_state()
+
+    def cmd_inside(self, msg):
+        """The Inside view of a datapath block for the cycle on the diagram
+        (picosim/inside.py): {block, bit?, cycle?}."""
+        from . import inside
+        block = msg.get('block')
+        if block not in inside.BLOCKS:
+            return self.send({'type': 'inside', 'block': block, 'ok': False,
+                              'why': 'There is no Inside view for this block yet.'})
+        c = self.core
+        probes = []
+        if c is not None and self.history and self.insn_snap is not None:
+            rd = {1: c.read8, 2: c.read16, 4: c.read32}
+            probes, model = inside.replay(self.insn_snap, self.history, lambda a, n: rd[n](a))
+            # the replay must end where the machine is, or it shows nothing
+            dp = c.datapath
+            if (model.rf.r[:15] != list(c.regs)[:15] or
+                    any(getattr(model, k).value != dp[n] for k, n in
+                        (('mar', 'MAR'), ('mdr', 'MDR'), ('ir', 'IR'), ('alu_a', 'ALU_A'),
+                         ('alu_b', 'ALU_B')))):
+                probes = []
+        v = inside.view(block, probes, self.history, msg.get('cycle'), msg.get('bit'),
+                        msg.get('what_if'))
+        if not probes and c is not None and self.history:
+            v['why'] = 'Step a cycle (F11) or an instruction to look inside this block.'
+        self.send({'type': 'inside', **v})
 
     def cmd_view_mem(self, msg):
         self.hexview = (int(msg['addr']) & 0xFFFFFFFF, int(msg.get('len', HEX_DEFAULT[1])))

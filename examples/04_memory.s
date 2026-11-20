@@ -1,7 +1,7 @@
 @ Title: Add up a list in memory
 @ About: Loads four numbers from memory with LDR, adds them up, and stores the total with STR.
 @ Level: 2
-@
+@ Chapter: 8 (also 9, 7)
 @ What to watch
 @   The numbers are stored in memory, not in registers. LDR copies a word
 @   (4 bytes) from memory into a register; STR copies one back.

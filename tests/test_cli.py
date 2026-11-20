@@ -133,6 +133,24 @@ class CheckCommandTest(_BuildDir):
             self.assertEqual('Challenge passed' in out, passes, out)
 
 
+    def test_flags_and_sized_memory_checks(self):
+        try:
+            from tests.test_friction import SIZED
+        except ImportError:
+            from test_friction import SIZED
+        for src, passes in ((SIZED, True), (SIZED.replace('cmp r0, r0', 'cmp r0, #1'), False)):
+            p = os.path.join(self.tmp, 'sized.s')
+            with open(p, 'w') as f:
+                f.write(src)
+            s = self.session(p)
+            self.said(s.execute)
+            out = self.said(s.check)
+            self.assertEqual('Challenge passed' in out, passes, out)
+            self.assertIn('pass  mem8[b] = 200: b (0x20000000) holds 200', out)
+            self.assertIn('pass  mem16[h] = -2', out)
+            self.assertIn('flags NZCV = 0110: the flags are NZCV = ' + ('0110' if passes else '1010'), out)
+
+
 class BatchOutputTest(_BuildDir):
     def test_stdout_is_only_the_program(self):
         r = self.cli('--run', os.path.join(EX, '01_hello.s'))

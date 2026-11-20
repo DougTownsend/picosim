@@ -265,7 +265,19 @@ the GUI starts the backend and makes the secret itself.
 With no program loaded, picosim opens on a welcome page listing the example
 programs in [examples/](examples/). One click opens one, starting with
 `01_hello.s`. Each example begins with comments that say what it does and
-what to watch. The toolbar's **Examples** menu opens them later too.
+what to watch, and an `@ Chapter: 10 (also 6, 7)` line naming the textbook
+chapter it goes with (and the others it touches). The welcome page and the
+toolbar's **Examples** menu show the chapter, and the guide's examples page
+lists them in the book's order:
+
+| Ch. | Example | Level |
+|---|---|---|
+| 2 | `09_watch_alu.s`: carry vs overflow in the flags | 1 |
+| 5 | `01_hello.s`, `02_add.s` | 1 |
+| 8 | `04_memory.s`; `10_bytes_words.s`: little-endian bytes, LDRB/LDRSB/LDRH, alignment | 2 |
+| 10 | `03_count_loop.s` (Level 1), `06_echo.s` | 2 |
+| 11 | `07_function.s` | 2 |
+| 12 | `05_blink_led.s`, `08_button_led.s` | 2 |
 
 Clicking an example's title runs it as it is, with no editor. Its **Edit my
 copy** button saves the student's own copy in `Documents/picosim` (only the

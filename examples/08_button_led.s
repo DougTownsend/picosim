@@ -1,7 +1,7 @@
 @ Title: Buttons and LEDs
 @ About: Finds which pins your LEDs and buttons are on, then lights an LED while you hold a button.
 @ Level: 2
-@
+@ Chapter: 12 (also 11, 8)
 @ This program does two jobs. Pick one with Settings (top left, next to
 @ Reload) -> FIND_PINS, then "Apply and reload":
 @

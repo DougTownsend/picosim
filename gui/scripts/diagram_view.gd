@@ -49,6 +49,7 @@ var C_GLOW_HEAD: Color
 var C_SEL: Color
 
 const ComponentInfo := preload("res://scripts/component_info.gd")
+const InsideView := preload("res://scripts/inside_view.gd")
 const HeatOverlay := preload("res://scripts/heat_overlay.gd")
 const HelpButton := preload("res://scripts/help_button.gd")
 
@@ -197,6 +198,13 @@ const CTRLS := {
 }
 
 var cycle: Dictionary = {}
+var inside_toggle: Button
+var inside_bits: HBoxContainer
+var inside_bit: SpinBox
+var inside_view: Control
+var inside_scroll: ScrollContainer   # the gates scroll when the card is shorter than they are
+var _what_if := -1                   # the truth-table row clicked (what if), -1: this cycle
+var _demo_what_if := -1              # --inside-what-if N (screenshots)
 var st: Dictionary = {}
 var values: Dictionary = {}      # register/datapath values after the shown cycle
 var font: Font
@@ -303,6 +311,100 @@ func _build_card() -> void:
 	card_text.add_theme_font_size_override("bold_font_size", 14)
 	card_text.add_theme_font_size_override("mono_font_size", 13)
 	v.add_child(card_text)
+	# "Inside this block": the block's gates for one bit, live (Stage 3)
+	inside_toggle = Button.new()
+	inside_toggle.text = "Inside: show the gates ▸"
+	inside_toggle.toggle_mode = true
+	inside_toggle.focus_mode = Control.FOCUS_NONE
+	inside_toggle.tooltip_text = "What this block is made of: its gates for one bit, with this cycle's values, and its truth table (textbook Chapter 3)"
+	inside_toggle.toggled.connect(_on_inside_toggled)
+	v.add_child(inside_toggle)
+	inside_bits = HBoxContainer.new()
+	var bl := Label.new()
+	bl.text = "Bit"
+	inside_bits.add_child(bl)
+	inside_bit = SpinBox.new()
+	inside_bit.min_value = 0
+	inside_bit.max_value = 31
+	inside_bit.tooltip_text = "Which of the 32 bits to draw (each bit is its own copy of these gates)"
+	inside_bit.value_changed.connect(func(b): _ask_inside(int(b)))
+	inside_bits.add_child(inside_bit)
+	v.add_child(inside_bits)
+	inside_view = InsideView.new()
+	inside_view.mono = mono
+	inside_view.row_clicked.connect(func(r: int):
+		_what_if = r
+		_ask_inside(int(inside_bit.value), true))
+	inside_view.back_to_now.connect(func(): _ask_inside(int(inside_bit.value)))
+	inside_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inside_scroll = ScrollContainer.new()
+	inside_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	inside_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	inside_scroll.add_child(inside_view)
+	v.add_child(inside_scroll)
+	Backend.inside_received.connect(_on_inside)
+	var uargs := OS.get_cmdline_user_args()
+	if "--show-inside" in uargs:   # screenshots: open with the gates shown
+		inside_toggle.set_pressed_no_signal(true)
+	var wi := uargs.find("--inside-what-if")
+	if wi >= 0 and wi + 1 < uargs.size():
+		_demo_what_if = int(uargs[wi + 1])
+	_show_inside_controls()
+
+
+func _show_inside_controls() -> void:
+	var has := InsideView.BLOCKS.has(selected_id)
+	inside_toggle.visible = has
+	var on := has and inside_toggle.button_pressed
+	inside_bits.visible = on
+	inside_view.visible = on
+	inside_scroll.visible = on
+	# the gates get the card's spare height; the text above keeps a few lines
+	card_text.size_flags_vertical = Control.SIZE_FILL if on else Control.SIZE_EXPAND_FILL
+	inside_toggle.text = "Inside: hide the gates ▾" if on else "Inside: show the gates ▸"
+	# keep the card's own title and summary visible above the gates
+	card_text.custom_minimum_size.y = 110.0 * text_scale if on else 0.0
+
+
+func _on_inside_toggled(_on: bool) -> void:
+	_show_inside_controls()
+	if inside_view.visible:
+		inside_view.show_data({})
+		_ask_inside(-1)
+	_layout_card()
+
+
+## Ask the backend for the Inside view (bit -1: let it pick the bit where
+## the inputs differ).  Anything but a row click (a step, another bit or
+## block, Back to now) ends a what-if.
+func _ask_inside(bit: int, what_if := false) -> void:
+	if not what_if:
+		_what_if = -1
+	if not inside_view.visible:
+		return
+	var m := {"block": selected_id}
+	if bit >= 0:
+		m["bit"] = bit
+	if _what_if >= 0:
+		m["what_if"] = _what_if
+	Backend.send("inside", m)
+
+
+func _on_inside(d: Dictionary) -> void:
+	if str(d.get("block", "")) != selected_id or not inside_view.visible:
+		return
+	if d.get("ok", false) and _demo_what_if >= 0:   # screenshots: as if row N was clicked
+		_what_if = _demo_what_if
+		_demo_what_if = -1
+		_ask_inside(int(d["bit"]), true)
+	if d.get("ok", false):
+		inside_bit.max_value = int(d.get("width", 32)) - 1
+		inside_bit.set_value_no_signal(int(d["bit"]))
+	inside_view.show_data(d)
+	# a tri-state buffer's card: keep its "This cycle" line in view above the gates
+	if GATES.has(selected_id) and inside_view.visible:
+		card_text.scroll_to_line(maxi(0, card_text.get_line_count() - 1))
+	_layout_card()
 
 
 ## Open the info card for a component id (a BOXES or GATES key, or "bus");
@@ -325,6 +427,8 @@ func select_component(id: String) -> void:
 			names[k] = GATES[k][1]
 		card_text.text = ComponentInfo.bbcode(id, names, roundi(17 * text_scale)) + _live_status(id)
 		card_text.scroll_to_line(0)
+		_show_inside_controls()
+		_ask_inside(-1)
 		_layout_card()
 		# the text's height is known once it has been laid out at the card's width
 		await get_tree().process_frame
@@ -366,7 +470,17 @@ func _layout_card() -> void:
 		return
 	var w := minf(clampf(size.x * 0.42, 280.0 * text_scale, 480.0 * text_scale), size.x - 16.0)
 	var chrome := 58.0 * text_scale
-	var h := minf(card_text.get_content_height() + chrome, size.y - 16.0)
+	var extra := 0.0
+	if inside_toggle and inside_toggle.visible:
+		extra += 34.0
+		if inside_view.visible:   # the gates first: the text above them scrolls
+			extra += 36.0 + inside_view.custom_minimum_size.y
+	var text_h := card_text.get_content_height()
+	if extra > 100.0:
+		text_h = minf(text_h, 120.0 * text_scale)
+	var h := minf(text_h + chrome + extra, size.y - 16.0)
+	if inside_view and inside_view.visible:
+		h = size.y - 16.0          # the gates are tall: use the diagram's height, they scroll in it
 	h = maxf(h, minf(200.0, size.y - 16.0))
 	# put the card on the side away from the selected component
 	var cx := 0.0
@@ -484,6 +598,8 @@ func show_cycle(info: Dictionary) -> void:
 		_start_anim()
 		if GATES.has(selected_id):
 			select_component(selected_id)   # refresh its "This cycle" section
+		elif inside_view and inside_view.visible:
+			_ask_inside(int(inside_bit.value))  # the gates follow the cycle
 	queue_redraw()
 
 

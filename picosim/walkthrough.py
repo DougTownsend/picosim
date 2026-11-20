@@ -7,7 +7,9 @@ cycle in plain words.  Each cycle also carries the machine state right after
 its clock edge, so the GUI can draw the CPU diagram exactly as it looked
 during that cycle.  The copy is made from the program already loaded when
 there is one (Program.clone(): no assembling), so the walkthrough always
-matches what is loaded, even after a save that does not build.
+matches what is loaded, even after a save that does not build.  Each step
+also carries `encoding`, the instruction's bits split into named fields
+(picosim/encoding.py), for the encoding view under the step.
 
 compact_steps() yields the panel's compact rows one at a time without the
 snapshots, so the server can send the first page at once.
@@ -79,6 +81,14 @@ def _sig(info, prefix):
 
 def _has(info, name):
     return name in info['signals']
+
+
+def _encoding(pc, cycles):
+    """The fields of the instruction the cycles ran, from IR and IR2 as
+    they were after its last cycle (picosim/encoding.py)."""
+    from . import encoding
+    dp = cycles[-1]['post']['datapath']
+    return encoding.split(dp['IR'], dp['IR2'], pc)
 
 
 def _join(items):
@@ -281,7 +291,8 @@ class Walkthrough:
         for pc, pre, cycles in self._instructions(not compact):
             text = self.prog.asm_map.get(pc, '???')
             step = {'addr': pc, 'text': text, 'label': self.label(pc),
-                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles), 'cycles': []}
+                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles), 'cycles': [],
+                    'encoding': _encoding(pc, cycles)}
             if compact:
                 regs0 = pre['regs']
                 dp0 = pre['datapath']
@@ -317,7 +328,7 @@ class Walkthrough:
             text = self.prog.asm_map.get(pc, '???')
             step = {'addr': pc, 'text': text, 'label': self.label(pc),
                     'summary': self.summary(text, pre, cycles[-1]['post'], cycles),
-                    'row': row['row'], 'flushes': row['refill'] > 0}
+                    'row': row['row'], 'flushes': row['refill'] > 0, 'encoding': _encoding(pc, cycles)}
             if compact:
                 views = []
                 for u in range(row['start'], row['start'] + row['cycles']):
@@ -659,7 +670,8 @@ def compact(wt):
                 cycles.append({'state': name, 'phase': kind, 'what': '', 'cycle': cy['view'].get('cycle')})
             else:
                 cycles.append({'state': cy['info']['state'], 'phase': cy['info']['phase'], 'what': cy.get('what', '')})
-        step = {'addr': s['addr'], 'text': s['text'], 'label': s['label'], 'summary': s['summary'], 'cycles': cycles}
+        step = {'addr': s['addr'], 'text': s['text'], 'label': s['label'], 'summary': s['summary'], 'cycles': cycles,
+                'encoding': s.get('encoding')}
         if pipe:
             step.update(row=s.get('row', ''), flushes=s.get('flushes', False))
         steps.append(step)

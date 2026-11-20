@@ -1,7 +1,7 @@
 @ Title: Echo what you type
 @ About: Reads keys from the serial console and prints each one back; q stops it.
 @ Level: 2
-@
+@ Chapter: 10 (also 2)
 @ What to watch
 @   getchar waits until you type a key in the serial console, then puts its
 @   ASCII code in R0. Press Run, click in the console and type.

@@ -20,11 +20,15 @@ is thrown away; the student's machine is never touched.
 
 Every detail line carries the lowest Level it is meant for, so the GUI can
 leave out what a Level 1 student has not met yet (clock cycles, encodings).
+An instruction's section (and a clock cycle's) also carries `encoding`: its
+bits split into named fields with the datapath block each one feeds
+(picosim/encoding.py, textbook Ch. 6), shown under More detail from Level 2
+(the blocks from Level 3).
 """
 
 import re
 
-from . import timing
+from . import encoding, timing
 from .cpu import SimulatorError, svc_write_data
 from .memmap import OS_END, SRAM_BASE, STACK_TOP, is_memory, in_os
 from .walkthrough import (REG_NAMES, COND, Walkthrough, h32, h16, _operands, _reg, _imm,
@@ -846,7 +850,8 @@ class Explainer:
         for extra in (self.encoding_line(run, core), self.cycle_line(run), self.pipeline_line(run, core)):
             if extra:
                 detail.append(extra)
-        return {'head': self.head(run.addr, run.text), 'simple': self.say(run), 'detail': detail}
+        return {'head': self.head(run.addr, run.text), 'simple': self.say(run), 'detail': detail,
+                'encoding': encoding.at(core, run.addr)}
 
     def instruction_next(self, run, core):
         """The forecast as a section: what it will do, where the program
@@ -885,7 +890,7 @@ class Explainer:
             if extra:
                 detail.append(extra)
         return {'head': self.head(run.addr, run.text), 'simple': simple, 'goes': goes,
-                'why': self.purpose(run, core), 'detail': detail}
+                'why': self.purpose(run, core), 'detail': detail, 'encoding': encoding.at(core, run.addr)}
 
     def cycle_now(self, info, pre, post, text, core):
         e = self.words.explain(info, pre, post, text)
@@ -899,7 +904,7 @@ class Explainer:
         if sig:
             detail.append([3, "Control signals on: " + sig])
         return {'head': self.head(info['insn_addr'], text) + f"   · cycle {k}{of}",
-                'simple': simple, 'detail': detail}
+                'simple': simple, 'detail': detail, 'encoding': encoding.at(core, info['insn_addr'])}
 
     def cycle_next(self, core):
         st = core.next_state()

@@ -15,7 +15,7 @@ from picosim.timing import is_wide
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, 'examples')
 EXAMPLES = ['01_hello', '02_add', '03_count_loop', '04_memory', '05_blink_led',
-            '06_echo', '07_function', '08_button_led']
+            '06_echo', '07_function', '08_button_led', '09_watch_alu', '10_bytes_words']
 
 
 def run_by_cycles(name, max_cycles=60000, keys='ab\rq'):

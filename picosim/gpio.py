@@ -133,6 +133,10 @@ class GPIO(MemoryBlock):
         self._oe  = 0                       # SIO output-enable bitmask
         self._out = 0                       # SIO output-level bitmask
         self._ext = [None] * NUM_PINS       # external drive: None=Z, True=1, False=0
+        # reads of an input register (GPIO_IN, GPIO_HI_IN, GPIOn_STATUS, INTR,
+        # INTS): a program that reads input is not scored on Stretch goals
+        # (challenge.measure), since its count can change from run to run
+        self.input_reads = 0
         self._ctrl = [0x1F] * NUM_PINS      # IO_BANK0 CTRL (FUNCSEL + overrides)
         # PADS_BANK0 registers (GPIO0-29, then SWCLK and SWD).  The pulls a pin
         # has come from here; _pads_written marks the pins a program has
@@ -398,6 +402,8 @@ class GPIO(MemoryBlock):
     # ── SIO ───────────────────────────────────────────────────────────────────
 
     def _sio_read(self, off):
+        if off in (0x04, 0x08):
+            self.input_reads += 1
         if off == 0x04: return self._gpio_in()
         if off == 0x10: return self._out & _PIN_MASK
         if off == 0x20: return self._oe  & _PIN_MASK
@@ -449,8 +455,11 @@ class GPIO(MemoryBlock):
     def _io_bank0_read(self, off):
         if off < 8 * NUM_PINS:
             pin = off >> 3
+            if off & 7 == 0:
+                self.input_reads += 1
             return self._ctrl[pin] if off & 7 == 4 else self.status(pin) if off & 7 == 0 else 0
         if _INTR <= off < _INTR + 0x10:
+            self.input_reads += 1
             reg = (off - _INTR) >> 2
             return sum(self.intr(i) << 4 * (i % 8) for i in self._pins_of(reg))
         for base, group in _INT_GROUPS.items():
@@ -458,6 +467,7 @@ class GPIO(MemoryBlock):
                 kind, reg = (off - base) >> 4, (off >> 2) & 3
                 if kind < 2:
                     return self._int[group][kind][reg]
+                self.input_reads += 1
                 return sum(self._ints(group, i) << 4 * (i % 8) for i in self._pins_of(reg))
         return 0
 

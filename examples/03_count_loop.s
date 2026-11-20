@@ -1,7 +1,7 @@
 @ Title: Count with a loop
 @ About: Prints 12345 using a loop that compares and branches.
 @ Level: 1
-@
+@ Chapter: 10 (also 6, 7)
 @ What to watch
 @   CMP subtracts two numbers only to set the flags N Z C V; it keeps no
 @   result. BNE ("branch if not equal") jumps back to loop while Z = 0.
@@ -11,6 +11,8 @@
 @ Challenge: Make it count up to 9, printing 123456789.
 @ Expect: output "123456789\n"
 @ Hint: R4 reaches 6, but 6 is never printed: cmp stops the loop first. Which number stops it after 9?
+@ Stretch: instructions <= 51
+@ Stretch: size <= 28
 
         .syntax unified
         .cpu cortex-m0plus

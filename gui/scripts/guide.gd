@@ -508,9 +508,21 @@ func _add_topics() -> void:
 			["[code]@ Expect: output \"…\"[/code]", "Everything the program printed, from start to finish, must be exactly this text. Write it in quotes; [code]\\n[/code] is a new line (what [code]movs r0, #10[/code] + [code]bl putchar[/code] prints)."],
 			["[code]@ Expect: R2 = 7[/code]", "The register's value when the program finishes. R0–R12, SP and LR; the value may be decimal, hex ([code]0x64[/code]), negative ([code]-1[/code]) or a character ([code]'H'[/code])."],
 			["[code]@ Expect: mem32[lb]total] = 150[/code]", "The word stored in memory at a label when the program finishes, so a value only computed in a register does not count. The label must be in SRAM (after [code].data[/code]) and a multiple of 4; [code]mem32[lb]total + 4][/code] is the next word. picosim reads it without running anything."],
+			["[code]@ Expect: mem16[lb]h] = -2[/code]\n[code]@ Expect: mem8[lb]b] = 200[/code]", "The same for a halfword (2 bytes, what [code]strh[/code] stores) or a single byte ([code]strb[/code]). A halfword's address must be a multiple of 2; a byte can be anywhere in SRAM. The value may be negative: [code]-2[/code] means the halfword 0xFFFE."],
+			["[code]@ Expect: flags NZCV = 0110[/code]", "The flags when the program finishes: one 0 or 1 for each letter. Name only the flags that matter, in any order: [code]flags Z = 1[/code], [code]flags CV = 10[/code]. A main that ends with [code]movs r0, #0[/code] always finishes with N = 0 and Z = 1, but it keeps C and V."],
 			["[code]@ Hint: …[/code]", "Shown under the checks after a try that did not pass. Optional."],
+			["[code]@ Stretch: instructions <= 51[/code]\n[code]@ Stretch: size <= 28[/code]\n[code]@ Stretch: datapath cycles <= 400[/code]\n[code]@ Stretch: Pico cycles <= 110[/code]", "An optional optimization goal, one per line, each shown with its own ✓ or ✗ and the number your program reached. Scored only after every Expect line passed and the program finished without a fault."],
 		], 1) + \
-		"Use as many Expect lines as you like; all must pass. Checks run only in the simulator, and not when the program stops with a CPU fault. A line picosim cannot read is reported in the console when the file loads, and the rest of the program still runs.\n"
+		"Use as many Expect lines as you like; all must pass. Checks run only in the simulator, and not when the program stops with a CPU fault. A line picosim cannot read is reported in the console when the file loads, and the rest of the program still runs.\n" + \
+		_sub("Stretch goals") + \
+		"A Stretch goal counts only [b]your own code[/b], never picosim's OS: [code]bl putchar[/code] is one of your instructions, but the [code]svc[/code] and [code]bx lr[/code] inside putchar are not. The count is the same at every level (Level 2's instruction count includes the OS; Level 1's does not).\n" + \
+		_grid(["Goal", "What is counted"], [
+			["[code]instructions[/code]", "Your instructions that ran, from main until it returns."],
+			["[code]size[/code]", "The bytes of your program's code in flash: its .text section, which holds the instructions, their literal pools and any constants stored with the code. Not the OS and not your .data variables. With an instructions goal it shows the trade-off between speed and size: writing a loop out step by step runs fewer instructions but takes more bytes."],
+			["[code]datapath cycles[/code]", "Clock cycles of the teaching multi-cycle datapath, as Level 3's Step cycle counts them. These are not the real chip's cycles."],
+			["[code]Pico cycles[/code]", "The RP2040's Cortex-M0+ timing (datasheet Table 81, matched on a real chip for code in SRAM) with measured peripheral access times. It assumes code in SRAM or a flash-cache hit, and does not count OS calls. A program flashed to a Pico takes longer as a whole (putchar goes over USB, flash can miss its cache), so only the Testing window compares cycles on a board."],
+		], 1) + \
+		"A bare [code]cycles[/code] is refused: say [code]datapath cycles[/code] or [code]Pico cycles[/code]. A program that reads input ([code]getchar[/code], or a GPIO input such as a button) is not scored, because its count changes from run to run.\n"
 	_topic("challenges", "Challenges", chal)
 
 	_section("Assembly basics")
@@ -771,6 +783,8 @@ func _add_topics() -> void:
 		"• The [b]heat tint[/b] behind each box, from cool to hot, shows how much of the run so far that part has been used, and its small label gives its share of all clock cycles. It is on from Level 3; " + _k("View") + " ▸ [b]Heat overlay on the CPU diagram[/b] turns it off and on." + (" The " + _link("heat", "Heat map") + " has the same numbers in full." if Level.at_least(4) else "") + "\n" +
 		"When you step, a glowing pulse travels along the active wires in the order the data flows; a register's yellow caption appears when the pulse reaches it. Its speed follows the speed slider; at high speeds animation is skipped.\n" +
 		_sub("Learning the components") +
+		"[b]Inside a block.[/b] The cards of the muxes (SR2MUX, ADDR1MUX, ADDR2MUX, PCMUX), the address adder, the ALU, the registers (PC, IR, IR2, MAR, MDR), the register file, the bus and each tri-state buffer have an [b]Inside: show the gates[/b] button. It draws what the block is made of, as in textbook Chapter 3: for one bit of the 32, the gates (NOT, AND, OR, XOR and, in the wider muxes, a decoder) with this cycle's 0s and 1s on the wires (a 1 is a thick bright line, a 0 a thin dashed one), and the block's truth table with the current row marked. Pick another bit with [b]Bit[/b]. The ALU's view also shows which unit ALUK picks (its output mux), how subtracting uses the same adder (b through XOR, carry-in 1) and how each flag is made: N is bit 31, Z a NOR of all 32 bits, C the carry out, V the carry into bit 31 XOR the carry out of it. Shifts, MUL and the byte moves stay one box each, as in the textbook. A register shows one D flip-flop with the 2-to-1 mux its load enable drives (load: take D; no load: keep Q); the register file shows its write decoder (DR, ANDed with LD.REG) and its two read muxes; the bus shows every tri-state buffer, on (drives its bit) or off (Z), and why only one may be on. The values are the machine's own: picosim checks the gates against the datapath on every cycle.\n" +
+		"[b]What if.[/b] Click any row of a truth table to see what the gates would do with those inputs. A yellow WHAT IF box says so in words, this cycle's 32-bit values turn grey, and the row the machine is really on keeps its ◀ now mark. " + "[b]Back to now[/b], a step, another bit or another block returns to the machine. Nothing in the CPU changes.\n" +
 		"Hover a block for a one-line summary. [b]Click a block[/b], a tri-state buffer (▲ / ▼) or the bus to open a card explaining what it does, how it works, what it connects to and when it is used; the block and its wires are outlined in [color=" + _c("sel") + "]orange[/color]. Click it again, click empty space, press ✕ or " + _k("Esc") + " to close. The same descriptions are in " + _link("components", "Datapath components") + ".\n" +
 		_walk_help(false))
 
@@ -1062,12 +1076,12 @@ func _summaries() -> Dictionary:
 	d["challenges"] = "Some examples set a [b]challenge[/b]: a small change for you to make, shown in a strip under the toolbar. The example opens in a text editor when you click it: change it there, save it and run the program to the end: the strip turns [color=" + _c("green") + "]green[/color] if your program did it, or lists what is still wrong. Teachers can add their own with [code]@ Challenge:[/code] and [code]@ Expect:[/code] comment lines (see the details)."
 	d["numbers"] = "The CPU stores everything as bits (0s and 1s), and picosim shows them in [b]hexadecimal[/b]: base 16, with the digits 0–9 and A–F and [code]0x[/code] in front. One hex digit is exactly 4 bits, so a 32-bit register is 8 hex digits. For example [code]0x2A[/code] = 2 × 16 + 10 = 42. Hover a register to see its value in decimal and binary too.\n\n" + \
 		"Characters are numbers as well ([b]ASCII[/b]): 'H' is 72 ([code]0x48[/code]) and the digits '0' to '9' are 48 to 57. That is why printing the number 7 needs the character '7': add [code]'0'[/code] (48) before calling putchar."
-	d["instructions"] = "Each line of a program is one [b]instruction[/b]: its name (the mnemonic, such as [code]movs[/code] or [code]adds[/code]) and what it works on (registers such as [code]r0[/code] and constants such as [code]#5[/code]). The Level 1 examples use [code]movs[/code] (put a value in a register), [code]adds[/code] and [code]subs[/code] (add and subtract), [code]cmp[/code] (compare), [code]b[/code] and the conditional branches (jump), [code]bl[/code] (call a function) and [code]push[/code] / [code]pop[/code] (save and restore registers).\n\n" + \
+	d["instructions"] = "Each line of a program is one [b]instruction[/b]: its name (the mnemonic, such as [code]movs[/code] or [code]adds[/code]) and what it works on (registers such as [code]r0[/code] and constants such as [code]#5[/code]). The Level 1 examples use [code]movs[/code] (put a value in a register), [code]adds[/code] and [code]subs[/code] (add and subtract), [code]cmp[/code] (compare), [code]b[/code] and the conditional branches (jump), [code]bl[/code] (call a function) and [code]push[/code] / [code]pop[/code] (save and restore registers); Watch the ALU adds [code]negs[/code], [code]ands[/code] and [code]lsls[/code].\n\n" + \
 		"Two rules avoid most mistakes: write [code]movs[/code], [code]adds[/code] and [code]subs[/code] with the [b]S[/b] on the end, and use registers [b]R0 to R7[/b]. A constant in [code]movs[/code], [code]cmp[/code] or two-register [code]adds[/code] / [code]subs[/code] must be 0 to 255; the three-register form ([code]adds r0, r1, #3[/code]) takes only 0 to 7."
 	d["branches"] = "A program makes decisions in two steps. First an instruction such as [code]cmp r4, #6[/code] compares two numbers and sets the four [b]flags[/b]: N (negative), Z (zero), C (carry) and V (overflow). Then a conditional branch such as [code]bne loop[/code] reads the flags and either jumps to the label or carries on with the next line.\n\n" + \
 		"[code]beq[/code] jumps if the numbers were equal and [code]bne[/code] if they were not; [code]blt[/code], [code]bgt[/code], [code]ble[/code] and [code]bge[/code] compare signed numbers, and [code]blo[/code], [code]bhi[/code], [code]bls[/code] and [code]bhs[/code] unsigned ones. A loop works this way: change a counter, compare it, and branch back while the loop is not finished."
-	d["examples"] = "Three examples for Level 1, opened from " + _k("Examples") + ": [b]Say hello[/b] prints [code]Hi![/code] one letter at a time ([code]movs[/code] and [code]bl putchar[/code]), [b]Add two numbers[/b] adds 3 and 4 and prints 7, and [b]Count with a loop[/b] prints [code]12345[/code] with a loop ([code]cmp[/code] and [code]bne[/code]). Each file starts with a comment that says what to watch.\n\n" + \
-		"Step through each one with " + _link("explain", "Explain this step") + " open, then try the change suggested in its [b]Try it[/b] line or its challenge."
+	d["examples"] = "Four examples for Level 1, opened from " + _k("Examples") + ": [b]Say hello[/b] prints [code]Hi![/code] one letter at a time ([code]movs[/code] and [code]bl putchar[/code]), [b]Add two numbers[/b] adds 3 and 4 and prints 7, [b]Count with a loop[/b] prints [code]12345[/code] with a loop ([code]cmp[/code] and [code]bne[/code]), and [b]Watch the ALU[/b] shows carry and overflow in the flags. Each file starts with a comment that says what to watch, and names the textbook chapter it goes with.\n\n" + \
+		"Step through each one with " + _link("explain", "Explain this step") + " open, then try the change suggested in its [b]Try it[/b] line or its challenge. The full details list every example by textbook chapter, in reading order."
 	d["memmap"] = "Memory is one long row of bytes, and each byte has a number called its [b]address[/b]. A [b]word[/b] is 4 bytes (what one register holds) and a halfword 2. picosim uses the RP2040's memory map: your program's code is in [b]flash[/b] from [code]0x10000100[/code] (after the built-in OS at [code]0x10000000[/code]), its variables are in [b]SRAM[/b] from [code]0x20000000[/code], and the stack is at the top of SRAM, just below [code]0x20042000[/code]; the Pico's hardware (its pins) is at other high addresses such as [code]0xD0000000[/code].\n\n" + \
 		"A word is stored lowest byte first ([b]little-endian[/b]), so [code]0x1000010D[/code] appears in memory as [code]0D 01 00 10[/code]. A word must start at an address that is a multiple of 4, and a halfword at a multiple of 2; otherwise the program stops with a fault, as on a real Pico."
 	d["loadstore"] = "The ALU works only on registers, so a value in memory must be [b]loaded[/b] into a register ([code]ldr[/code]), worked on, and [b]stored[/b] back ([code]str[/code]). The address goes in square brackets: [code]ldr r0, [lb]r1][/code] means \"R0 = the word at the address in R1\". [code]ldrb[/code] / [code]strb[/code] move one byte and [code]ldrh[/code] / [code]strh[/code] a halfword.\n\n" + \
@@ -1076,7 +1090,7 @@ func _summaries() -> Dictionary:
 		"The [b]stack[/b] is memory at the top of SRAM. SP points at its top, and it grows down: each push moves SP down 4 bytes per register. The rules: arguments and results go in R0–R3, a function may change R0–R3, and it must put R4–R7 back as it found them."
 	d["gpio"] = "The [b]GPIO pins[/b] (GP0–GP29) can be [b]outputs[/b], which your program drives high (1) or low (0) to light an LED, or [b]inputs[/b], which it reads to see a button. A program controls them by storing to special addresses ([b]memory-mapped I/O[/b]): write 5 to the pin's IO_BANK0 CTRL register to connect it to your program, write its bit to [code]GPIO_OE_SET[/code] to make it an output, then write its bit to [code]GPIO_OUT_SET[/code], [code]GPIO_OUT_CLR[/code] or [code]GPIO_OUT_XOR[/code] to make it high, low or flip it.\n\n" + \
 		"Each pin is one bit in these registers: GP15 is bit 15, so its [b]mask[/b] is [code]1 << 15[/code] = [code]0x8000[/code]. To read a button, load [code]GPIO_IN[/code] ([code]0xD0000004[/code]) and test the pin's bit with [code]ands[/code]. The [b]Blink an LED[/b] and [b]Buttons and LEDs[/b] examples do both."
-	d["examples2"] = "Five examples for Level 2: [b]Add up a list in memory[/b] ([code]ldr[/code] and [code]str[/code]), [b]Blink an LED[/b] (GPIO outputs), [b]Echo what you type[/b] ([code]getchar[/code]), [b]Call a function[/b] ([code]bl[/code], LR and the stack) and [b]Buttons and LEDs[/b] (GPIO inputs). Keep the Memory tab and the Pico board in view while you step: that is where these programs show what they do."
+	d["examples2"] = "Six examples for Level 2: [b]Add up a list in memory[/b] ([code]ldr[/code] and [code]str[/code]), [b]Blink an LED[/b] (GPIO outputs), [b]Echo what you type[/b] ([code]getchar[/code]), [b]Call a function[/b] ([code]bl[/code], LR and the stack), [b]Buttons and LEDs[/b] (GPIO inputs) and [b]Bytes and words[/b] (little-endian bytes, [code]ldrb[/code] / [code]ldrsb[/code] / [code]ldrh[/code]). Keep the Memory tab and the Pico board in view while you step: that is where these programs show what they do. The full details list every example by textbook chapter, in reading order."
 	d["registers"] = "The Registers panel (top left) shows the CPU's 16 registers: R0–R12 hold your values, [b]SP[/b] points at the stack, [b]LR[/b] holds a function's return address and [b]PC[/b] is the address of the next instruction. Whatever the last step changed turns [color=" + y + "]yellow[/color], and the line under the flags says which line of your file changed it.\n\n" + \
 		"The four check boxes are the flags N Z C V. The menu at the top right shows the values in " + _k("Hex") + ", " + _k("Decimal") + " or " + _k("Signed") + "; hover a register to see every form at once, or click one, type a new value and press " + _k("Enter") + " (" + _k("Reload") + " puts everything back)."
 	d["memory"] = ("From Level 3, while the CPU diagram is shown, this panel shows only the [b]Memory[/b] tab: the [b]Walkthrough[/b] beside the diagram lists your program and holds the breakpoints. " + _k("Hide CPU Diagram") + " brings the Disassembly back.\n\n" if l3 else "") + "The Disassembly lists your program one instruction per row: its address, its bits ([b]Raw[/b]), its label, the instruction as the CPU sees it and the line of your file it came from ([b]Source[/b]). The row with ▶ runs next. Click a row's first column to put a [b]breakpoint[/b] (a red ●) there: " + _k("Run") + " stops just before that instruction." + \
@@ -1401,6 +1415,38 @@ func _branches() -> String:
 	return t
 
 
+## Every example, from its own "@ Chapter:" line (welcome.gd reads them),
+## in textbook order: the order to read the chapters and try the examples.
+func _by_chapter() -> String:
+	var W = load("res://scripts/welcome.gd")
+	var list: Array = W.examples().filter(func(e): return int(e["chapter"]) > 0)
+	list.sort_custom(func(a, b): return int(a["chapter"]) * 1000 + int(str(a["path"]).get_file().to_int()) < int(b["chapter"]) * 1000 + int(str(b["path"]).get_file().to_int()))
+	if list.is_empty():
+		return ""
+	var dim := _c("dim")
+	var rows := []
+	var last := 0
+	for e in list:
+		var c := int(e["chapter"])
+		var also: Array = e["also"]
+		rows.append([
+			("[b]%d[/b]  %s" % [c, W.CHAPTERS.get(c, "")]) if c != last else "",
+			"%s  [color=%s]%s[/color]" % [str(e["title"]), dim, str(e["path"]).get_file()],
+			str(e["level"]),
+			", ".join(PackedStringArray(also.map(func(n): return str(n)))) if not also.is_empty() else "—"])
+		last = c
+	return _sub("By textbook chapter") + \
+		"Each example goes with one chapter of the textbook (its [code]@ Chapter:[/code] line) and touches the others listed. Read down the table to try them in the book's order.\n" + \
+		_grid(["Chapter", "Example", "Level", "Also"], rows, 1)
+
+
+## " · Ch. 5" for the example file `file`, from its "@ Chapter:" line.
+func _ex_chapter(file: String) -> String:
+	var W = load("res://scripts/welcome.gd")
+	var e: Dictionary = W.example_named(file)
+	return "" if e.is_empty() or int(e["chapter"]) <= 0 else " · " + W.chapter_tag(e)
+
+
 ## "Level 1 examples": the level 1 examples with what to watch and
 ## something to try in each.
 func _examples() -> String:
@@ -1409,33 +1455,41 @@ func _examples() -> String:
 	var dim := _c("dim")
 	var boot := 0 if Level.at_least(2) else 3   # level 1 counts from main
 	# [instructions the status text counts, Step presses at level 1] (checked by running them)
-	var runs := {"01": [23, 11], "02": [20, 12], "03": [52, 36]}
+	var runs := {"01": [23, 11], "02": [20, 12], "03": [52, 36], "09": [18, 14]}
 	var count := func(k: String) -> String:
 		if Level.at_least(2):
 			return "%d instructions" % runs[k][0]
 		return "%d instructions, %d presses of Step" % [runs[k][0] - boot, runs[k][1]]
-	t += "\n[font_size=%d][b]1 · Say hello[/b][/font_size]   [color=%s]01_hello.s · %s[/color]\n" % [roundi(21 * text_scale), dim, count.call("01")]
+	t += "\n[font_size=%d][b]1 · Say hello[/b][/font_size]   [color=%s]01_hello.s%s · %s[/color]\n" % [roundi(21 * text_scale), dim, _ex_chapter("01_hello.s"), count.call("01")]
 	t += "Prints [code]Hi![/code] one letter at a time. Shows how [code]movs[/code] puts a character's code in R0 and how [code]bl putchar[/code] prints it.\n"
 	t += "• Before each [code]bl putchar[/code], R0 holds the code: [code]0x48[/code] H, [code]0x69[/code] i, [code]0x21[/code] !, [code]0x0A[/code] new line.\n"
 	t += "• Watch LR change on every [code]bl[/code] ([code]0x10000109[/code], [code]0x1000010F[/code], …): it is always the address of the next line, plus 1.\n"
 	t += "• " + _link("running", "How a program runs") + " goes through this example line by line.\n"
 	t += "[b]Try it:[/b] make it print your initials. Copy a [code]movs[/code] / [code]bl putchar[/code] pair for each letter, and use [code]#' '[/code] for a space.\n"
-	t += "\n[font_size=%d][b]2 · Add two numbers[/b][/font_size]   [color=%s]02_add.s · %s[/color]\n" % [roundi(21 * text_scale), dim, count.call("02")]
+	t += "\n[font_size=%d][b]2 · Add two numbers[/b][/font_size]   [color=%s]02_add.s%s · %s[/color]\n" % [roundi(21 * text_scale), dim, _ex_chapter("02_add.s"), count.call("02")]
 	t += "Puts 3 and 4 in registers, adds and subtracts them, and prints the sum.\n"
 	t += "• R0 = 3, R1 = 4, then [code]adds r2, r0, r1[/code] makes R2 = 7 and [code]subs r3, r1, r0[/code] makes R3 = 1.\n"
 	t += "• The [code]subs[/code] turns the C flag on: 4 − 3 did not need to borrow.\n"
 	t += "• [code]adds r0, #'0'[/code] turns 7 into [code]0x37[/code], the character '7', which is printed. See " + _link("numbers", "Printing a number") + ".\n"
 	t += "[b]Try it:[/b] change 3 and 4 in the file (keep the sum under 10), save and press " + _k("Reload") + ". Or, without editing: when ▶ reaches [code]movs r0, r2[/code], click R2 in the Registers panel, type 5, press Enter, then Run. It prints 5.\n"
-	t += "\n[font_size=%d][b]3 · Count with a loop[/b][/font_size]   [color=%s]03_count_loop.s · %s[/color]\n" % [roundi(21 * text_scale), dim, count.call("03")]
+	t += "\n[font_size=%d][b]3 · Count with a loop[/b][/font_size]   [color=%s]03_count_loop.s%s · %s[/color]\n" % [roundi(21 * text_scale), dim, _ex_chapter("03_count_loop.s"), count.call("03")]
 	t += "Prints [b]12345[/b] with a loop: the same five lines run once for each digit.\n"
 	t += "• R4 is the counter. It is kept in R4, not R0–R3, because putchar may change those; that is why [code]main[/code] pushes R4.\n"
 	t += "• In the Disassembly, the row labelled [code]loop[/code] is where [code]bne loop[/code] jumps back to; it shows as [code]bne #0x10000104[/code].\n"
 	t += "• After [code]cmp r4, #6[/code]: while R4 is less than 6, N = 1 and Z = 0, so [code]bne[/code] jumps back. When R4 reaches 6, Z = 1 and the loop ends. The table in " + _link("branches", "Flags and branches") + " shows the values.\n"
 	t += "[b]Try it:[/b] put a breakpoint on the [code]bne[/code] row and press Run several times to see the flags on each pass. Then the challenge, counting to 9: first predict the value [code]cmp[/code] compares that is never printed (now it is 6, because the loop stops before printing it). Which number should [code]cmp[/code] compare with so that 9 is the last one printed?\n"
+	t += "\n[font_size=%d][b]9 · Watch the ALU[/b][/font_size]   [color=%s]09_watch_alu.s%s · %s[/color]\n" % [roundi(21 * text_scale), dim, _ex_chapter("09_watch_alu.s"), count.call("09")]
+	t += "Adds numbers too big for 32 bits, to show that the C flag (carry) and the V flag (overflow) answer different questions. Set the Registers menu to " + _k("Signed") + " to see both readings of the bits.\n"
+	t += "• [code]negs r0, r0[/code] makes R0 = −2, which is [code]0xFFFFFFFE[/code]. Then [code]adds r2, r0, r1[/code] gives 3 with C = 1, V = 0: as unsigned numbers the sum carried out of bit 31, but as signed numbers −2 + 5 = 3 is right.\n"
+	t += "• [code]ands[/code] gives 0, so Z = 1, and leaves C and V as they were.\n"
+	t += "• The last [code]adds[/code] makes [code]0x7FFFFFFF[/code] + 1 = [code]0x80000000[/code]: N = 1, Z = 0, C = 0, V = 1. The unsigned sum fits, but the biggest positive number plus 1 came out negative.\n"
+	t += "• At Level 3, click the ALU on the CPU diagram, press [b]Inside: show the gates[/b] and use " + _k("Step cycle") + " through an [code]adds[/code] to see each flag made from gates (textbook Chapter 3).\n"
+	t += "[b]Try it:[/b] the challenge asks for C and V both 1 at the end. Work out the sum by hand first: which two 32-bit numbers are both negative and add up to more than [code]0xFFFFFFFF[/code]?\n"
+	t += _by_chapter()
 	if Level.at_least(2):
-		t += "\n" + _link("examples2", "Level 2 examples") + " covers the rest: memory ([code]ldr[/code] / [code]str[/code]), an LED, typing, functions and buttons.\n"
+		t += "\n" + _link("examples2", "Level 2 examples") + " covers the rest: memory ([code]ldr[/code] / [code]str[/code]), an LED, typing, functions, buttons, and bytes and words.\n"
 	else:
-		t += "\n" + _note("Later", "Five more examples (memory, an LED, typing, functions, buttons) are marked [i](Level 2)[/i] in the Examples menu. Opening one asks first: open it at Level 2, or stay at Level 1, where it runs too but some of what it shows stays hidden.")
+		t += "\n" + _note("Later", "Six more examples (memory, an LED, typing, functions, buttons, bytes and words) are marked [i](Level 2)[/i] in the Examples menu. Opening one asks first: open it at Level 2, or stay at Level 1, where it runs too but some of what it shows stays hidden.")
 	return t
 
 
@@ -1788,7 +1842,7 @@ func _examples2() -> String:
 	t += "Open each one from " + _k("Examples") + ". Every file starts with its own [i]What to watch[/i] comment. The values below are what picosim really shows.\n"
 	var dim := _c("dim")
 	var head := func(n: String, f: String, extra: String) -> String:
-		return "\n[font_size=%d][b]%s[/b][/font_size]   [color=%s]%s%s[/color]\n" % [roundi(21 * text_scale), n, dim, f, extra]
+		return "\n[font_size=%d][b]%s[/b][/font_size]   [color=%s]%s%s%s[/color]\n" % [roundi(21 * text_scale), n, dim, f, _ex_chapter(f), extra]
 	t += head.call("4 · Add up a list in memory", "04_memory.s", " · 32 instructions")
 	t += "Loads four numbers with [code]ldr[/code], adds them up, and stores the total with [code]str[/code].\n"
 	t += "• Open the Memory tab and Go to [code]numbers[/code]. Its [code].data[/code] is in SRAM, so [code]numbers[/code] starts the row [code]20000000[/code]: [code]0A 00 00 00  14 00 00 00  1E 00 00 00  28 00 00 00[/code] are 10, 20, 30 and 40 as little-endian words. [code]total[/code] follows at [code]20000010[/code], still 0. (The code that uses them is in flash, at [code]10000100[/code].)\n"
@@ -1818,6 +1872,14 @@ func _examples2() -> String:
 	t += "• [b]Run it[/b], in the simulator: in " + _k("⚙ Settings") + " set FIND_PINS to [i]run it[/i] and click " + _k("Apply and reload") + ", then press Run. GP14 (the button, with its pull-up on) shows a blue [b]1[/b]. Click GP14 twice: it is driven to 1 and then to 0, and at 0 (\"pressed\": the button connects the pin to GND) GP15 turns green. Click once more to let go.\n"
 	t += "• [b]Find my pins[/b] is meant for a real board (see " + _link("hardware", "Running on a real Pico") + "): it switches each free pin high and low and prints its number, then reports every button you press. In the simulator, type a key in the console each time it asks (twice), let part 1 run, then click pins in part 2 to see them reported.\n"
 	t += "• The program is longer than the others: look for [code]ands[/code], [code]orrs[/code], [code]eors[/code], [code]tst[/code] (an AND that only sets flags) and [code]mvns[/code] (NOT), and for functions such as [code]print[/code] and [code]print_num[/code].\n"
+	t += head.call("10 · Bytes and words", "10_bytes_words.s", " · 16 instructions")
+	t += "Reads one word of memory as bytes and halfwords, the way textbook Chapter 8 does: little-endian order, zero and sign extension, offsets and alignment. " + _link("loadstore", "Loads and stores") + " has the instructions.\n"
+	t += "• Open the Memory tab and Go to [code]value[/code]: the row [code]20000000[/code] starts [code]78 56 34 12[/code], the word [code]0x12345678[/code] lowest byte first, then [code]D4 C3 B2 A1[/code] ([code]next[/code]) and [code]F2[/code] ([code]small[/code]).\n"
+	t += "• R2 becomes [code]0x78[/code] ([code]ldrb[/code] at value + 0), [code]0x12[/code] (value + 3) and [code]0x1234[/code] ([code]ldrh[/code] at value + 2).\n"
+	t += "• The same byte [code]F2[/code] loads as [code]0xFFFFFFF2[/code] (−14) with [code]ldrsb[/code], which copies bit 7 into the top 24 bits, and as [code]0x000000F2[/code] (242) with [code]ldrb[/code], which fills them with 0s. [code]ldrsb[/code] has only a register offset, so the 8 goes in R2 first.\n"
+	t += "• [code]ldr r3, [lb]r1, #4][/code]: the 4 counts bytes, but the instruction holds 4 ÷ 4 = 1 in its 5-bit offset field (textbook Chapter 6). So [code]ldr r3, [lb]r1, #2][/code] does not even assemble, and [code]adds r1, #2[/code] before [code]ldr r0, [lb]r1][/code] stops the program with an alignment fault, as on a Pico.\n"
+	t += "[b]Try it:[/b] the challenge is the textbook's own trace: store the low half of R3 ([code]0xC3D4[/code]) at value + 2 with [code]strh[/code]. The Memory tab then shows [code]78 56 D4 C3[/code], and the word is [code]0xC3D45678[/code].\n"
+	t += _by_chapter()
 	return t
 
 
@@ -2119,6 +2181,7 @@ func _walk_help(pipe: bool) -> String:
 		t += "• Click a step to read it under the list: what it does, its row of RP2040 datasheet Table 81 and its pipeline cycles (Execute, a taken branch, a refill), with ✓ on the ones already run.\n"
 	else:
 		t += "• Click a step to read it under the list: what it does and each of its clock cycles with what that cycle does. ✓ marks the cycles already run and ▶ the one the diagram is showing.\n"
+	t += "• Above its cycles, one line gives the instruction's bits: [code]IR = 0x1842 = ADDS Rd, Rn, Rm[/code]. " + _k("Encoding ▸") + " opens its fields (textbook Chapter 6), each with its bits and value" + ("" if pipe else " and the datapath block that uses it") + "; " + _k("Encoding ▾") + " closes them, and picosim remembers which you chose.\n"
 	t += "• " + _k("◀ Previous") + " and " + _k("Next ▶") + " read the steps around it without moving " + cpu + "; " + _k("▶ back to where you are") + " returns to the marked step.\n"
 	t += "• " + _k("Go here") + " (or a double click on a step) puts " + cpu + " just before that instruction, as if you had stepped there from the start" + ("" if pipe else ", and clicking one of its cycles stops right after that cycle") + ". It replays the program the way " + _k("◀ Step back") + " does, so it works forwards and backwards, and keys you typed in the serial console are typed again. Then carry on stepping from there. It works in Simulator mode.\n"
 	t += "• [color=" + _c("bp") + "]●[/color] [b]Breakpoints[/b]: click the narrow first column of a step to put a red ● there, and again to remove it. " + _k("Run") + " stops just before that instruction, every time it comes round (a loop's instruction shows the ● on every pass).\n"

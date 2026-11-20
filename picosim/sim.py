@@ -377,6 +377,7 @@ class Session:
             except (SimulatorError, RuntimeError) as e:
                 print(f"  ERROR: {_error(e)}")
                 cpu.halted = True
+                self._faulted = self.prog       # check scores no Stretch goals after a fault
             except SystemExit as e:
                 print(f"  Program exited with code {e.code}")
                 cpu.halted = True
@@ -401,14 +402,29 @@ class Session:
             print("  The program has not finished yet: type r to run it to the end, then check.")
             return
         cpu = self.cpu
+        peek = lambda a, n: {1: cpu.mem_read8, 2: cpu.mem_read16, 4: cpu.mem_read32}[n](a)
         results = challenge.run(ch, cpu.regs, ''.join(cpu.printed), self.prog.names,
-                                cpu.mem_read32)
+                                peek, {f: getattr(cpu, f) for f in 'NZCV'})
         for r in results:
             print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['text']}: {r['got']}")
         if all(r['ok'] for r in results):
             print("  Challenge passed.")
         elif ch.get('hint'):
             print(f"  Hint: {ch['hint']}")
+        if ch.get('stretch'):
+            ok = all(r['ok'] for r in results) and getattr(self, '_faulted', None) is not self.prog
+            counts = None
+            if ok:
+                counts = challenge.measure(cpu._core.profile(), challenge.code_bytes(self.prog.sections),
+                                           cpu.gpio.input_reads if cpu.gpio is not None else 0)
+            st = challenge.stretch(ch, results if ok else None, counts)
+            if all(r['ok'] for r in results) and not ok:
+                print("  Stretch goals are scored only when the program finishes without a fault.")
+            print(f"  {st['head']}")
+            for g in st['goals']:
+                print(f"    {g['line']}")
+            for n in (st["notes"] if st["state"] == "scored" else []):
+                print(f"  ({n})")
 
     def reset(self):
         self.prog = self.prog.clone()

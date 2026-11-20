@@ -9,7 +9,9 @@ extends PanelContainer
 ## list of details (exactly what changed, how the instruction works, its clock
 ## cycles).  "More detail" shows the details; a detail meant for a higher
 ## Level (clock cycles from Level 3, the pipeline from Level 4) is left out
-## below it.  Open / closed and More detail are remembered in settings.cfg.
+## below it.  From Level 2 More detail also shows the instruction's encoding
+## (textbook Ch. 6, encoding_text.gd).  Open / closed and More detail are
+## remembered in settings.cfg.
 
 const HelpButton := preload("res://scripts/help_button.gd")
 
@@ -24,6 +26,7 @@ const HEIGHT := [[260, 400], [190, 280]]
 ## With the diagram (Levels 3–4) it keeps to its height: the diagram gets the room.
 const SHARE := [0.55, 0.8]
 const PipelineView := preload("res://scripts/pipeline_view.gd")
+const EncodingText := preload("res://scripts/encoding_text.gd")
 
 var is_open := true
 var detail := false
@@ -206,6 +209,8 @@ func _section(title: String, s: Dictionary) -> String:
 					lines += "  " + _esc(line) + "\n"
 		if lines != "":
 			t += "[color=%s]%s[/color]" % [Palette.hex("muted"), lines]
+		t += EncodingText.bbcode(s.get("encoding"), Level.current,
+			str(Backend.state.get("machine", "multicycle")) == "m0plus")
 	return t
 
 

@@ -25,6 +25,7 @@ extends PanelContainer
 ## last build that worked.
 
 const HelpButton := preload("res://scripts/help_button.gd")
+const EncodingText := preload("res://scripts/encoding_text.gd")
 
 const LIMIT := 500                    # steps fetched (the walkthrough stops there)
 const CYCLE_KEYS := {"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
@@ -177,6 +178,24 @@ func set_open(on: bool, save := true) -> void:
 		cfg.save(Level.SETTINGS)
 	if on:
 		_on_state(Backend.state)
+
+
+## Encoding ▸ open or closed, remembered between launches.
+var _enc_open := _load_enc_open()
+
+
+static func _load_enc_open() -> bool:
+	var cf := ConfigFile.new()
+	if cf.load("user://walkthrough.cfg") != OK:
+		return false
+	return bool(cf.get_value("walkthrough", "encoding_open", false))
+
+
+func _save_enc_open() -> void:
+	var cf := ConfigFile.new()
+	cf.load("user://walkthrough.cfg")
+	cf.set_value("walkthrough", "encoding_open", _enc_open)
+	cf.save("user://walkthrough.cfg")
 
 
 func _pipe() -> bool:
@@ -446,6 +465,13 @@ func _show_detail() -> void:
 	if _pipe() and s.has("row"):
 		t += "[color=%s]Datasheet Table 81: %s%s[/color]\n" % [dim, _esc(str(s["row"])),
 			" · taken branch: the pipeline is flushed" if bool(s.get("flushes", false)) else ""]
+	# the encoding first, as the machine does: FETCH puts the bits in IR,
+	# DECODE reads the fields.  One line; Encoding ▸ opens the fields.
+	var enc_line := EncodingText.summary(s.get("encoding"))
+	if enc_line != "" and Level.current >= 2:
+		t += "[code]%s[/code]   %s\n" % [_esc(enc_line), _link("enc", "Encoding ▾" if _enc_open else "Encoding ▸")]
+		if _enc_open:
+			t += EncodingText.bbcode(s.get("encoding"), Level.current, _pipe(), false)
 	t += "\n"
 	var cycles: Array = s["cycles"]
 	for k in cycles.size():
@@ -486,7 +512,11 @@ func _link(meta: String, label: String) -> String:
 
 func _on_meta(m: Variant) -> void:
 	var s := str(m)
-	if s == "here":
+	if s == "enc":
+		_enc_open = not _enc_open
+		_save_enc_open()
+		_show_detail()
+	elif s == "here":
 		if _cur >= 0 and _cur < _items.size():
 			_sel = _cur
 			tree.set_selected(_items[_cur], 0)

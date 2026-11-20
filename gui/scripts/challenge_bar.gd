@@ -7,6 +7,9 @@ extends PanelContainer
 ## without a challenge, and by its ✕ until the next program is loaded.
 ## While the newest save does not build, the result is not shown as the
 ## student's: it belongs to the last build that worked.
+## "@ Stretch:" goals (optimization tiers) are listed under the task and
+## scored, one line each, once every check passed (the backend's
+## state.stretch, built by picosim/challenge.py's stretch()).
 
 signal help_requested
 
@@ -60,7 +63,8 @@ func _refresh() -> void:
 		now = "stale"
 	elif checks is Array:
 		now = "pass" if checks.all(func(c): return c["ok"]) else "fail"
-	var key := now + str(checks) + str(ch) + str(stale)
+	var stretch = st.get("stretch")
+	var key := now + str(checks) + str(ch) + str(stale) + str(stretch)
 	if key == get_meta("key", ""):
 		return
 	set_meta("key", key)
@@ -86,6 +90,8 @@ func _refresh() -> void:
 			t += "\nChange your file, save it (picosim reloads it) and run it again."
 		_:
 			t = "[b]Challenge:[/b]   %s   [color=%s](checked when the program finishes)[/color]" % [task, dim]
+	if stretch is Dictionary and now != "stale":
+		t += _stretch_text(stretch, dim)
 	if stale is Dictionary and stale.get("accepted", false) and now in ["pass", "fail"]:
 		t += "\n[color=%s]Checked on the last build that worked (saved %s), not on your newest save.[/color]" % [dim, str(stale.get("loaded_saved", ""))]
 	_text.text = t
@@ -93,3 +99,16 @@ func _refresh() -> void:
 	sb.border_color = Palette.c("green") if now == "pass" else (Palette.c("dim") if now == "stale" else Palette.c("accent"))
 	sb.set_border_width_all(2)
 	add_theme_stylebox_override("panel", sb)
+
+
+## The Stretch goals: one dim line until they are scored, then a line per
+## goal (✓ green, ✗ in the "changed" colour) and what the counts mean.
+func _stretch_text(stretch: Dictionary, dim: String) -> String:
+	if stretch.get("state", "") != "scored":
+		return "\n[color=%s]%s[/color]" % [dim, str(stretch.get("head", ""))]
+	var t := "\n[b]%s[/b]" % str(stretch.get("head", ""))
+	for g in stretch.get("goals", []):
+		t += "\n[color=%s]%s[/color]" % [Palette.hex("green") if g.get("ok") else Palette.hex("changed"), str(g.get("line", ""))]
+	for n in stretch.get("notes", []):
+		t += "\n[color=%s]%s[/color]" % [dim, str(n)]
+	return t

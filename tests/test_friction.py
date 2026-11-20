@@ -3,6 +3,7 @@ labels in the listing, readable load errors, auto-reload, Step over and the
 level-1 option that hides the built-in OS, and Step back."""
 
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -48,7 +49,9 @@ class ListingTest(unittest.TestCase):
         rows = {r['addr']: r for r in next(m for m in s.out if m['type'] == 'program')['listing']}
         self.assertEqual(rows[0x10000110]['shown'].split(), ['bne', 'loop'])
         self.assertEqual(rows[0x10000108]['shown'].split(), ['bl', 'putchar'])
-        self.assertEqual(rows[0x10000106]['line'], 25)
+        with open(os.path.join(EX, '03_count_loop.s')) as f:     # the line moves with the header
+            line = 1 + next(i for i, t in enumerate(f) if t.strip().startswith("adds    r0, #'0'"))
+        self.assertEqual(rows[0x10000106]['line'], line)
         self.assertTrue(rows[0x10000106]['source'].startswith("adds r0, #'0'"))
         self.assertEqual(rows[0x10000106]['text'].split()[0], 'adds')     # the raw text is unchanged
         self.assertEqual(rows[0x1000000C]['source'], '')                   # a literal pool row
@@ -271,6 +274,146 @@ class ChallengeTest(unittest.TestCase):
         self.assertIn('cannot be checked', ''.join(m.get('text', '') for m in s.out))
 
 
+# "@ Chapter: 10 (also 6, 7)": the textbook chapter an example goes with
+# (gui/scripts/welcome.gd reads it for the welcome page, the Examples menu
+# and the guide's list by chapter).
+CHAPTER = re.compile(r'^@ Chapter: (\d+)(?: \(also (\d+(?:, \d+)*)\))?$')
+
+
+def header(path):
+    """{key: value} from an example's comment lines before its first instruction."""
+    out = {}
+    with open(path) as f:
+        for line in f:
+            s = line.strip()
+            if s and not s.startswith('@'):
+                break
+            m = re.match(r'@ (Title|About|Level|Chapter): (.*)$', s)
+            if m:
+                out[m.group(1)] = m.group(0) if m.group(1) == 'Chapter' else m.group(2)
+    return out
+
+
+class ExampleHeaderTest(unittest.TestCase):
+    """Every example's header: Title, About, Level and its textbook chapter."""
+
+    def test_every_example_has_a_chapter(self):
+        names = sorted(f for f in os.listdir(EX) if f.endswith('.s'))
+        self.assertGreaterEqual(len(names), 10)
+        for name in names:
+            with self.subTest(name):
+                h = header(os.path.join(EX, name))
+                self.assertEqual(sorted(h), ['About', 'Chapter', 'Level', 'Title'])
+                self.assertIn(h['Level'], ('1', '2', '3', '4'))
+                m = CHAPTER.match(h['Chapter'])
+                self.assertTrue(m, h['Chapter'])
+                chapters = [int(m.group(1))] + [int(n) for n in (m.group(2) or '').split(', ') if n]
+                self.assertTrue(all(1 <= c <= 13 for c in chapters), chapters)
+                self.assertEqual(len(set(chapters)), len(chapters), chapters)
+
+    def test_the_mapping(self):
+        want = {'01_hello.s': '5 (also 2, 9)', '02_add.s': '5 (also 7, 4, 2)', '03_count_loop.s': '10 (also 6, 7)',
+                '04_memory.s': '8 (also 9, 7)', '05_blink_led.s': '12 (also 10)', '06_echo.s': '10 (also 2)',
+                '07_function.s': '11', '08_button_led.s': '12 (also 11, 8)',
+                '09_watch_alu.s': '2 (also 3, 10)', '10_bytes_words.s': '8 (also 6, 2)'}
+        for name, ch in want.items():
+            self.assertEqual(header(os.path.join(EX, name))['Chapter'], '@ Chapter: ' + ch, name)
+
+    def test_the_chapter_line_does_not_move_the_code(self):
+        # it took the place of the blank "@" under Level, so line numbers that
+        # the guide, the README and the tests quote stay the same
+        for name, line, text in (('01_hello.s', 20, 'push    {r7, lr}'), ('01_hello.s', 23, 'bl      putchar')):
+            with open(os.path.join(EX, name)) as f:
+                self.assertIn(text, f.read().splitlines()[line - 1], name)
+
+
+class NewExamplesTest(unittest.TestCase):
+    """09 Watch the ALU and 10 Bytes and words: what they show, and their
+    challenges fail as given and pass once solved."""
+
+    def write(self, src, name):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, name)
+        with open(p, 'w') as f:
+            f.write(src)
+        return p
+
+    def finish(self, s):
+        s.cmd_run({'cps': 0})
+        drive(s)
+        self.assertTrue(s.core.halted)
+        s._send_state_now()
+        return {c['text']: c for c in s.out[-1]['checks']}
+
+    def source(self, name):
+        with open(os.path.join(EX, name)) as f:
+            return f.read()
+
+    def test_alu_flags_as_given(self):
+        s = server(os.path.join(EX, '09_watch_alu.s'))
+        prog = next(m for m in s.out if m['type'] == 'program')
+        self.assertEqual(prog['challenge']['checks'], ['flags CV = 11'])
+        checks = self.finish(s)
+        c = s.core
+        self.assertEqual([c.regs[i] for i in range(4)], [0, 0x0F, 0x80000000, 0x7FFFFFFF])
+        self.assertEqual([int(getattr(c, f)) for f in 'NZCV'], [1, 0, 0, 1])    # 0x7FFFFFFF + 1: V and N
+        self.assertFalse(checks['flags CV = 11']['ok'])
+        self.assertIn('CV = 01', checks['flags CV = 11']['got'])
+
+    def test_alu_first_add_carries_without_overflow(self):
+        s = server(os.path.join(EX, '09_watch_alu.s'), skip_boot=True, step_over_os=True)
+        c = s.core
+        while not (c.regs[2] == 3 and c.regs[1] == 5):
+            s.cmd_step_insn({})
+        self.assertEqual(c.regs[0], 0xFFFFFFFE)
+        self.assertEqual([int(getattr(c, f)) for f in 'NZCV'], [0, 0, 1, 0])    # 0xFFFFFFFE + 5: C only
+
+    def test_alu_challenge_solved(self):
+        src = self.source('09_watch_alu.s')
+        src = re.sub(r'\n\s+subs    r3, #1 .*', '', src).replace('adds    r2, r3, #1', 'adds    r2, r3, r3')
+        checks = self.finish(server(self.write(src, 'alu.s')))
+        self.assertTrue(all(c['ok'] for c in checks.values()), checks)
+
+    def test_bytes_as_given(self):
+        s = server(os.path.join(EX, '10_bytes_words.s'))
+        prog = next(m for m in s.out if m['type'] == 'program')
+        self.assertEqual(prog['challenge']['checks'], ['mem32[value] = 0xC3D45678', 'mem8[value + 2] = 0xD4'])
+        checks = self.finish(s)
+        c = s.core
+        self.assertEqual([c.regs[i] for i in range(4)], [0, 0x20000000, 0xF2, 0xA1B2C3D4])
+        self.assertEqual([c.read8(0x20000000 + i) for i in range(9)],
+                         [0x78, 0x56, 0x34, 0x12, 0xD4, 0xC3, 0xB2, 0xA1, 0xF2])   # little-endian
+        self.assertFalse(checks['mem32[value] = 0xC3D45678']['ok'])
+        self.assertIn('0x12345678', checks['mem32[value] = 0xC3D45678']['got'])
+
+    def test_bytes_loads_step_by_step(self):
+        s = server(os.path.join(EX, '10_bytes_words.s'), skip_boot=True, step_over_os=True)
+        seen = []
+        while not s.core.halted:
+            s.cmd_step_insn({})
+            seen.append((s.core.regs[2], s.core.regs[3]))
+        r2 = [a for a, _ in seen]
+        self.assertTrue({0x78, 0x12, 0x1234, 0xF2} <= set(r2), [hex(v) for v in r2])
+        self.assertIn((8, 0xFFFFFFF2), seen)                  # LDRSB: sign-extended
+        self.assertIn((0xF2, 0xFFFFFFF2), seen)               # LDRB: zero-extended, the same byte
+
+    def test_bytes_challenge_solved(self):
+        src = self.source('10_bytes_words.s').replace(
+            '(the instruction stores 4 / 4 = 1)\n', '(the instruction stores 4 / 4 = 1)\n        strh    r3, [r1, #2]\n')
+        self.assertIn('strh', src)
+        checks = self.finish(server(self.write(src, 'bytes.s')))
+        self.assertTrue(all(c['ok'] for c in checks.values()), checks)
+
+    def test_bytes_unaligned_word_faults(self):
+        src = self.source('10_bytes_words.s').replace('        ldr     r0, [r1]  ', '        adds    r1, #2\n        ldr     r0, [r1]  ')
+        s = server(self.write(src, 'bytes.s'))
+        s.cmd_run({'cps': 0})
+        drive(s)
+        text = ''.join(str(m.get('text', '')) + str(m.get('message', '')) for m in s.out)
+        self.assertIn('not a multiple of 4', text)
+
+
 def snap(s):
     c = s.core
     return (list(c.regs), [getattr(c, f) for f in 'NZCV'], c.get_memory(), c.steps, c.cycle_index)
@@ -446,6 +589,111 @@ class MemoryChallengeTest(unittest.TestCase):
         self.assertIn('not a multiple of 4', r[0]['got'])
         r = challenge.run(c, [0] * 16, '', {'x': 0x10000100}, lambda a: 0)
         self.assertIn('not in SRAM', r[0]['got'])
+
+
+# flags and byte / halfword checks: CMP R0, R0 leaves N Z C V = 0 1 1 0
+SIZED = ('@ Challenge: store a byte and a halfword, then compare\n'
+         '@ Expect: mem8[b] = 200\n@ Expect: mem16[h] = -2\n@ Expect: flags NZCV = 0110\n'
+         '@ Expect: flags CZ = 11\n' + HEAD +
+         '\tldr r1, =b\n\tmovs r0, #200\n\tstrb r0, [r1]\n\tldr r1, =h\n\tmovs r0, #2\n'
+         '\trsbs r0, r0, #0\n\tstrh r0, [r1]\n\tcmp r0, r0\n\tbx lr\n'
+         '\t.data\nb:\t.byte 0\n\t.balign 2\nh:\t.hword 0\n')
+
+
+class SizedAndFlagsChallengeTest(unittest.TestCase):
+    """@ Expect: flags NZCV = 0110 (or a subset) and mem8[...] / mem16[...]."""
+
+    def write(self, body):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, 'f.s')
+        with open(p, 'w') as f:
+            f.write(body)
+        return p
+
+    def finish(self, s):
+        s.cmd_run({'cps': 0})
+        drive(s)
+        s._send_state_now()
+        return {c['text']: c for c in s.out[-1]['checks']}
+
+    def test_parse(self):
+        c = challenge.parse('@ Expect: flags NZCV = 0110\n@ Expect: Flags z = 1\n@ Expect: flags CN = 10\n'
+                            '@ Expect: mem8[b] = -1\n@ Expect: MEM16[h + 2] = 0x1234\n@ Expect: mem8[0x20000003] = \'A\'\n')
+        self.assertEqual([k for _, k in c['checks']],
+                         [('flags', 'NZCV', '0110'), ('flags', 'Z', '1'), ('flags', 'CN', '10'),
+                          ('mem8', ('b', 0), 255), ('mem16', ('h', 2), 0x1234), ('mem8', (0x20000003, 0), 65)])
+        self.assertEqual(challenge.labels(c), ['b', 'h'])
+        self.assertEqual(challenge.label_checks(c), [('mem8', 'b'), ('mem16', 'h')])
+        for bad, why in (('flags NZ = 1', 'one 0 or 1 for each'), ('flags NN = 11', 'at most once'),
+                         ('flags Q = 1', 'like flags NZCV'), ('flags NZCV 0110', 'like flags NZCV'),
+                         ('flags Z = 2', 'one 0 or 1'), ('mem8[b] = 256', 'a byte holds -128 to 255'),
+                         ('mem16[h] = 70000', 'a halfword holds -32768 to 65535'),
+                         ('mem16 h = 1', 'mem16[...]'), ('R2 is 7', 'flags NZCV = 0110')):
+            with self.assertRaisesRegex(challenge.ChallengeError, re.escape(why)):
+                challenge.parse(f'@ Expect: {bad}\n')
+
+    def test_run_reads_the_size_asked_for(self):
+        c = challenge.parse('@ Expect: mem8[b] = 0xFF\n@ Expect: mem16[h] = 0x8001\n@ Expect: mem16[b] = 1\n'
+                            '@ Expect: flags ZC = 10\n@ Expect: mem8[x] = 1\n')
+        mem = {0x20000001: 0xFF, 0x20000002: 0x01, 0x20000003: 0x80}
+        reads = []
+
+        def peek(a, n):
+            reads.append((a, n))
+            return int.from_bytes(bytes(mem.get(a + i, 0) for i in range(n)), 'little')
+        r = challenge.run(c, [0] * 16, '', {'b': 0x20000001, 'h': 0x20000002, 'x': 0x20041FFF}, peek,
+                          {'N': 0, 'Z': 1, 'C': 0, 'V': 1})
+        self.assertEqual([x['ok'] for x in r], [True, True, False, True, False])
+        self.assertEqual(r[0]['got'], 'b (0x20000001) holds 255 (0xFF, which is -1 as a signed byte)')
+        self.assertEqual(r[1]['got'], 'h (0x20000002) holds 32769 (0x8001, which is -32767 as a signed halfword)')
+        self.assertIn('not a multiple of 2, so it is not the start of a halfword', r[2]['got'])
+        self.assertEqual(r[3]['got'], 'the flags are ZC = 10')
+        self.assertEqual(r[4]['got'], 'x (0x20041FFF) holds 0')                       # the last SRAM byte is readable
+        self.assertEqual(reads, [(0x20000001, 1), (0x20000002, 2), (0x20041FFF, 1)])
+        r = challenge.run(challenge.parse('@ Expect: mem16[x] = 1\n'), [0] * 16, '', {'x': 0x20041FFF}, peek)
+        self.assertIn('not a multiple of 2', r[0]['got'])
+        r = challenge.run(challenge.parse('@ Expect: mem16[x] = 1\n'), [0] * 16, '', {'x': 0x20041FFE}, peek)
+        self.assertTrue(r[0]['ok'] is False and 'holds' in r[0]['got'])
+        r = challenge.run(challenge.parse('@ Expect: mem8[x] = 1\n'), [0] * 16, '', {'x': 0x20042000}, peek)
+        self.assertIn('not in SRAM', r[0]['got'])
+        r = challenge.run(challenge.parse('@ Expect: flags N = 0\n'), [0] * 16, '')
+        self.assertEqual((r[0]['ok'], r[0]['got']), (False, 'the flags could not be read'))
+
+    def test_program_passes_in_the_gui(self):
+        s = server(self.write(SIZED))
+        prog = next(m for m in s.out if m['type'] == 'program')
+        self.assertIn('flags NZCV = 0110', prog['challenge']['checks'])
+        checks = self.finish(s)
+        self.assertTrue(all(c['ok'] for c in checks.values()), checks)
+        self.assertEqual(checks['mem8[b] = 200']['got'], 'b (0x20000000) holds 200 (0xC8, which is -56 as a signed byte)')
+        self.assertEqual(checks['mem16[h] = -2']['got'],
+                         'h (0x20000002) holds 65534 (0xFFFE, which is -2 as a signed halfword)')
+        self.assertEqual(checks['flags NZCV = 0110']['got'], 'the flags are NZCV = 0110')
+
+    def test_wrong_flags_and_sizes_fail(self):
+        src = SIZED.replace('cmp r0, r0', 'cmp r0, #1').replace('strb r0', 'str r0').replace('#200', '#100')
+        checks = self.finish(server(self.write(src)))
+        self.assertEqual(checks['flags NZCV = 0110']['got'], 'the flags are NZCV = 1010')   # -2 - 1
+        self.assertFalse(checks['flags CZ = 11']['ok'])
+        self.assertEqual(checks['flags CZ = 11']['got'], 'the flags are CZ = 10')
+        self.assertFalse(checks['mem8[b] = 200']['ok'])
+        self.assertIn('holds 100', checks['mem8[b] = 200']['got'])
+
+    def test_missing_label_is_named_with_its_width(self):
+        s = server(self.write(SIZED.replace('mem16[h]', 'mem16[hh]')))
+        self.assertIn('checks mem16[hh], but this program has no label called hh',
+                      ''.join(m.get('text', '') for m in s.out))
+
+    def test_checking_reads_without_side_effects(self):
+        s = server(self.write(SIZED))
+        self.finish(s)
+        before = (list(s.core.regs), s.core.cycles, s.core.get_memory(), [s.core.N, s.core.Z, s.core.C, s.core.V])
+        s.check_results = None
+        s._send_state_now()
+        self.assertTrue(all(c['ok'] for c in s.out[-1]['checks']))
+        self.assertEqual((list(s.core.regs), s.core.cycles, s.core.get_memory(),
+                          [s.core.N, s.core.Z, s.core.C, s.core.V]), before)
 
 
 class StaleBuildTest(unittest.TestCase):

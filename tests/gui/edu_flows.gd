@@ -97,8 +97,11 @@ func _run() -> void:
 	await stale_builds()
 	await copies()
 	await level_aware_launch()
+	await example_chapters()
 	await level_changes_keep_the_cpu()
 	await streamed_walkthrough()
+	await inside_views()
+	await stretch_goals()
 	print("done: %d failing" % fails)
 	quit(fails)
 
@@ -237,6 +240,38 @@ func copies() -> void:
 	OS.set_environment("PICOSIM_COPIES_DIR", tmp.path_join("copies"))
 
 
+# ── Stage 3: every example names its textbook chapter ───────────────────────
+
+func example_chapters() -> void:
+	check("@ Chapter: parses the chapter and the others", Welcome.parse_chapter("10 (also 6, 7)") == [10, [6, 7]]
+		and Welcome.parse_chapter("11") == [11, []], Welcome.parse_chapter("10 (also 6, 7)"))
+	var exs: Array = Welcome.examples()
+	var bad := []
+	for e in exs:
+		var ok: bool = Welcome.CHAPTERS.has(int(e["chapter"]))
+		for n in e["also"]:
+			ok = ok and Welcome.CHAPTERS.has(int(n))
+		if not ok:
+			bad.append(str(e["path"]).get_file())
+	check("every example has a textbook chapter", exs.size() >= 10 and bad.is_empty(), bad)
+	check("09 and 10 are listed with their chapters", Welcome.example_named("09_watch_alu.s").get("chapter") == 2
+		and Welcome.example_named("10_bytes_words.s").get("chapter") == 8)
+	var tags: Array = main.welcome.find_children("*", "Label", true, false).filter(func(l): return l.text == "· Ch. 10")
+	check("the welcome page shows the chapter", tags.size() == 2 and tags[0].tooltip_text.contains("Control Flow"), tags.size())
+	main._fill_examples()
+	var pop: PopupMenu = main.examples_menu.get_popup()
+	var txt := ""
+	for i in pop.item_count:
+		if str(pop.get_item_metadata(i)).get_file() == "03_count_loop.s":
+			txt = pop.get_item_text(i) + "|" + pop.get_item_tooltip(i)
+	check("the Examples menu shows the chapter", txt.contains("Ch. 10") and txt.contains("Chapter 10: Control Flow"), txt)
+	var g = main.guide
+	if g:
+		var page: String = g._text.get("examples", "") + g._text.get("examples2", "")
+		check("the guide lists the examples by chapter", page.contains("By textbook chapter") and page.contains("Watch the ALU")
+			and page.contains("Bytes and words") and page.contains("Memory in Practice"))
+
+
 # ── EDU-01: an example for a higher level ───────────────────────────────────
 
 func level_aware_launch() -> void:
@@ -357,3 +392,102 @@ func streamed_walkthrough() -> void:
 	await until(func(): return wp._req > req)
 	check("a reload asks again and drops the old pages", await until(func(): return wp._items.size() == 500 and wp._wt.get("done", false), 10.0))
 	B.walkthrough_received.disconnect(on_page)
+
+
+# ── Stage 3: Inside this block (picosim/inside.py, inside_view.gd) ──────────
+
+func inside_views() -> void:
+	L.set_level(3)
+	await frames(3)
+	B.send("load", {"path": ex_dir.path_join("02_add.s")})
+	await until(func(): return loaded("02_add.s") and int(st()["steps"]) == 0)
+	while not str(st().get("insn_text", "")).begins_with("adds") or st().get("in_insn", false):
+		var n := int(st()["steps"])
+		B.send("step_insn")
+		await until(steps_changed(n))
+	# step into adds r2, r0, r1 until SR2MUX has fed the B latch
+	for i in 6:
+		var c := int(st()["cycles"])
+		B.send("step_cycle")
+		await until(func(): return int(st()["cycles"]) != c)
+	var d = main.diagram
+	d.select_component("sr2mux")
+	await frames(3)
+	check("SR2MUX's card offers Inside", d.inside_toggle.visible)
+	var got := {}
+	var on_inside := func(m: Dictionary): got.merge(m, true)
+	B.inside_received.connect(on_inside)
+	d.inside_toggle.button_pressed = true
+	await until(func(): return got.has("ok"))
+	check("Inside shows SR2MUX's gates", d.inside_view.visible and bool(got.get("ok", false)), got.get("why", ""))
+	check("…with REG selected for adds r2, r0, r1", str(got.get("selected", "")) == "REG", got.get("selected", ""))
+	check("…and the table row matching the drawn bit", int(got.get("row", -1)) == int(got["slice"]["s"]) * 4 + int(got["slice"]["i0"]) * 2 + int(got["slice"]["i1"]))
+	got.clear()
+	d.inside_bit.value = 31
+	await until(func(): return got.has("ok"))
+	check("Bit picks another slice", int(got.get("bit", -1)) == 31)
+	got.clear()
+	d.select_component("adder")
+	await until(func(): return got.has("ok"))
+	check("the adder opens Inside too", str(got.get("kind", "")) == "adder" and d.inside_view.visible)
+	got.clear()
+	d.select_component("alu")
+	await until(func(): return got.has("ok"))
+	check("the ALU shows its unit and flags", str(got.get("kind", "")) == "alu" and got.has("units"), got.get("why", ""))
+	# what if: a row click redraws that row, a step returns to the machine
+	got.clear()
+	d.inside_view.row_clicked.emit(0)
+	await until(func(): return got.has("ok"))
+	check("a table row click is a what-if", bool(got.get("what_if", false)) and int(got.get("row", -1)) == 0, got.get("row", ""))
+	check("…that still says which row is live", got.has("live_row"))
+	got.clear()
+	d.inside_view.back_to_now.emit()
+	await until(func(): return got.has("ok"))
+	check("Back to now shows the machine again", not bool(got.get("what_if", false)))
+	got.clear()
+	d.inside_view.row_clicked.emit(1)
+	await until(func(): return got.has("ok"))
+	got.clear()
+	var c2 := int(st()["cycles"])
+	B.send("step_cycle")
+	await until(func(): return int(st()["cycles"]) != c2 and got.has("ok"))
+	check("a step ends the what-if", not bool(got.get("what_if", false)))
+	for blk in ["regfile", "addr2mux", "pc", "bus", "gateALU"]:
+		got.clear()
+		d.select_component(blk)
+		await until(func(): return got.has("block"))
+		check("%s has an Inside view" % blk, d.inside_toggle.visible and got.has("kind"), got.get("why", ""))
+	d.select_component("fsm")
+	await frames(3)
+	check("a block without Inside hides the button", not d.inside_toggle.visible and not d.inside_view.visible)
+	B.inside_received.disconnect(on_inside)
+	d.select_component("")
+
+
+# ── Stretch goals in the challenge strip ────────────────────────────────────
+
+func stretch_goals() -> void:
+	var src := FileAccess.get_file_as_string(ex_dir.path_join("03_count_loop.s"))
+	var p := tmp.path_join("count.s")
+	write(p, src)
+	B.send("load", {"path": p})
+	check("a copy of 03 loads", await until(func(): return loaded("count.s")))
+	var cb = main.find_children("*", "PanelContainer", true, false).filter(func(c): return c.get_script() == load("res://scripts/challenge_bar.gd"))[0]
+	await frames(3)
+	check("the strip lists the Stretch goals before the run", cb._text.text.contains("51 or fewer instructions") and cb._text.text.contains("28 bytes of code or fewer"), cb._text.text)
+	# the shortest loop: passes the challenge and both goals
+	var tight := src.replace("        movs    r4, #1 ", "        movs    r4, #'1'").replace("        adds    r0, #'0'        @ turn the number into its digit character\n", "").replace("cmp     r4, #6 ", "cmp     r4, #':'")
+	write(p, tight)
+	B.send("reload")
+	await until(func(): return loaded("count.s") and not st().get("halted", false))
+	B.send("run", {"cps": 0})
+	await until(func(): return st().get("halted", false) and not st().get("running", false))
+	await frames(5)
+	var t: String = cb._text.text
+	check("the tight loop passes and scores both goals", t.contains("passed") and t.contains("Done ✓ — 51 of your own instructions, 26 bytes of code.")
+		and t.contains("✓ Stretch: 51 or fewer instructions") and t.contains("✓ Stretch: 28 bytes of code or fewer"), t)
+	check("…and says the OS is not counted", t.contains("bl putchar is one of your instructions"), t)
+	var g = main.guide
+	if g:
+		var page: String = g._text.get("challenges", "")
+		check("the guide explains Stretch goals", page.contains("@ Stretch: size <= 28") and page.contains("Table 81") and page.contains("your own code"), page.length())

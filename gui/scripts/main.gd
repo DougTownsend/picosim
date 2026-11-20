@@ -761,8 +761,10 @@ func _fill_examples() -> void:
 	for i in list.size():
 		var e: Dictionary = list[i]
 		var tag := "" if Level.at_least(int(e["level"])) else "   (Level %d)" % int(e["level"])
-		pop.add_item(str(e["title"]) + tag, i)
-		pop.set_item_tooltip(i, str(e["about"]) + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
+		var ch := Welcome.chapter_tag(e)   # the textbook chapter: "Ch. 10"
+		pop.add_item(str(e["title"]) + ("   · " + ch if ch != "" else "") + tag, i)
+		var tip := Welcome.chapter_tip(e)
+		pop.set_item_tooltip(i, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
 		pop.set_item_metadata(i, e["path"])
 	if list.is_empty():
 		pop.add_item("no examples folder found")
@@ -783,7 +785,7 @@ func _fill_examples() -> void:
 		pop.set_item_tooltip(pop.get_item_index(COPIES_FOLDER_ID), "Your copies of the examples are in %s" % Welcome.copies_dir())
 	if guide:
 		pop.add_item("About the examples…", ABOUT_EXAMPLES_ID)
-		pop.set_item_tooltip(pop.get_item_index(ABOUT_EXAMPLES_ID), "What each example shows and something to try in it (opens the guide)")
+		pop.set_item_tooltip(pop.get_item_index(ABOUT_EXAMPLES_ID), "What each example shows, something to try in it, and the textbook chapter it goes with (opens the guide)")
 
 
 func _on_example(id: int) -> void:
@@ -823,6 +825,7 @@ const EXAMPLE_GUIDE := {
 	"04_memory.s": ["memory", "Memory tab guide", "Open the [b]Memory[/b] tab under the registers, type [code]numbers[/code] in its Go to box and press Enter: the four words are there, and [code]total[/code] is just after them."],
 	"05_blink_led.s": ["gpio", "Pin setup guide", "The program sets up pin GP15 before it can light the LED. Watch the [b]Pico board[/b] under the Memory tab as you step."],
 	"08_button_led.s": ["gpio", "Pin setup guide", "The program sets up its button and LED pins first. Watch the [b]Pico board[/b] under the Memory tab, and click a button pin to press it."],
+	"10_bytes_words.s": ["memory", "Memory tab guide", "Open the [b]Memory[/b] tab under the registers, type [code]value[/code] in its Go to box and press Enter: the word [code]0x12345678[/code] is there as [code]78 56 34 12[/code], lowest byte first."],
 }
 
 
