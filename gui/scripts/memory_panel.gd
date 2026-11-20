@@ -29,7 +29,7 @@ var mem_view
 var _bps_key = null       # the breakpoints the ● column shows
 var _cur_key = null       # [address, colour] of the ▶ row
 var _dim_labels: Array[Label] = []
-const COLUMNS := [[0, "", 22, false], [1, "Address", 100, false], [2, "Raw", 96, false],
+const COLUMNS := [[0, "", 40, false], [1, "Address", 100, false], [2, "Raw", 96, false],
 	[3, "Label", 100, false], [4, "Instruction", 190, false], [5, "Source (line in your file)", 220, true]]
 
 
