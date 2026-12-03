@@ -202,14 +202,35 @@ def site_of(c, sites):
 
 # ── provenance ─────────────────────────────────────────────────────────────
 
+# Every recording made from a working tree with uncommitted changes says so in
+# words, not only with dirty: true (tests/test_review_research.py checks it).
+DIRTY_NOTE = ("The working tree had uncommitted changes when this was recorded (dirty: true), "
+              "so this commit alone does not reproduce the picosim code that ran; diff_sha256 "
+              "identifies the changes.")
+
+
 def picosim_commit():
+    """{'commit': HEAD's hash, 'dirty': the tracked files differ from it}, or
+    None for both when picosim is not running from its own git checkout (an
+    installed copy inside some other repository does not borrow its commit)."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     try:
+        top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=root, capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        if not top or os.path.realpath(top) != os.path.realpath(root):
+            return {'commit': None, 'dirty': None}
         head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=root, capture_output=True,
                               text=True, timeout=5).stdout.strip()
         dirty = bool(subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=root,
                                     capture_output=True, text=True, timeout=5).stdout.strip())
-        return {'commit': head or None, 'dirty': dirty}
+        out = {'commit': head or None, 'dirty': dirty}
+        if dirty:
+            # which uncommitted changes: the same edits always give the same hash
+            diff = subprocess.run(['git', 'diff', 'HEAD', '--no-color', '--no-ext-diff'], cwd=root,
+                                  capture_output=True, timeout=10).stdout
+            out['diff_sha256'] = hashlib.sha256(diff).hexdigest()
+            out['note'] = DIRTY_NOTE
+        return out
     except (OSError, subprocess.SubprocessError):
         return {'commit': None, 'dirty': None}
 

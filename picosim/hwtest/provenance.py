@@ -232,6 +232,23 @@ def stamp(summary, target, source, effective_source=None, calibration=None):
     return p
 
 
+def model_only(summary):
+    """A benchmark run on the stand-in: its SysTick counts picosim's own
+    Table 81 model, so the cycles agree by construction.  Such a result is
+    labelled MODEL ONLY (grey), never IDENTICAL: it is not a measurement."""
+    return (summary or {}).get('kind') == 'bench' and \
+        ((summary or {}).get('provenance') or {}).get('evidence') == 'standin'
+
+
+def verdict_text(summary):
+    """The verdict as reports print it: MODEL ONLY for model_only()."""
+    v = (summary or {}).get('verdict', '')
+    if model_only(summary) and v == 'identical':
+        return 'MODEL ONLY'
+    return {'identical': 'IDENTICAL', 'different': 'DIFFERENT', 'bounded': 'BOUNDED',
+            'inconclusive': 'INCONCLUSIVE'}.get(v, str(v).upper())
+
+
 def unknown():
     """The provenance of a result saved before results carried it."""
     return {'evidence': 'unknown', 'evidence_label': EVIDENCE['unknown'], 'side': SIDE['unknown'],

@@ -617,7 +617,11 @@ class ServerTest(unittest.TestCase):
         outs = [p.communicate(timeout=300)[0] for p in procs]
         for p, out in zip(procs, outs):
             self.assertEqual(p.returncode, 0, out[-2000:])
-            self.assertEqual(out.count('IDENTICAL'), len(suite.tests()), out[-2000:])
+            # a benchmark on the stand-in reads MODEL ONLY (its cycles are
+            # picosim's own model on both sides), every other test IDENTICAL
+            verdicts = re.findall(r'^  (IDENTICAL|MODEL ONLY)  ', out, re.M)
+            self.assertEqual(len(verdicts), len(suite.tests()), out[-2000:])
+            self.assertIn('MODEL ONLY', verdicts)
 
 
 if __name__ == '__main__':

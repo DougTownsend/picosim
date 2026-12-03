@@ -346,18 +346,27 @@ class Result:
     def exit_code(self):
         return EXIT[self.verdict()]
 
-    def summary(self):
-        """The result as plain data (JSON), for regression checks."""
+    def summary(self, checked_with=None):
+        """The result as plain data (JSON), for regression checks.  In
+        'counts', 'match' is the cases that matched, as the report counts
+        them (the timing calibration has nothing to compare, so it is not a
+        match: METHODS E2); 'match_and_calibration' is self.counts' figure,
+        which includes it.  'match_compared' is kept as the same as 'match'.
+        `checked_with` is the picosim that replayed the records
+        (runner.picosim_commit()); each source's 'picosim' is the one that
+        recorded it on the chip."""
         def counts(cn):
             d = {k: cn[k] for k in ('match', 'differs', 'known', 'new', 'in part', 'calibration') + PENDING
                  + (NOT_COMPARED, 'skipped')}
             d['compared'] = cn['match'] + cn['differs'] - cn['calibration']
             d['total'] = sum(cn[k] for k in ('match', 'differs', 'skipped', NOT_COMPARED) + PENDING)
+            d['match_and_calibration'] = cn['match']
+            d['match'] = d['match_compared'] = cn['match'] - cn['calibration']
             return d
         allc = Counter(self.counts)
         allc.update({'known': self.differs_known, 'new': self.differs_new, 'in part': self.in_part,
                      'calibration': self.calibration})
-        return {'verdict': self.verdict(), 'exit_code': self.exit_code(),
+        return {'verdict': self.verdict(), 'exit_code': self.exit_code(), 'checked_with': checked_with,
                 'evidence': self.evidence, 'evidence_text': EVIDENCE.get(self.evidence),
                 'sources': self.sources, 'counts': counts(allc),
                 'by_source': {k or '(records)': counts(v) for k, v in self.by_source.items()},
@@ -432,7 +441,7 @@ def check_replays(folder=None, standin=False):
             c['watchdog'] = bool(meta['flags'] & F.HF_WATCHDOG)
         result.sources.append({'name': meta['name'], 'file': os.path.basename(p), 'campaign': meta.get('campaign'),
                                'run_id': meta.get('run_id'), 'sha256': meta.get('sha256'), 'cases': len(records),
-                               'fraction': meta.get('fraction')})
+                               'fraction': meta.get('fraction'), 'picosim': meta.get('picosim')})
         check_records(records, F.LAYOUTS[meta['layout']], 0 if meta['flags'] & F.HF_NO_SCRATCH
                       else meta['scratch_words'], result, source=meta['name'])
     if not files:
@@ -455,7 +464,8 @@ def check_run(path):
     target = state.get('target')
     res = Result('standin' if target == 'standin' else 'run')
     res.sources.append({'name': os.path.basename(os.path.normpath(path)), 'campaign': state.get('campaign'),
-                        'run_id': state.get('run_id'), 'target': target, 'cases': len(records)})
+                        'run_id': state.get('run_id'), 'target': target, 'cases': len(records),
+                        'picosim': state.get('picosim')})
     check_records(records, F.LAYOUTS[state['layout']],
                   0 if state['flags'] & F.HF_NO_SCRATCH else state['scratch_words'], res,
                   source=state.get('run_id') or os.path.basename(os.path.normpath(path)))
@@ -465,13 +475,32 @@ def check_run(path):
     return res
 
 
-def report(result, title=None, sources=()):
+def commit_text(pc):
+    """A provenance 'picosim' block ({'commit', 'dirty', 'diff_sha256'}) as
+    report text: the commit, and whether the tree had uncommitted changes
+    (with the first 12 hex digits of their `git diff HEAD` hash when known)."""
+    if not pc or not pc.get('commit'):
+        return 'unknown'
+    if not pc.get('dirty'):
+        return pc['commit'][:10]
+    d = pc.get('diff_sha256')
+    return pc['commit'][:10] + (f" (uncommitted changes, diff {d[:12]})" if d else ' (uncommitted changes)')
+
+
+def report(result, title=None, sources=(), checked_with=None):
+    """The Markdown report.  `checked_with` is the picosim that replayed the
+    records ({'commit', 'dirty'}, runner.picosim_commit()); each source row
+    says which picosim recorded that dataset on the chip."""
     c = result.counts
     title = title or TITLES.get(result.evidence, "picosim against the RP2040")
     verdict = result.verdict()
     lines = [f"# {title}", ""]
     if result.evidence:
         lines += [f"Evidence: {EVIDENCE[result.evidence]}.", ""]
+    if checked_with is not None:
+        lines += [f"Checked with picosim commit: {commit_text(checked_with)}."
+                  + (" Each dataset's row gives the picosim that recorded it on the chip." if result.sources
+                     else ''), ""]
     if verdict == NEW:
         v = (f"**FAIL**: {result.differs_new} cases differ in {len(result.new)} kinds not yet known "
              f"(hwfacts/known_differences.json).")
@@ -481,8 +510,9 @@ def report(result, title=None, sources=()):
         v = ("**PASS**: no new differences" + (f" ({result.differs_known} known differences)."
                                                if result.differs_known else "."))
     lines += [f"Verdict: {v}", ""]
-    lines += [f"{result.total} cases: {c['match']} match"
-              + (f" ({result.calibration} of them timing calibration)" if result.calibration else '')
+    lines += [f"{result.total} cases: {c['match'] - result.calibration} match"
+              + (f", {result.calibration} timing calibration (an empty body that sets the timing "
+                 f"baseline: nothing to compare)" if result.calibration else '')
               + f", {c['differs']} differ ({result.differs_known} known, {result.differs_new} new"
               f" in {len(result.new)} kinds not yet known), "
               + ', '.join(f"{c[p]} {p}" for p in PENDING) + f", {c[NOT_COMPARED]} {NOT_COMPARED}, "
@@ -492,14 +522,15 @@ def report(result, title=None, sources=()):
                   + '; '.join(f"{n} cases {what}" for what, n in sorted(result.notes.items())) + ".", ""]
     if result.sources:
         lines += ["## Sources", "",
-                  "| Dataset | Run | SHA-256 | Cases | Compared | Match | Differ (known / new) | In part "
+                  "| Dataset | Run | Recorded with picosim | SHA-256 | Cases | Compared | Match | Differ (known / new) | In part "
                   "| Pending | Not compared | Skipped | Calibration |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
         for s in result.sources:
             n = result.by_source.get(s['name'], Counter())
             lines.append(f"| {s.get('file') or s['name']} | {s.get('run_id') or ''} | "
+                         f"{commit_text(s.get('picosim'))} | "
                          f"{(s.get('sha256') or '')[:12]} | {s['cases']} | "
-                         f"{n['match'] + n['differs'] - n['calibration']} | {n['match']} | "
+                         f"{n['match'] + n['differs'] - n['calibration']} | {n['match'] - n['calibration']} | "
                          f"{n['differs']} ({n['known']} / {n['new']}) | {n['in part']} | "
                          f"{sum(n[p] for p in PENDING)} | {n[NOT_COMPARED]} | {n['skipped']} | {n['calibration']} |")
         lines.append("")

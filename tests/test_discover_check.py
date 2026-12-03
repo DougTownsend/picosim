@@ -153,10 +153,34 @@ class ReplayInputTest(unittest.TestCase):
                          ('timing-D3', meta['run_id'], meta['sha256'], meta['cases']))
         self.assertEqual(sum(res.by_source['timing-D3'].get(k, 0) for k in
                              ('match', 'differs', 'skipped', check.NOT_COMPARED) + check.PENDING), meta['cases'])
-        text = check.report(res, sources=files)
+        self.assertEqual(src['picosim'], meta.get('picosim'))
+        text = check.report(res, sources=files, checked_with={'commit': 'a' * 40, 'dirty': False})
         self.assertIn('recorded RP2040 captures', text)
-        self.assertIn(f"| timing-D3.json | {meta['run_id']} | {meta['sha256'][:12]} | {meta['cases']} |", text)
+        self.assertIn(f"| timing-D3.json | {meta['run_id']} | {check.commit_text(meta.get('picosim'))} | "
+                      f"{meta['sha256'][:12]} | {meta['cases']} |", text)
+        self.assertIn('Checked with picosim commit: aaaaaaaaaa.', text)
         self.assertGreater(res.compared, 0)
+
+    def test_commits_in_the_report(self):
+        """H2: which picosim recorded each dataset and which replayed it, and
+        the calibration cases counted apart from the matches."""
+        self.assertEqual(check.commit_text(None), 'unknown')
+        self.assertEqual(check.commit_text({'commit': None, 'dirty': None}), 'unknown')
+        self.assertEqual(check.commit_text({'commit': 'b' * 40, 'dirty': False}), 'b' * 10)
+        self.assertEqual(check.commit_text({'commit': 'b' * 40, 'dirty': True}), 'b' * 10 + ' (uncommitted changes)')
+        self.assertEqual(check.commit_text({'commit': 'b' * 40, 'dirty': True, 'diff_sha256': 'c' * 64}),
+                         'b' * 10 + ' (uncommitted changes, diff ' + 'c' * 12 + ')')
+        code = bytes.fromhex('3e683d68')             # an empty timed body: calibration
+        recs = [case(1, code, 'timing'), case(2)]
+        with mock.patch.object(check, 'compare', lambda c, r, *a, **k: MATCH):
+            res = check.check_records(recs, LAY, 0, table=[], source='d')
+        text = check.report(res, checked_with={'commit': 'd' * 40, 'dirty': True})
+        self.assertIn('2 cases: 1 match, 1 timing calibration', text)
+        self.assertIn('Checked with picosim commit: dddddddddd (uncommitted changes).', text)
+        s = json.loads(json.dumps(res.summary(checked_with={'commit': 'd' * 40, 'dirty': True})))
+        self.assertEqual((s['counts']['match'], s['counts']['match_compared'], s['counts']['compared'],
+                          s['counts']['match_and_calibration']), (1, 1, 1, 2))
+        self.assertEqual(s['checked_with']['commit'], 'd' * 40)
 
 
 class StatusTest(unittest.TestCase):

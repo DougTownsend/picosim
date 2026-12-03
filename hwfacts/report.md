@@ -2,31 +2,33 @@
 
 Evidence: recorded RP2040 captures (hwfacts/replay: measured on the chip, replayed with no board).
 
+Checked with picosim commit: none that reproduces it. This report was regenerated on 2026-11-30 from a working tree with uncommitted changes on top of 2a7b32f; it must be regenerated with `python3 -m picosim.discover check` from a clean commit before it is cited. Each dataset's row gives the picosim that recorded it on the chip.
+
 Verdict: **PASS**: no new differences (1 known differences).
 
-97623 cases: 97328 match (90 of them timing calibration), 1 differ (1 known, 0 new in 0 kinds not yet known), 36 pending: exception model, 1 pending: Stage 2, 1 not compared: memory the agent never set, 256 skipped. Compared: 97239 of 97623.
+97623 cases: 97238 match, 90 timing calibration (an empty body that sets the timing baseline: nothing to compare), 1 differ (1 known, 0 new in 0 kinds not yet known), 36 pending: exception model, 1 pending: Stage 2, 1 not compared: memory the agent never set, 256 skipped. Compared: 97239 of 97623.
 
 Compared in part (12293 cases): 2565 cases loaded memory the agent never set (those registers not compared); 9728 cases stored into ROM (dropped, as on the chip; for students picosim stops there on purpose).
 
 ## Sources
 
-| Dataset | Run | SHA-256 | Cases | Compared | Match | Differ (known / new) | In part | Pending | Not compared | Skipped | Calibration |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| encodings-B1.json | 20261111-002711 | 78c8e5d445f2 | 59386 | 59105 | 59105 | 0 (0 / 0) | 12286 | 24 | 1 | 256 | 0 |
-| encodings-B2.json | 20261110-145854 | c0679124587b | 19393 | 19393 | 19393 | 0 (0 / 0) | 3 | 0 | 0 | 0 | 0 |
-| encodings-B3.json | 20261110-152202 | ff7d76527122 | 5400 | 5397 | 5397 | 0 (0 / 0) | 1 | 3 | 0 | 0 | 0 |
-| encodings-B4.json | 20261112-144025 | d7d359e52251 | 3110 | 3101 | 3101 | 0 (0 / 0) | 2 | 9 | 0 | 0 | 0 |
-| encodings-B5.json | 20261112-144532 | 18fbad1f267f | 6676 | 6675 | 6674 | 1 (1 / 0) | 1 | 1 | 0 | 0 | 0 |
-| timing-D1-S0-halfword.json | 20261110-143420 | 68515637c512 | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S0-word.json | 20261110-143420 | 74411ff5d331 | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S1-halfword.json | 20261110-143420 | 955069e1cfc7 | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S1-word.json | 20261110-143420 | 80f0b1609bbe | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S2-halfword.json | 20261110-143420 | a128e8986a0e | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S2-word.json | 20261110-143420 | e24d350aca4b | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S3-halfword.json | 20261110-143420 | 49ea28a86b7e | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D1-S3-word.json | 20261110-143420 | ed3e756afe73 | 242 | 236 | 242 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
-| timing-D2.json | 20261110-143520 | b7f075d7c5a3 | 1680 | 1640 | 1680 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 40 |
-| timing-D3.json | 20261110-143611 | 8105ac931d91 | 42 | 40 | 42 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 2 |
+| Dataset | Run | Recorded with picosim | SHA-256 | Cases | Compared | Match | Differ (known / new) | In part | Pending | Not compared | Skipped | Calibration |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| encodings-B1.json | 20261111-002711 | 9677665741 (uncommitted changes) | 78c8e5d445f2 | 59386 | 59105 | 59105 | 0 (0 / 0) | 12286 | 24 | 1 | 256 | 0 |
+| encodings-B2.json | 20261110-145854 | 9677665741 (uncommitted changes) | c0679124587b | 19393 | 19393 | 19393 | 0 (0 / 0) | 3 | 0 | 0 | 0 | 0 |
+| encodings-B3.json | 20261110-152202 | 9677665741 (uncommitted changes) | ff7d76527122 | 5400 | 5397 | 5397 | 0 (0 / 0) | 1 | 3 | 0 | 0 | 0 |
+| encodings-B4.json | 20261112-144025 | 06a9f61f34 (uncommitted changes) | d7d359e52251 | 3110 | 3101 | 3101 | 0 (0 / 0) | 2 | 9 | 0 | 0 | 0 |
+| encodings-B5.json | 20261112-144532 | 06a9f61f34 (uncommitted changes) | 18fbad1f267f | 6676 | 6675 | 6674 | 1 (1 / 0) | 1 | 1 | 0 | 0 | 0 |
+| timing-D1-S0-halfword.json | 20261110-143420 | 73db057219 (uncommitted changes) | 68515637c512 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S0-word.json | 20261110-143420 | 73db057219 (uncommitted changes) | 74411ff5d331 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S1-halfword.json | 20261110-143420 | 73db057219 (uncommitted changes) | 955069e1cfc7 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S1-word.json | 20261110-143420 | 73db057219 (uncommitted changes) | 80f0b1609bbe | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S2-halfword.json | 20261110-143420 | 73db057219 (uncommitted changes) | a128e8986a0e | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S2-word.json | 20261110-143420 | 73db057219 (uncommitted changes) | e24d350aca4b | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S3-halfword.json | 20261110-143420 | 73db057219 (uncommitted changes) | 49ea28a86b7e | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D1-S3-word.json | 20261110-143420 | 73db057219 (uncommitted changes) | ed3e756afe73 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
+| timing-D2.json | 20261110-143520 | 73db057219 (uncommitted changes) | b7f075d7c5a3 | 1680 | 1640 | 1640 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 40 |
+| timing-D3.json | 20261110-143611 | 73db057219 (uncommitted changes) | 8105ac931d91 | 42 | 40 | 40 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 2 |
 
 ## Differences
 

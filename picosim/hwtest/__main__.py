@@ -20,6 +20,10 @@ A step-by-step result is one of
   INCONCLUSIVE  nothing differed, but too little was compared (stopped by you)
   DIFFERENT     a disagreement
 
+A benchmark run on the stand-in is labelled MODEL ONLY instead of IDENTICAL:
+the stand-in's SysTick counts picosim's own model, so its cycles agree by
+construction and say nothing about the chip.
+
 Exit status:
   0  every test is identical (with --accept-bounded, BOUNDED counts too)
   1  a test differs, could not run, or the run was interrupted
@@ -135,7 +139,10 @@ def print_summary(r):
             print(f"    step {row['n']} 0x{row['addr']:08X} (0x{row.get('chip_addr', row['addr']):08X} on the "
                   f"{side}) {row['text']}: {', '.join(row['diffs'])}")
     else:
-        print(f"  {LABEL.get(v, v.upper())}  {r.get('note', '')}")
+        print(f"  {provenance.verdict_text(r)}  {r.get('note', '')}")
+        if provenance.model_only(r):
+            print("  (the stand-in times picosim's own model: this compares the model with itself, "
+                  "not with a chip)")
         print(f"  ran on: {prov['evidence_label']} ({prov['target'].get('description', 'unknown')})")
         tl = r.get('timing') or provenance.timing_labels(prov, r.get('stretches'), r.get('calibration'))
         print(f"  cycles from: {tl['picosim']}")

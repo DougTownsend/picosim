@@ -31,7 +31,8 @@
   {
    "id": "registers.differences",
    "value": 19,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "the datasheet (RP2040 SVD). picosim models 4 of these registers, IO_BANK0 INTR0-3, with the reset values the chip read (not the SVD's); it models none of the other 15"
   },
   {
    "id": "registers.read_side_effects",

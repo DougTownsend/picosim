@@ -29,7 +29,7 @@ import struct
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
-from ..memmap import (FLASH_BASE, OS_END, USER_BASE, MAIN_PTR, SRAM_BASE, SRAM_END,
+from ..memmap import (FLASH_BASE, USER_BASE, MAIN_PTR, SRAM_BASE,
                       STACK_TOP, fmt)
 
 CODE_HW = 0x20020000          # where the chip holds picosim's flash (0x10000000)

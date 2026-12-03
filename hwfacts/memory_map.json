@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "8d69161720ee0dd37b6eef862f47973c931c2e3f",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": "b6c7a134ff4178bbcd4a20b58373555ce3cde451",
   "campaign": "A",
@@ -20,7 +21,20 @@
   "runs": 2,
   "agreed": false,
   "target": "openocd",
-  "chip_label": "chip1"
+  "chip_label": "chip1",
+  "repeat": {
+   "run_id": "20261105-143035-repeat",
+   "disagree": 44,
+   "fields": [
+    "f_r0"
+   ],
+   "where": {
+    "SRAM words the probes do not set": 39,
+    "WATCHDOG TICK (0x4005802C)": 2,
+    "past the end of the SIO (0xD00001A0, 0xD00001C0, 0xD00001E0)": 3
+   }
+  },
+  "agreed_note": "agreed is false because 44 of the 924 core probes read a different value in the repeat run (the same cases in another batch order). Every one of the 44 differs only in the value read (f_r0); none differs in whether the access worked or faulted, which is what the region facts rest on. 39 are SRAM words the probes never set, whose contents depend on what ran there before; 2 are WATCHDOG TICK, whose COUNT field runs; 3 are reads past the end of the SIO's registers, which returned different values (not explained yet). The values in 'probes' are the first run's. Worked out on 2026-11-30 from the two raw runs (memmap-core-probes/20261105-143035 and its repeat)."
  },
  "facts": [
   {

@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "8d69161720ee0dd37b6eef862f47973c931c2e3f",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": null,
   "campaign": "0",
