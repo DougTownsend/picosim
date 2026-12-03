@@ -9,6 +9,7 @@ import hashlib
 import os
 import struct
 import sys
+import weakref
 from dataclasses import dataclass, field
 
 from .cpu import CPU, SimulatorError
@@ -155,8 +156,23 @@ def _sections(elf_path):
     return out
 
 
-def load_program(path, trace=False, verbose=False):
-    """Assemble (if needed), load and link `path` with the OS; return a Program."""
+def _drop_entry_warning(msg):
+    """The linker's output without its \"cannot find entry symbol main\"
+    warning (review A12).  link.ld's ENTRY(main) makes the linker say it
+    first whenever main: is missing or not .global, even when the real
+    mistake is another one; a link that fails says only that mistake.  (A
+    program that links without main: gets load_program's own plain
+    message.)"""
+    lines = msg.splitlines()
+    keep = [ln for ln in lines if 'cannot find entry symbol' not in ln]
+    return '\n'.join(keep) if keep else msg
+
+
+def load_program(path, trace=False, verbose=False, include_dir=None):
+    """Assemble (if needed), load and link `path` with the OS; return a
+    Program.  `include_dir`: where the student's own file is, when `path` is
+    a copy of it elsewhere (program settings filled in), so its `.include`
+    lines still find the files next to it."""
     from elftools.common.exceptions import ELFError
     from .sim import assemble, load_elf, elf_symbol, elf_names
 
@@ -175,9 +191,10 @@ def load_program(path, trace=False, verbose=False):
         if verbose:
             print(f"Assembling '{input_file}'...", file=sys.stderr, flush=True)
         ok, msg = assemble(input_file, elf_out, ld_file,
-                           extra_s_files=[peripherals], extra_ld_flags=[just_syms])
+                           extra_s_files=[peripherals], extra_ld_flags=[just_syms],
+                           include_dirs=[include_dir] if include_dir else ())
         if not ok:
-            raise LoadError(f"Assembler/linker error:\n{msg}")
+            raise LoadError(f"Assembler/linker error:\n{_drop_entry_warning(msg)}")
         input_file = elf_out
 
     try:
@@ -220,14 +237,17 @@ def load_program(path, trace=False, verbose=False):
     image = memory
     cpu = _build_cpu(memory, os_entry, asm_map, sym_map, trace)
 
+    names = {**elf_names(os_elf_path), **elf_names(input_file)}
+
     # label_map: name → addr, restricted to addresses that have disassembly.
+    # Every name counts, not only the one sym_map keeps per address: main:
+    # and loop: on the same line are both code labels (review panel S10).
     label_map = {name: addr for addr, name in sym_map.items() if addr in asm_map}
+    label_map.update({name: addr for name, addr in names.items() if addr in asm_map})
 
     source = _source_map(os_elf_path, os.path.join(_script_dir(), 'os.s'))
     if s_source:
         source.update(_source_map(input_file, s_source))
-
-    names = {**elf_names(os_elf_path), **elf_names(input_file)}
 
     return Program(path, cpu, asm_map, sym_map, label_map, user_entry, source, image, os_entry,
                    _sections(input_file), names, input_file)
@@ -241,7 +261,12 @@ def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
     cpu = CPU(Memory(memory), os_entry, asm_map, sym_map, trace=trace)
     gpio = GPIO()
     core = cpu._core
-    gpio.clock = lambda: core.m0_cycles    # pulls and the synchroniser run on RP2040 time
+    ref = weakref.ref(core)                # weak: the core must not keep itself alive (A1)
+
+    def clock():                           # pulls and the synchroniser run on RP2040 time
+        c = ref()
+        return c.m0_cycles if c is not None else 0
+    gpio.clock = clock
     cpu.add_peripheral(gpio)
     cpu.gpio = gpio
     return cpu

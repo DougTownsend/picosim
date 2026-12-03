@@ -31,7 +31,7 @@ The C++ core (picosim_core.cpp) holds the memories; the sizes here come from it.
 """
 
 from ._picosim_core import (CPUCore, ROM_BASE, ROM_SIZE, FLASH_BASE, FLASH_SIZE,
-                            SRAM_BASE, SRAM_SIZE, SRAM_NS_BASE, SRAM_NS_SIZE, CODE_SLOTS)
+                            SRAM_BASE, SRAM_SIZE, SRAM_NS_BASE, SRAM_NS_SIZE)
 
 ROM_END = ROM_BASE + ROM_SIZE
 FLASH_END = FLASH_BASE + FLASH_SIZE

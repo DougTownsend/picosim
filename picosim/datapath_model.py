@@ -123,15 +123,21 @@ class Datapath:
             probe['ADDR2MUX'] = {'select': a2s, 'used': True, 'out': off & MASK,
                                  'inputs': self._addr2_inputs(ir, ir2, port(sr2) if sr2 else None)}
 
-        # ALU: A is the SR1 read port when SR1 is selected this cycle (PASS of
-        # store data), otherwise the A latch; B is the B latch.
+        # ALU: input A has a 2-to-1 select in front of it.  Its select is not
+        # a control signal of its own: it is decoded from two the FSM already
+        # sends.  ALUK=PASS with SR1 read in the same cycle (store data in
+        # FETCH_OPERANDS) takes the SR1 read port; everything else takes the
+        # ALU A input register (BX's PASS of the target loaded a cycle before
+        # too).  The diagram, the ALU card and its Inside view show it.  B is ALU B.
         op = sel('ALUK=')
         alu_out, alu_flags = None, {}
         if op:
-            a = port(sr1) if sr1 and op == 'PASS' else self.alu_a.value
+            from_port = bool(sr1) and op == 'PASS'
+            a = port(sr1) if from_port else self.alu_a.value
             alu_out, alu_flags = ALU.compute(op, a, self.alu_b.value, f['C'])
             probe['ALU'] = {'op': op, 'a': a, 'b': self.alu_b.value, 'c': f['C'],
-                            'out': alu_out, 'flags': dict(alu_flags), 'used': True}
+                            'out': alu_out, 'flags': dict(alu_flags), 'used': True,
+                            'a_from': 'SR1 read port' if from_port else 'ALU A input register'}
 
         # memory read (MEM.EN, R/W=READ) — fetches read a halfword
         size = 'halfword' if state.startswith('FETCH') and state != 'FETCH_OPERANDS' \
@@ -164,7 +170,7 @@ class Datapath:
             writes.append((self.mar.value, Memory.SIZE[self.held.get('SIZE=', 'word')], self.mdr.value))
         new_pc = None
         if 'LD.PC' in sig:
-            pc_inputs = {'PC+2': adder(self.pc.value, 2), 'ADDER': addr_sum,
+            pc_inputs = {'INC': adder(self.pc.value, int(sel('PCINC=') or '+2')), 'ADDER': addr_sum,
                          'BUS': clr_thumb(b) if b is not None else None}
             new_pc = mux(sel('PCMUX='), pc_inputs)
             probe['PCMUX'] = {'select': sel('PCMUX='), 'inputs': pc_inputs, 'out': new_pc,
@@ -175,16 +181,20 @@ class Datapath:
             new_mdr = mem_data if mem_data is not None else store_align(b, self.held.get('SIZE=', 'word'))
         dr = sel('DR=') or self.held.get('DR=')
         reg_writes = {}
+        direct = {}          # SP / LR written through their own load enable, not DR
         if 'LD.REG' in sig:
             reg_writes[REG[dr]] = b
         if 'LD.SP' in sig:
             reg_writes[13] = b
+            direct['SP'] = 'LD.SP'
         if 'LD.LR' in sig:
             reg_writes[14] = set_thumb(b) if 'SET THUMB BIT' in sig else b
+            direct['LR'] = 'LD.LR'
         new_flags = alu_flags
         if 'LD.SYS' in sig:                     # MSR: the bus value goes to a system register
             if sysreg in ('MSP',):
                 reg_writes[13] = b & ~3 & MASK
+                direct['SP'] = 'LD.SYS'
             new_flags = self.sys.write(sysreg, b)
         sr2mux = mux('IMM' if 'SR2MUX=IMM' in sig else 'REG',
                      {'IMM': ImmExtract.alu_immediate(ir) if 'SR2MUX=IMM' in sig else None,
@@ -219,6 +229,7 @@ class Datapath:
         probe['REGFILE'] = {'regs': list(self.rf.r), 'dr': dr if 'LD.REG' in sig else None,
                             'ld_reg': int('LD.REG' in sig),
                             'writes': {RegisterFile.NAMES[n]: v for n, v in reg_writes.items()},
+                            'direct': direct,
                             'reads': rf_reads, 'pc_read': pcr,
                             'used': bool(rf_reads) or bool(reg_writes)}
         self.probe = probe

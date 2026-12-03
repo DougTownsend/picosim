@@ -548,17 +548,27 @@ public:
     // Measured on the RP2040 (Level 5, B4): the branch completes (PC = the
     // target, LR set for BLX) and the HardFault (INVSTATE) is taken at the
     // target, so picosim stops there, naming the branch that went there.
-    void bx_write_pc(uint32_t target, const std::string& how) {
+    // `popped`: the target came off the stack (POP {..., PC}).  A return
+    // address saved by push {..., lr} always has bit 0 set (BL and BLX set
+    // it), so an even value there almost always means the pop took back a
+    // different word than the push saved: push and pop don't match.
+    void bx_write_pc(uint32_t target, const std::string& how, bool popped = false) {
         regs[15] = target & 0xFFFFFFFEu;
         if (strict && !(target & 1)) {
             invstate_pending = true;
             invstate_pc = regs[15];
-            invstate_msg =
-                how + " at " + hexs(_insn_addr) + " jumped to " + hexs(target) +
+            std::string head = how + " at " + hexs(_insn_addr) + " jumped to " + hexs(target) +
                 " with bit 0 clear. The Cortex-M0+ only runs Thumb code: like the Pico, picosim "
-                "made the jump and stops here, where the Pico takes a HardFault (INVSTATE). A code "
-                "address you jump to through a register needs bit 0 set: put .thumb_func (or "
-                ".type name, %function) before the label, so that ldr Rn, =name gives name + 1.";
+                "made the jump and stops here, where the Pico takes a HardFault (INVSTATE). ";
+            invstate_msg = popped
+                ? head + "The value came off the stack, but it is not a return address (those "
+                  "have bit 0 set), so most likely push and pop don't match: the pop takes back "
+                  "different registers than the push saved (for example push {r7, lr} but "
+                  "pop {pc}). List the same registers in both, with pc in the pop where the push "
+                  "has lr: push {r7, lr} ... pop {r7, pc}."
+                : head + "A code address you jump to through a register needs bit 0 set: put "
+                  ".thumb_func (or .type name, %function) before the label, so that "
+                  "ldr Rn, =name gives name + 1.";
         }
     }
 
@@ -583,8 +593,16 @@ public:
 
     std::string undefined_msg(uint32_t enc, bool wide) const {
         char b[16]; std::snprintf(b, sizeof b, wide ? "0x%08X" : "0x%04X", enc);
-        return std::string("Undefined instruction ") + b + " at " + hexs(_insn_addr) +
-               ": this is not a Cortex-M0+ (ARMv6-M) instruction, so the Pico would stop with a "
+        std::string head = std::string("Undefined instruction ") + b + " at " + hexs(_insn_addr);
+        // 0xFFFF in flash is erased flash: nothing was loaded there, so the
+        // program ran past its last instruction (a function with no return).
+        uint32_t first = wide ? enc >> 16 : enc;
+        if (first == 0xFFFF && mem_kind(_insn_addr) == MK_FLASH)
+            return head + ": this is empty (erased) flash, past the end of the program. main ran "
+                   "off its end (no pop {…, pc} / bx lr at the end?). A function has to end by "
+                   "returning: with pop {r7, pc} if it began with push {r7, lr}, or with bx lr. "
+                   "The Pico would stop here with a HardFault too.";
+        return head + ": this is not a Cortex-M0+ (ARMv6-M) instruction, so the Pico would stop with a "
                "HardFault. If it is data, keep it out of the path the program runs through.";
     }
 
@@ -750,6 +768,26 @@ public:
             check_halt();
             count++;
             if (max_steps >= 0 && (int64_t)count >= max_steps) break;
+        }
+        return count;
+    }
+
+    // The GUI's Run at full speed (review panel E2): like run(), but it
+    // stops (a) at an address in `stops` (breakpoints, a Step over's return
+    // address) once it has run at least one instruction, and (b) just before
+    // an SVC #3 (getchar), so the server decides whether a key is waiting.
+    // `stops` must be sorted.  Faults throw, as step() does.
+    uint64_t run_until(int64_t max_steps, const std::vector<uint32_t>& stops) {
+        uint64_t count = 0;
+        py::gil_scoped_release release;
+        while (!halted && (int64_t)count < max_steps) {
+            const uint32_t pc = regs[15];
+            if (count && std::binary_search(stops.begin(), stops.end(), pc)) break;
+            if (mem_kind(pc) != MK_IO && mem_kind(pc + 1) != MK_IO &&
+                (mem_get(pc) | (uint16_t)mem_get(pc + 1) << 8) == 0xDF03) break;
+            step();
+            check_halt();
+            count++;
         }
         return count;
     }
@@ -1053,7 +1091,7 @@ public:
             }
             if (pc_bit) {
                 uint32_t target = read32(regs[13]);
-                bx_write_pc(target, "POP {PC}");
+                bx_write_pc(target, "POP {PC}", true);
                 regs[13] += 4;
             }
             return;
@@ -1569,8 +1607,11 @@ public:
 
     // ── operand description for operate instructions ────────────────────────
 
+    // op is the ALUK value.  Chapter 7's ALUK names the ALU function, not
+    // the instruction: CMP is ALUK=SUB, CMN ADD and TST AND, with no LD.REG.
+    // mn is the instruction's own name, for the text.
     struct AluInfo {
-        std::string op;
+        std::string op, mn;
         int rd = -1, ra = -1, rb = -1;   // -1 = unused
         bool has_imm = false; uint32_t imm = 0;
         bool writes = true, flags = true;
@@ -1621,7 +1662,28 @@ public:
             a.op = "ADD"; a.rd = (hw >> 8) & 7; a.ra = 15; a.has_imm = true;
             a.imm = (uint32_t)(hw & 0xFF) << 2; a.flags = false;
         }
+        return aluk_of(a);
+    }
+
+    // The instruction's name stays in mn; op becomes the ALU function.
+    static AluInfo aluk_of(AluInfo a) {
+        a.mn = a.op;
+        if (a.op == "CMP") a.op = "SUB";
+        else if (a.op == "CMN") a.op = "ADD";
+        else if (a.op == "TST") a.op = "AND";
         return a;
+    }
+
+    // The flags an operation writes (LD.CC): add and subtract all four,
+    // shifts N Z C (C is unchanged by a shift of 0), the rest N and Z.
+    static std::string flags_written(const AluInfo& a, uint32_t shift_b) {
+        const std::string& k = a.op;
+        if (k == "ADD" || k == "SUB" || k == "ADC" || k == "SBC" || k == "NEG") return "NZCV";
+        if (k == "LSL" || k == "LSR" || k == "ASR" || k == "ROR") {
+            uint32_t amount = a.has_imm ? a.imm : (shift_b & 0xFF);
+            return amount ? "NZC" : "NZ";
+        }
+        return "NZ";
     }
 
     AluInfo alu_info32(uint32_t word) const {
@@ -1647,7 +1709,7 @@ public:
             else if (op4 == 0xC) { a.op = "MOVT"; a.ra = rd; a.imm = imm16; }
             else a.op = (op4 == 0x6 || op4 == 0xA) ? "SUB" : "ADD";
         }
-        return a;
+        return aluk_of(a);
     }
 
     // ── memory-access decode ─────────────────────────────────────────────────
@@ -1714,7 +1776,7 @@ public:
             begin_rec();
             MAR = regs[15];
             regs[15] += 2;
-            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=PC+2", "LD.PC"};
+            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=INC", "LD.PC"};
             ci.has_bus = true; ci.bus = MAR;
             ci.desc = "MAR <- PC (" + hex32(MAR) + "); PC <- PC + 2 = " + hex32(regs[15]);
         });
@@ -1744,7 +1806,7 @@ public:
         add("FETCH2_ADDR", "FETCH", [this](CycleInfo& ci) {
             MAR = regs[15];
             regs[15] += 2;
-            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=PC+2", "LD.PC"};
+            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=INC", "LD.PC"};
             ci.has_bus = true; ci.bus = MAR;
             ci.desc = "MAR <- PC (" + hex32(MAR) + "); PC <- PC + 2 = " + hex32(regs[15]);
         });
@@ -1880,9 +1942,12 @@ public:
         if (a.ra >= 0) sel.push_back(std::string("SR1=") + REGN[a.ra]);
         if (a.rb >= 0) sel.push_back(std::string("SR2=") + REGN[a.rb]);
         if (a.has_imm) sel.push_back("SR2MUX=IMM");
+        else if (a.rb >= 0) sel.push_back("SR2MUX=REG");
         sel.push_back("ALUK=" + a.op);
         ci.signals = sel;
-        ci.desc = "Decode: operate " + a.op + (a.flags ? "S" : "") + "; select operands and ALU function";
+        ci.desc = "Decode: operate " + a.mn + (a.flags && a.writes ? "S" : "") +
+                  "; select operands and ALU function" +
+                  (a.mn != a.op ? " (ALUK=" + a.op + ", with no register write)" : "");
         add("FETCH_OPERANDS", "FETCH OPERANDS", [this, a](CycleInfo& c) {
             // ALU A is only loaded when the operation has a first operand
             // (MOV, MVN, NEG, SXTB… use B alone).
@@ -1891,6 +1956,7 @@ public:
             if (a.ra >= 0) c.signals.push_back(std::string("SR1=") + REGN[a.ra]);
             if (a.rb >= 0) c.signals.push_back(std::string("SR2=") + REGN[a.rb]);
             if (a.has_imm) c.signals.push_back("SR2MUX=IMM");
+            else if (a.rb >= 0) c.signals.push_back("SR2MUX=REG");
             if (a.ra >= 0) c.signals.push_back("LD.ALUA");
             c.signals.push_back("LD.ALUB");
             std::string d = "ALU inputs: ";
@@ -1903,8 +1969,9 @@ public:
         add("EXECUTE_COMMIT", "EXECUTE", [this, a, wide, word](CycleInfo& c) {
             uint32_t pc_before = regs[15];
             if (wide) exec32(_insn_addr, word); else exec16(_insn_addr, (uint16_t)IR);
+            uint32_t shift_b = ALU_B;   // a shift's amount (before the edge)
             c.signals = {"ALUK=" + a.op};
-            std::string d = "ALU computes " + a.op;
+            std::string d = "ALU computes " + a.op + (a.mn != a.op ? " (for " + a.mn + ")" : "");
             if (a.writes) {
                 c.signals.push_back("GateALU");
                 c.signals.push_back(std::string("DR=") + REGN[a.rd]);
@@ -1923,9 +1990,13 @@ public:
                 if (a.rd == 15 && regs[15] != pc_before) c.branch = 1;
             }
             if (a.flags) {
+                // name only the flags this operation writes (Ch. 7: LD.CC
+                // captures the flags the instruction is defined to set)
                 c.signals.push_back("LD.CC");
-                d += "; flags NZCV <- " + std::to_string(N) + std::to_string(Z) +
-                     std::to_string(C) + std::to_string(V);
+                std::string fw = flags_written(a, shift_b), fv;
+                for (char f : fw) fv += std::to_string(f == 'N' ? N : f == 'Z' ? Z : f == 'C' ? C : V);
+                d += "; flags " + fw + " <- " + fv +
+                     (fw == "NZCV" ? "" : fw == "NZC" ? " (V unchanged)" : " (C and V unchanged)");
             }
             c.desc = d;
         });
@@ -1954,8 +2025,14 @@ public:
     void build_mem(CycleInfo& ci, MemInfo m) {
         std::string sz = m.width == 4 ? "word" : m.width == 2 ? "halfword" : "byte";
         std::string a1 = m.lit ? "Align(PC,4)" : m.rn == 13 ? "SP" : "SR1";
-        ci.signals = {std::string(m.load ? "DR=" : "SR=") + REGN[m.rt], "ADDR1MUX=" + a1,
-                      "ADDR2MUX=" + m.off_src, "SIZE=" + sz};
+        // as Ch. 7's DECODE: DR for a load, SR1 for the base register (SR2
+        // for an index register); a store's data register is read through
+        // SR1 later, in FETCH_OPERANDS
+        ci.signals = {};
+        if (m.load) ci.signals.push_back(std::string("DR=") + REGN[m.rt]);
+        if (!m.lit && m.rn >= 0 && m.rn != 13) ci.signals.push_back(std::string("SR1=") + REGN[m.rn]);
+        if (m.rm >= 0) ci.signals.push_back(std::string("SR2=") + REGN[m.rm]);
+        ci.signals.insert(ci.signals.end(), {"ADDR1MUX=" + a1, "ADDR2MUX=" + m.off_src, "SIZE=" + sz});
         ci.desc = std::string("Decode: ") + (m.load ? "load " : "store ") + sz +
                   "; select address inputs";
         add("EVALUATE_ADDRESS", "EVALUATE ADDRESS", [this, m, a1](CycleInfo& c) {
@@ -2032,9 +2109,12 @@ public:
                 c.desc = "Target = PC(" + hex32(_insn_addr + 4) + ") + " + std::to_string(off) +
                          " = " + hex32(target) + "; branch taken, PC <- target";
             } else {
+                // Ch. 7: BranchTaken=0 selects the sequential PC and LD.PC still loads it.
+                // The incrementer adds 0 (PCINC=+0), so the PC reloads the value fetch gave it.
+                c.signals.insert(c.signals.end(), {"PCINC=+0", "PCMUX=INC", "LD.PC"});
                 c.desc = std::string("Condition ") + cn[c4] + " false (NZCV=" + std::to_string(N) +
                          std::to_string(Z) + std::to_string(C) + std::to_string(V) +
-                         "); branch not taken, PC stays " + hex32(regs[15]);
+                         "); branch not taken, PC <- PC + 0 = " + hex32(regs[15]);
             }
         });
     }
@@ -2119,8 +2199,9 @@ public:
                          down ? "ADDR2MUX=-4n" : "ADDR2MUX=0", "GateADDR", "LD.MAR",
                          std::string("SR1=") + REGN[rn]};
             c.has_bus = true; c.bus = MAR;
-            c.desc = "MAR <- " + src_desc(rn) + (down ? " - " + std::to_string(total) : "") +
-                     " = " + hex32(MAR);
+            // POP / LDM start at the base itself: "MAR <- SP = 0x...", once
+            c.desc = down ? "MAR <- " + src_desc(rn) + " - " + std::to_string(total) + " = " + hex32(MAR)
+                          : "MAR <- " + src_desc(rn);
         });
         for (int i = 0; i < 16; ++i) {
             if (!(list & (1u << i))) continue;
@@ -2131,8 +2212,8 @@ public:
                     c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR);
                 });
                 if (i == 15) {
-                    add("EXECUTE_PC", "EXECUTE", [this, pc_how](CycleInfo& c) {
-                        bx_write_pc(MDR, pc_how);
+                    add("EXECUTE_PC", "EXECUTE", [this, pc_how, empty](CycleInfo& c) {
+                        bx_write_pc(MDR, pc_how, !empty);
                         MAR += 4;
                         c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "MAR+4"};
                         c.has_bus = true; c.bus = MDR; c.branch = 1;
@@ -2279,7 +2360,20 @@ PYBIND11_MODULE(_picosim_core, m) {
             if (!self.in_one_memory(addr, buf.size()))
                 throw std::runtime_error("load_memory: " + hex32(addr) + " + " + std::to_string(buf.size()) +
                                          " bytes is not inside ROM, flash or SRAM");
-            for (size_t i = 0; i < buf.size(); ++i) self.mem_set(addr + (uint32_t)i, (uint8_t)buf[i]);
+            // one block copy into the memory's array (byte by byte only for the
+            // SRAM view whose addresses are not one straight run)
+            const int k = mem_kind(addr);
+            if (k == MK_ROM) {
+                std::memcpy(self.rom + (addr - ROM_BASE), buf.data(), buf.size());
+            } else if (k == MK_SRAM) {
+                std::memcpy(self.sram + (addr - SRAM_BASE), buf.data(), buf.size());
+            } else if (k == MK_FLASH) {
+                const size_t o = addr - FLASH_BASE;
+                if (o + buf.size() > self.flash.size()) self.flash.resize(o + buf.size(), FLASH_ERASED);
+                std::memcpy(self.flash.data() + o, buf.data(), buf.size());
+            } else {
+                for (size_t i = 0; i < buf.size(); ++i) self.mem_set(addr + (uint32_t)i, (uint8_t)buf[i]);
+            }
         }, py::arg("data"), py::arg("addr"))
         .def("get_memory", [](CPUCore& self) {
             return py::bytes(reinterpret_cast<const char*>(self.sram), SRAM_SIZE);
@@ -2358,6 +2452,11 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_readwrite("PRIMASK", &CPUCore::PRIMASK)
         .def_readwrite("CONTROL", &CPUCore::CONTROL)
         .def_readwrite("PSP", &CPUCore::PSP)
+        // a BX / BLX / POP {PC} to an even address: the fault waiting at the
+        // target (Explain's forecast copies it, review panel S8)
+        .def_readwrite("invstate_pending", &CPUCore::invstate_pending)
+        .def_readwrite("invstate_pc", &CPUCore::invstate_pc)
+        .def_readwrite("invstate_msg", &CPUCore::invstate_msg)
 
         // ── callbacks ─────────────────────────────────────────────────────
         .def_readwrite("peripheral_read",  &CPUCore::peripheral_read)
@@ -2370,6 +2469,9 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def("run", &CPUCore::run,
              py::arg("max_steps") = -1,
              "Run until halted (or max_steps if >= 0). Releases the GIL.")
+        .def("run_until", &CPUCore::run_until, py::arg("max_steps"), py::arg("stops"),
+             "Run up to max_steps, stopping at a (sorted) stop address after the first "
+             "instruction, and just before any SVC #3 (getchar). Returns instructions run.")
         .def("is_32bit_thumb", [](CPUCore&, uint16_t hw) {
             return CPUCore::is_32bit_thumb(hw);
         })
@@ -2402,6 +2504,22 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_property_readonly("insn_total", [](const CPUCore& s) { return s.insn_total; })
         .def_readwrite("cycles", &CPUCore::cycles)
         // ── live RP2040 cycle count (picosim/timing.py install) ───────────
+        .def("m0_set_table", [](CPUCore& s, py::bytes narrow,
+                                const std::vector<std::vector<uint32_t>>& wide,
+                                int load_extra, int store_extra, int mul) {
+            // the same table as 65,536 uint16 codes (this machine's byte order,
+            // timing._m0_table_args) in one bytes object: one copy instead of
+            // converting 65,536 Python ints
+            auto buf = narrow.cast<std::string_view>();
+            if (buf.size() != 0x10000 * 2) throw std::invalid_argument("m0_set_table: 131072 bytes expected");
+            for (const auto& w : wide)
+                if (w.size() != 5) throw std::invalid_argument("m0_set_table: wide rows are [m1, v1, m2, v2, code]");
+            s.m0_narrow.resize(0x10000);
+            std::memcpy(s.m0_narrow.data(), buf.data(), buf.size());
+            s.m0_wide = wide;
+            s.m0_apb_load_extra = load_extra; s.m0_apb_store_extra = store_extra; s.m0_mul = mul;
+            s.m0_ready = true;
+        }, "Turn on the live RP2040 cycle count from a bytes table (timing.install calls this)")
         .def("m0_set_table", [](CPUCore& s, const std::vector<uint16_t>& narrow,
                                 const std::vector<std::vector<uint32_t>>& wide,
                                 int load_extra, int store_extra, int mul) {

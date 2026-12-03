@@ -1,6 +1,6 @@
 """
 "Inside this block": the gates a datapath block is made of, with the values
-of the cycle the student is looking at (Stage 3, docs/stage3-spec.md).
+of the cycle the student is looking at (Stage 3).
 
 The values come from the datapath model (datapath_model.py), which
 tests/test_datapath_model.py proves equal to the C++ core on every cycle.
@@ -20,7 +20,8 @@ Blocks:
   ALU              the adder/subtractor (XOR on b, carry-in) and the logic
                    units, chosen by ALUK through the output mux; the flags
                    N (bit 31), Z (NOR of all bits), C (carry out), V (carry
-                   into bit 31 XOR carry out of it).  Shifts, MUL and byte
+                   into bit 31 XOR carry out of it, which equals the textbook's
+                   NOT(a31 XOR b31) AND (a31 XOR result31)).  Shifts, MUL and byte
                    moves are shown as one unit each: Ch. 3 draws no gates for them.
   ADDR2MUX         the same decoder-and-OR mux, with ten inputs (the offsets)
   BUS, Gate*       the tri-state buffers onto the bus: enable 1 passes the
@@ -48,7 +49,7 @@ BLOCKS = {
         'inputs': ['REG', 'IMM'],                 # input0 (select = 0), input1 (select = 1)
         'input_names': ['SR2 (the register read port)', 'IMM (the immediate from IR)'],
         'select_name': 'SR2MUX=IMM',
-        'feeds': 'the B latch (LD.ALUB)',
+        'feeds': 'the ALU B input register (LD.ALUB)',
     },
     'addr1mux': {
         'kind': 'muxn', 'name': 'ADDR1MUX', 'title': '4-to-1 multiplexer',
@@ -64,9 +65,9 @@ BLOCKS = {
         'kind': 'muxn', 'name': 'PCMUX', 'title': '3-to-1 multiplexer',
         'chapter': 'Chapter 3: Decoder, Multiplexer',
         'formula': 'line i = 1 only when the select code is i;  output = OR of (line i AND input i)',
-        'inputs': ['PC+2', 'ADDER', 'BUS'],
-        'input_names': ['PC+2 (the incrementer)', 'ADDER (the address adder)',
-                        'BUS (with bit 0 cleared by CLR THUMB)'],
+        'inputs': ['INC', 'ADDER', 'BUS'],
+        'input_names': ['INC (the incrementer: PC + 2, or PC + 0)', 'ADDER (the address adder)',
+                        'BUS (with bit 0 cleared by CLR THUMB BIT)'],
         'select_name': 'PCMUX',
         'feeds': 'the PC (LD.PC)',
     },
@@ -85,7 +86,8 @@ BLOCKS = {
         'formula': ("subtract: b goes through XOR with 1 (NOT b) and carry-in is 1, so "
                     "a - b = a + NOT b + 1 (two's complement)"),
         'inputs': ['A', 'B'],
-        'input_names': ['a: the A latch (or SR1 for PASS)', 'b: the B latch'],
+        'input_names': ['a: the ALU A input register (or the SR1 read port for PASS)',
+                        'b: the ALU B input register'],
         'select_name': 'ALUK',
         'feeds': 'GateALU (the bus) and the flags',
     },
@@ -258,14 +260,16 @@ def view(block, probes, history, cycle=None, bit=None, what_if=None):
     info = BLOCKS[block]
     out = {'block': block, **info, 'ok': False}
     if not probes:
-        out['why'] = 'No cycle has run yet. Press Step cycle (F11).'
+        out['why'] = 'No cycle has run yet. Press Step cycle (C or F11).'
         return out
     key = info.get('probe', info['name'])
     k = len(probes) - 1 if cycle is None else max(0, min(int(cycle), len(probes) - 1))
     used = [i for i in range(k + 1) if probes[i].get(key, {}).get('used')]
     if not used:
-        out['why'] = (f"{info['name']} has not been used by this instruction yet: its output "
-                      f"goes to {info['feeds']}, which this instruction has not used so far.")
+        so_far = f"cycles 0 to {k}" if k else "cycle 0"
+        out['why'] = (f"{info['name']} has not been used by this instruction yet: none of its "
+                      f"cycles so far ({so_far}) uses it. When it is used, its output goes "
+                      f"to {info['feeds']}.")
         out['state'] = history[k]['state']
         return out
     u = used[-1]
@@ -331,7 +335,8 @@ def _view_adder(info, p, bit):
 
 # ── the ALU ──────────────────────────────────────────────────────────────────
 
-# ALUK -> (unit, a is used, b is inverted, carry-in: 0, 1 or 'C')
+# ALUK -> (a is used, b is inverted, carry-in: 0, 1 or 'C').  CMP, CMN and
+# TST run as ALUK=SUB, ADD and AND (Ch. 7); their old names stay for safety.
 ADD_FAMILY = {'ADD': (True, 0, 0), 'CMN': (True, 0, 0), 'SUB': (True, 1, 1),
               'CMP': (True, 1, 1), 'ADC': (True, 0, 'C'), 'SBC': (True, 1, 'C'),
               'NEG': (False, 1, 1)}
@@ -339,9 +344,9 @@ ADD_FAMILY = {'ADD': (True, 0, 0), 'CMN': (True, 0, 0), 'SUB': (True, 1, 1),
 LOGIC = {'AND': ('AND', lambda a, b: a & b), 'TST': ('AND', lambda a, b: a & b),
          'ORR': ('OR', lambda a, b: a | b), 'EOR': ('XOR', lambda a, b: a ^ b),
          'BIC': ('AND NOT', lambda a, b: a & (1 - b)), 'MVN': ('NOT', lambda a, b: 1 - b),
-         'MOV': ('wire', lambda a, b: b)}
+         'MOV': ('wire', lambda a, b: b)}          # no gate: b goes straight through
 OTHER_UNITS = {'LSL': 'the shifter', 'LSR': 'the shifter', 'ASR': 'the shifter',
-               'ROR': 'the shifter', 'MUL': 'the multiplier', 'PASS': 'a wire (PASS: a goes straight through)',
+               'ROR': 'the shifter', 'MUL': 'the multiplier', 'PASS': 'a wire',
                'SXTB': 'the extend unit', 'SXTH': 'the extend unit', 'UXTB': 'the extend unit',
                'UXTH': 'the extend unit', 'REV': 'the byte-reverse unit',
                'REV16': 'the byte-reverse unit', 'REVSH': 'the byte-reverse unit'}
@@ -368,12 +373,28 @@ def logic_word(op, a, b):
     return r, {'N': r >> 31 & 1, 'Z': int(r == 0)}
 
 
+def overflow_textbook(a, b2, r):
+    """V as textbook Ch. 3 writes it, on the adder's own inputs a and b'
+    (b after the XOR): NOT(a31 XOR b'31) AND (a31 XOR result31).  Adding
+    two numbers of the same sign gave a result of the other sign."""
+    a31, b31, r31 = a >> 31 & 1, b2 >> 31 & 1, r >> 31 & 1
+    return {'a31': a31, 'b31': b31, 'r31': r31, 'same_sign': 1 - (a31 ^ b31),
+            'sign_flip': a31 ^ r31, 'v': (1 - (a31 ^ b31)) & (a31 ^ r31)}
+
+
 def _view_alu(info, p, bit):
     op, a, b, c = p['op'], p['a'], p['b'], p['c']
-    out = {'op': op, 'values': [a, b], 'out': p['out'], 'flags': p['flags'], 'carry_flag': c}
+    a_from = p.get('a_from', 'ALU A input register')
+    out = {'op': op, 'values': [a, b], 'out': p['out'], 'flags': p['flags'], 'carry_flag': c,
+           'a_from': a_from,
+           'a_select': (f"Input a came from the {a_from} this cycle. A 2-to-1 select in front of "
+                        "input a takes the SR1 read port when ALUK=PASS and SR1 is read in the same "
+                        "cycle (store data), and the ALU A input register otherwise. Its select is decoded "
+                        "from ALUK and SR1, so it has no control signal of its own.")}
     if op in ADD_FAMILY:
         r, carries, flags, b2 = addsub(op, a, b, c)
         use_a, inv, cin = ADD_FAMILY[op]
+        out['v_textbook'] = overflow_textbook(a if use_a else 0, b2, r)
         if bit is None:
             bit = next((i for i in range(32) if carries[i]), None)
             if bit is None:
@@ -394,14 +415,23 @@ def _view_alu(info, p, bit):
         table = [{'a': i, 'b': j, 'out': f(i, j)} for i in (0, 1) for j in (0, 1)]
         out.update({'unit': 'logic', 'gate': gname, 'bit': bit,
                     'slice': {'a': x, 'b': y, 'out': f(x, y)}, 'table': table,
-                    'row': x * 2 + y, 'gate_flags': flags, 'sum': r})
+                    'row': x * 2 + y, 'gate_flags': flags, 'sum': r,
+                    # MOV has no gate: each result bit is a wire from b
+                    'copies': gname != 'wire'})
     else:
-        out.update({'unit': 'other', 'unit_name': OTHER_UNITS.get(op, 'another unit'),
-                    'bit': _bit(bit, 0), 'gate_flags': {}})
+        unit = OTHER_UNITS.get(op, 'another unit')
+        if op == 'PASS':
+            text = ("PASS sends input a straight to the output: one wire per bit, no gate. "
+                    f"Here a is the {a_from}. The result is 0x{(p['out'] or 0) & MASK:08X}.")
+        else:
+            text = (f"{op} uses {unit}. The textbook draws it as one block, not as gates, so "
+                    f"picosim does too: its result is 0x{(p['out'] or 0) & MASK:08X}.")
+        out.update({'unit': 'other', 'unit_name': unit, 'unit_text': text,
+                    'bit': _bit(bit, 0), 'gate_flags': {}, 'copies': False})
     # the output mux: ALUK picks which unit's result leaves the ALU
-    out['units'] = [{'name': 'adder/subtractor', 'ops': 'ADD SUB CMP CMN ADC SBC NEG',
+    out['units'] = [{'name': 'adder/subtractor', 'ops': 'ADD SUB ADC SBC NEG (CMP is SUB, CMN is ADD)',
                      'on': op in ADD_FAMILY},
-                    {'name': 'logic', 'ops': 'AND TST ORR EOR BIC MVN MOV', 'on': op in LOGIC},
+                    {'name': 'logic', 'ops': 'AND ORR EOR BIC MVN MOV (TST is AND)', 'on': op in LOGIC},
                     {'name': 'shifter', 'ops': 'LSL LSR ASR ROR', 'on': op in ('LSL', 'LSR', 'ASR', 'ROR')},
                     {'name': 'others', 'ops': 'MUL, extend, byte reverse, PASS',
                      'on': op not in ADD_FAMILY and op not in LOGIC and op not in ('LSL', 'LSR', 'ASR', 'ROR')}]
@@ -422,6 +452,9 @@ def _view_register(info, p, bit):
             'table': mux2_table(), 'row': sl['s'] * 4 + sl['i0'] * 2 + sl['i1']}
 
 
+# Tri-state buffers the model has but the diagram does not draw
+NOT_DRAWN = {'GateSYS': 'MRS: a system register; not drawn on the diagram'}
+
 TRI_TABLE = [{'en': e, 'data': x, 'out': (x if e else 'Z')} for e in (0, 1) for x in (0, 1)]
 
 
@@ -435,7 +468,10 @@ def _bus_slice(gates, bit):
         v = g['value']
         x = (v >> bit & 1) if v is not None else 0
         rows.append({'name': g['name'], 'en': g['en'], 'data': x, 'driven': v is not None,
-                     'out': tri_state_bit(g['en'], x)})
+                     'out': tri_state_bit(g['en'], x),
+                     # GateSYS (MRS reads a system register) is not on the
+                     # diagram: system registers are outside the Ch. 7 datapath
+                     'drawn': g['name'] not in NOT_DRAWN})
     drivers = [r for r in rows if r['en']]
     if not drivers:
         b = 'Z'
@@ -459,6 +495,7 @@ def _view_bus(info, p, bit):
         fi = next((i for i, g in enumerate(rows) if g['en']), 0)
     f = rows[fi]
     return {'gates': rows, 'focus_index': fi, 'bus_bit': b, 'drivers': n, 'out': out,
+            'not_drawn': dict(NOT_DRAWN),
             'values': [g['value'] for g in gates], 'bit': bit,
             'slice': {'en': f['en'], 'data': f['data'], 'out': f['out']},
             'table': TRI_TABLE, 'row': f['en'] * 2 + f['data']}
@@ -468,17 +505,22 @@ REG_NAMES = ['R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10',
              'R11', 'R12', 'SP', 'LR', 'PC']
 
 
-def _regfile_slice(p, bit, dr_code, ld):
+def _regfile_slice(p, bit, dr_code, ld, direct=None):
+    """`direct`: {'SP': 'LD.SP', ...}, registers loaded through their own
+    load enable (Ch. 7: SP and LR have their own load paths), not DR."""
     d = decoder(dr_code if dr_code is not None else 0, 16, 4)
     lines = d['lines'] if dr_code is not None else [0] * 16
-    enables = [line & ld for line in lines[:15]]
+    ands = [line & ld for line in lines[:15]]            # the decoder's AND gates
+    direct = direct or {}
+    # a register's load enable: its AND gate, or its own LD.SP / LD.LR
+    enables = [a | int(REG_NAMES[i] in direct) for i, a in enumerate(ands)]
     reads = {}
     for port, r in p['reads'].items():
         code = REG_NAMES.index(r['reg']) if r['reg'] in REG_NAMES else None
         reads[port] = {'reg': r['reg'], 'code': code, 'value': r['value'],
                        'bit': (r['value'] or 0) >> bit & 1}
     return {'dr_bits': d['bits'] if dr_code is not None else None, 'lines': lines,
-            'enables': enables, 'ld': ld, 'reads': reads,
+            'ands': ands, 'enables': enables, 'direct': dict(direct), 'ld': ld, 'reads': reads,
             'bits': [v >> bit & 1 for v in p['regs']]}
 
 
@@ -489,16 +531,27 @@ def _view_regfile(info, p, bit):
         vals = [r['value'] for r in p['reads'].values()] + list(p['writes'].values())
         bit = _lowest_diff([0] + [v or 0 for v in vals]) if vals else 0
     bit = _bit(bit, 0)
-    sl = _regfile_slice(p, bit, code, p['ld_reg'])
+    direct = p.get('direct', {})
+    sl = _regfile_slice(p, bit, code, p['ld_reg'], direct)
     table = [{'code': [(i >> j) & 1 for j in (3, 2, 1, 0)], 'line': i, 'reg': REG_NAMES[i]}
              for i in range(16)]
     return {'regs': p['regs'], 'dr': dr, 'dr_code': code, 'ld_reg': p['ld_reg'],
             'writes': p['writes'], 'reads': p['reads'], 'out': None, 'values': [],
             'bit': bit, 'slice': sl, 'table': table, 'row': code if code is not None else -1,
             '_probe': p,
-            'write_note': ('LD.REG = 0: no register in the file is written this cycle' +
-                           (' (LD.SP / LD.LR load SP / LR directly)' if p['writes'] else '.'))
-            if not p['ld_reg'] else ''}
+            'write_note': _write_note(p['ld_reg'], direct)}
+
+
+def _write_note(ld_reg, direct):
+    """What the write side does when LD.REG is 0 (the DR decoder enables
+    nothing), naming SP / LR when their own load enable writes them."""
+    if ld_reg:
+        return ''
+    if not direct:
+        return 'LD.REG = 0: no register in the file is written this cycle.'
+    still = ' '.join(f"{r} is still written: it has its own load enable, {s}."
+                     for r, s in direct.items())
+    return f"LD.REG = 0, so the DR decoder enables no register. {still}"
 
 
 # ── what if ──────────────────────────────────────────────────────────────────
@@ -519,7 +572,7 @@ def _what_if(v, row):
         notes.append("Only the select code is changed; the inputs are this cycle's bits.")
     elif kind == 'regfile':
         p = v.pop('_probe')
-        v['slice'] = _regfile_slice(p, v['bit'], row, 1)
+        v['slice'] = _regfile_slice(p, v['bit'], row, 1, p.get('direct'))
         notes.append(f"DR = {REG_NAMES[row]} with LD.REG = 1: decoder line {row} is 1, so "
                      + (f"{REG_NAMES[row]}'s load enable would be 1 and it would load the bus at the edge."
                         if row < 15 else "but the PC is not in the register file (it has its own register and PCMUX)."))

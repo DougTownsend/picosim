@@ -58,6 +58,11 @@ def run_one(hws, regs=None, cycle=False):
     return c
 
 
+
+def _text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
 class ProgramFile:
     def __init__(self, body):
         self.dir = tempfile.TemporaryDirectory()
@@ -557,9 +562,9 @@ class StateDocsTest(unittest.TestCase):
 
     def test_every_state_documented(self):
         import re
-        core = open(os.path.join(ROOT, 'picosim', 'picosim_core.cpp')).read()
+        core = _text(os.path.join(ROOT, 'picosim', 'picosim_core.cpp'))
         used = set(re.findall(r'add\("([A-Z0-9_]+)"', core))
-        info = open(os.path.join(ROOT, 'gui', 'scripts', 'state_info.gd')).read()
+        info = _text(os.path.join(ROOT, 'gui', 'scripts', 'state_info.gd'))
         order = re.search(r'const ORDER := \[(.*?)\]', info, re.S).group(1)
         documented = set(re.findall(r'"([A-Z0-9_]+)"', order))
         self.assertEqual(used, documented)
@@ -569,7 +574,7 @@ class StateDocsTest(unittest.TestCase):
     def test_sequences_match_core(self):
         from picosim.cycles import trace, _compress
         import re
-        info = open(os.path.join(ROOT, 'gui', 'scripts', 'state_info.gd')).read()
+        info = _text(os.path.join(ROOT, 'gui', 'scripts', 'state_info.gd'))
         rows = dict(re.findall(r'\["([^"]+)", "([^"]+)", \d', info))
         checks = {   # encoding -> the SEQUENCES row that describes it
             (0x1842, 0): "Operate", (0x6842, 0): "Load", (0x6042, 0): "Store",

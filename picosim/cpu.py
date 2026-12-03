@@ -13,7 +13,7 @@ This module wraps it with the Python interface expected by sim.py:
 
 import os
 import sys
-import struct
+import weakref
 
 from ._picosim_core import CPUCore as _CPUCore
 from . import _picosim_core as _core_mod
@@ -213,6 +213,11 @@ def unmapped_message(addr, write, insn_addr, access='data'):
     if SRAM_BASE - 0x100 <= addr < SRAM_BASE and access == 'data' and write:
         hint = (" That is just below SRAM, where the stack would go next: the stack has run out "
                 "(too many nested calls or pushes without pops?).")
+    elif SRAM_END <= addr < SRAM_END + 0x100 and access == 'data':
+        hint = (f" That is just past the end of SRAM: the last byte of SRAM is {fmt(SRAM_END - 1)}. "
+                f"The stack starts at {fmt(STACK_TOP)}, one past the end, and grows down, so the "
+                "stack pointer must move down (push, or sub sp) before anything is stored at SP. "
+                "Is the address in the register what you meant?")
     elif ROM_END <= addr < FLASH_BASE:
         hint = " That is past the end of the ROM. Is the address in the register what you meant?"
     elif XIP_SRAM[0] <= addr < XIP_SRAM[1]:
@@ -224,7 +229,13 @@ def unmapped_message(addr, write, insn_addr, access='data'):
 
 
 def svc_write_data(core):
-    """The bytes SVC #0 (write) prints: R2 bytes from address R1, in memory."""
+    """The bytes SVC #0 (write) prints: R2 bytes from address R1, in memory,
+    to file descriptor R0, which must be 1 (stdout) or 2 (stderr).  Every
+    path that runs a program (the terminal, the GUI, its replays, Explain,
+    the walkthrough) calls this, so they all stop the same way."""
+    fd = core.get_reg(0)
+    if fd not in (1, 2):
+        raise SimulatorError(f"SVC #0 (write): file descriptor {fd} is not 1 (stdout) or 2 (stderr)")
     buf, n = core.get_reg(1), core.get_reg(2)
     if n and span(buf, n) is None:
         raise SimulatorError(f"SVC #0 (write): {n} bytes at {fmt(buf)} are not all inside one of "
@@ -232,31 +243,70 @@ def svc_write_data(core):
     return core.get_mem_slice(buf, n)
 
 
-# ── CPU ────────────────────────────────────────────────────────────────────────
+# ── the core, with callbacks Python's garbage collector can see ───────────────
+#
+# A callback stored straight into the C++ core (a std::function) holds a
+# strong reference that Python's garbage collector cannot see.  Every handler
+# refers back to its machine (_Bus.periph_read through the CPU, a replay's
+# svc closure through the core), so each throw-away machine (Step back,
+# Explain's forecasts, the walkthrough) made a cycle the collector could not
+# break, and none was ever freed (review A1: 200 Step backs, 73 MB to 640 MB).
+# Core keeps each handler in its own __dict__, where the collector does see
+# it, and gives the C++ side only a small function that holds the core
+# weakly.  Code that sets core.svc_handler = ... needs no change: a handler
+# that refers back to its core (explain.py's forecast, walkthrough.py) is now
+# an ordinary cycle the collector frees.  The CPU's own handlers (_Bus) and
+# the GPIO's clock (loader.py) hold the core weakly, so a machine nothing
+# else refers to (Step back's old one) is freed at once.
 
-class CPU:
-    def __init__(self, memory, entry, asm_map, sym_map, trace=False):
-        self._core   = _CPUCore()
-        timing.install(self._core)     # the live RP2040 cycle count (core.m0_cycles)
-        self.memory  = memory          # Memory object (for peripheral dispatch)
-        self.asm_map = asm_map
-        self.sym_map = sym_map
-        self.trace   = trace
-        self.gpio    = None            # GPIO object for display/interactive use
+class Core(_CPUCore):
+    """CPUCore whose peripheral_read, peripheral_write and svc_handler do not
+    keep the machine alive."""
+
+
+def _weak_callback(name):
+    raw = getattr(_CPUCore, name)          # pybind11's property on the C++ member
+    key = '_cb_' + name
+
+    def get(self):
+        return self.__dict__.get(key)
+
+    def set_(self, fn):
+        self.__dict__[key] = fn
+        if fn is None:
+            raw.__set__(self, None)
+            return
+        ref = weakref.ref(self)
+
+        def call(*args):
+            return ref().__dict__[key](*args)
+        raw.__set__(self, call)
+
+    setattr(Core, name, property(get, set_, doc=raw.__doc__))
+
+
+for _name in ('peripheral_read', 'peripheral_write', 'svc_handler'):
+    _weak_callback(_name)
+del _name
+
+
+class _Bus:
+    """The C++ core's peripheral and SVC callbacks.  It holds the core only
+    weakly: the core holds these callbacks, and the CPU holds the core, so a
+    strong reference here would keep every dropped machine alive until the
+    garbage collector found the cycle (review A1)."""
+
+    def __init__(self, core, memory):
+        self._ref = weakref.ref(core)
+        self.memory = memory           # Memory object (for peripheral dispatch)
         self.printed = []              # what the program printed (for the prompt's check)
+        self.echo = True               # False: keep the output in printed only (picosim --check)
+        self.input = None              # bytes for getchar instead of the keyboard (picosim --check)
+        self._pending = bytearray()    # the rest of a typed character's UTF-8 bytes
 
-        # Initialise registers
-        self._core.set_reg(13, STACK_TOP)    # SP
-        self._core.set_reg(14, 0xFFFFFFFF)   # LR sentinel
-        self._core.pc = entry
-
-        # Copy the program's ROM, flash and SRAM into the C++ core
-        memory.image.load_into(self._core)
-
-        # Wire callbacks: peripheral I/O and SVC
-        self._core.peripheral_read  = self._periph_read
-        self._core.peripheral_write = self._periph_write
-        self._core.svc_handler      = self._svc_dispatch
+    @property
+    def _core(self):
+        return self._ref()
 
     # ── peripheral callbacks ──────────────────────────────────────────────────
     # The C++ core calls these for every address outside ROM, flash and
@@ -273,17 +323,141 @@ class CPU:
                                  reason=unmapped_reason(addr)[0])
         return block
 
-    def _periph_read(self, addr, nbytes):
+    def periph_read(self, addr, nbytes):
         b = self._block(addr, False)
         if nbytes == 4: return b.read32(addr)
         if nbytes == 2: return b.read16(addr)
         return b.read8(addr)
 
-    def _periph_write(self, addr, val, nbytes):
+    def periph_write(self, addr, val, nbytes):
         b = self._block(addr, True)
         if nbytes == 4: b.write32(addr, val)
         elif nbytes == 2: b.write16(addr, val)
         else: b.write8(addr, val)
+
+    # ── SVC syscall dispatch (called from C++ core) ───────────────────────────
+
+    def svc_dispatch(self, num):
+        if num == 0:
+            # write(fd, buf_addr, len) — to the terminal only (fd 1 or 2)
+            fd  = self._core.get_reg(0)      # svc_write_data refuses anything but 1 and 2
+            sys.stdout.flush()
+            data = svc_write_data(self._core)
+            self.printed.append(bytes(data).decode('latin-1'))
+            if self.echo:
+                os.write(fd, data)
+        elif num == 1:
+            # exit(code)
+            raise SystemExit(self._core.get_reg(0))
+        elif num == 2:
+            # putchar(c)
+            b = self._core.get_reg(0) & 0xFF
+            self.printed.append(chr(b))
+            if self.echo:                  # the byte itself, as the Pico's serial line sends it
+                sys.stdout.flush()
+                out = getattr(sys.stdout, 'buffer', None)
+                if out is not None:
+                    out.write(bytes((b,)))
+                    out.flush()
+                else:
+                    sys.stdout.write(chr(b))
+                    sys.stdout.flush()
+        elif num == 3:
+            # getchar() — read one byte without requiring Enter.  At the end
+            # of the input (a pipe or file that has run out) it returns -1
+            # (0xFFFFFFFF), the C library's EOF.  It is always one byte
+            # (0-255), as on the Pico's serial line: a character such as €
+            # arrives as its UTF-8 bytes, one getchar each.
+            self._core.set_reg(0, self._getchar())
+        else:
+            raise SimulatorError(f"Unknown SVC #{num}")
+
+    def _getchar(self):
+        """The next input byte (0-255), or 0xFFFFFFFF at the end of the input.
+        A character that is more than one byte in UTF-8 (such as €) is
+        handed out one byte per call, as the Pico's serial line would."""
+        if self.input is not None:
+            if not self.input:
+                return 0xFFFFFFFF
+            b = self.input[0]
+            del self.input[0]
+            return b
+        if not self._pending:
+            ch = self._read_char()
+            if not ch:
+                return 0xFFFFFFFF
+            self._pending = bytearray(ch.encode('utf-8', 'surrogateescape'))
+        b = self._pending[0]
+        del self._pending[0]
+        return b
+
+    @staticmethod
+    def _read_char():
+        """One character from the keyboard (no Enter needed) or the pipe."""
+        try:
+            import tty, termios
+            fd = sys.stdin.fileno()
+            try:
+                old = termios.tcgetattr(fd)
+            except (termios.error, AttributeError, ValueError, OSError):
+                return sys.stdin.read(1)              # not a terminal: a pipe or a file
+            try:
+                tty.setraw(fd)
+                return sys.stdin.read(1)
+            finally:                                  # the terminal always gets its settings back
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        except ImportError:
+            try:
+                import msvcrt
+                return msvcrt.getwch()
+            except ImportError:
+                return sys.stdin.read(1)
+
+
+# ── CPU ────────────────────────────────────────────────────────────────────────
+
+class CPU:
+    def __init__(self, memory, entry, asm_map, sym_map, trace=False):
+        self._core   = Core()
+        timing.install(self._core)     # the live RP2040 cycle count (core.m0_cycles)
+        self.asm_map = asm_map
+        self.sym_map = sym_map
+        self.trace   = trace
+        self.gpio    = None            # GPIO object for display/interactive use
+        # the core's callbacks live on _Bus, which holds the core weakly, so
+        # a dropped CPU is freed at once (review A1)
+        self._bus    = _Bus(self._core, memory)
+
+        # Initialise registers
+        self._core.set_reg(13, STACK_TOP)    # SP
+        self._core.set_reg(14, 0xFFFFFFFF)   # LR sentinel
+        self._core.pc = entry
+
+        # Copy the program's ROM, flash and SRAM into the C++ core
+        memory.image.load_into(self._core)
+
+        # Wire callbacks: peripheral I/O and SVC
+        self._core.peripheral_read  = self._bus.periph_read
+        self._core.peripheral_write = self._bus.periph_write
+        self._core.svc_handler      = self._bus.svc_dispatch
+
+    @property
+    def memory(self):
+        """The Memory object (for peripheral dispatch)."""
+        return self._bus.memory
+
+    @memory.setter
+    def memory(self, m):
+        self._bus.memory = m
+
+    @property
+    def printed(self):
+        """What the program printed (for the prompt's check)."""
+        return self._bus.printed
+
+    @printed.setter
+    def printed(self, v):
+        self._bus.printed = v
 
     # ── register accessors ────────────────────────────────────────────────────
 
@@ -370,51 +544,3 @@ class CPU:
 
     def check_halt(self):
         self._core.check_halt()
-
-    # ── SVC syscall dispatch (called from C++ core) ───────────────────────────
-
-    def _svc_dispatch(self, num):
-        if num == 0:
-            # write(fd, buf_addr, len) — to the terminal only (fd 1 or 2)
-            fd  = self._core.get_reg(0)
-            if fd not in (1, 2):
-                raise SimulatorError(f"SVC #0 (write): file descriptor {fd} is not 1 (stdout) or 2 (stderr)")
-            sys.stdout.flush()
-            data = svc_write_data(self._core)
-            self.printed.append(bytes(data).decode('latin-1'))
-            os.write(fd, data)
-        elif num == 1:
-            # exit(code)
-            raise SystemExit(self._core.get_reg(0))
-        elif num == 2:
-            # putchar(c)
-            ch = chr(self._core.get_reg(0) & 0xFF)
-            self.printed.append(ch)
-            sys.stdout.write(ch)
-            sys.stdout.flush()
-        elif num == 3:
-            # getchar() — read one char without requiring Enter.  At the end
-            # of the input (a pipe or file that has run out) it returns -1
-            # (0xFFFFFFFF), the C library's EOF.
-            try:
-                import tty, termios
-                fd = sys.stdin.fileno()
-                try:
-                    old = termios.tcgetattr(fd)
-                except (termios.error, AttributeError, ValueError, OSError):
-                    ch = sys.stdin.read(1)          # not a terminal: a pipe or a file
-                else:
-                    try:
-                        tty.setraw(fd)
-                        ch = sys.stdin.read(1)
-                    finally:                        # the terminal always gets its settings back
-                        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-            except ImportError:
-                try:
-                    import msvcrt
-                    ch = msvcrt.getwch()
-                except ImportError:
-                    ch = sys.stdin.read(1)
-            self._core.set_reg(0, ord(ch) if ch else 0xFFFFFFFF)
-        else:
-            raise SimulatorError(f"Unknown SVC #{num}")

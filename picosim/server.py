@@ -39,7 +39,6 @@ import re
 import secrets
 import select
 import socket
-import sys
 import threading
 import time
 from collections import deque
@@ -62,6 +61,7 @@ BOOT_MAX = 16            # the OS's start-up is 3 instructions; Skip to main giv
 FRAME = 1 / 30           # state broadcast interval while running
 IDLE_POLL = 0.02         # select() timeout while nothing is running
 HEX_DEFAULT = (USER_BASE, 256)
+HEX_MAX = 64 * 1024        # bytes the Memory tab may ask for at once (each state message carries them)
 STACK_SHOWN = 128        # bytes of the stack sent with each state (SP up to the top of SRAM)
 PICO_VID = 0x2E8A
 MACHINES = ('multicycle', 'm0plus')
@@ -69,6 +69,19 @@ PIPE_SYNC = 256          # lay out the pipeline at least this often at max speed
 WALK_FIRST = 40          # the walkthrough's first page: rows sent as soon as they are made
 WALK_PAGE = 200          # rows per later page
 WALK_SLICE = 0.008       # seconds of walkthrough building between looks at the GUI's commands
+CONSOLE_BATCH = 4096          # printed characters sent at once at most (and at every state update)
+CONSOLE_RESEND = 64 * 1024    # characters of earlier output a Step back puts back in the console
+RUN_SLICE = 0.01              # seconds a full-speed Run runs between looks at the GUI's commands
+RUN_CHUNK = 200_000           # most instructions per run_until call (the size adapts, from 2,000)
+JUMP_SYNC_STEPS = 300_000     # a Step back / Go here that replays more than this runs in slices
+JUMP_CHUNK = 50_000           # instructions replayed between looks (I/O-heavy code runs ~1 M/s)
+JUMP_SLICE = 0.05             # seconds of replay between looks
+GOTO_AHEAD = 10_000           # Go here may go this far past the furthest step run (the walkthrough lists 500)
+MAX_CPS = 1_000_000_000       # the fastest set speed (cycles a second) a command may ask for
+# Commands that only read: they may come in while a long Step back replays.
+# Any other command stops the replay first, and the machine stays where it was.
+JUMP_KEEPS = frozenset({'state', 'view_mem', 'perf', 'heat', 'walkthrough', 'pipe_walkthrough',
+                        'inside', 'hw_info', 'hw_discover_status', 'hw_discover_detail'})
 
 # ── the private connection (see the module docstring) ─────────────────────────
 TOKEN_ENV = 'PICOSIM_TOKEN'
@@ -200,6 +213,7 @@ class Server:
         self.changed = set()       # names changed by the last user action
         self.writer = {}           # name -> address of the instruction that changed it
         self.action = 'step'       # what the last user action was (see _begin_action)
+        self.pin_edit = None       # (pin, 0 / 1 / None): the input pin the last action drove
         self.mem_changed = set()   # byte addresses written by the last action
         self.hexview = HEX_DEFAULT
         self.exit_code = None
@@ -227,6 +241,7 @@ class Server:
         # wanted point; these make that replay identical to what happened.
         self.keys_used = []          # characters getchar consumed, in order
         self.journal = []            # [(position, kind, data)]: pin clicks and edits
+        self._console_out, self._console_n = [], 0   # printed, not yet sent (flush_console)
         self.out_text = ''           # what the program printed since it was loaded
         self.challenge = None        # the program's @ Expect checks (picosim/challenge.py)
         self.check_results = None    # their results once the program has halted
@@ -256,8 +271,41 @@ class Server:
         self.stale = None
         self.symbols = {}            # label name -> address, for the challenge's memory checks
         self.walk_job = None         # a walkthrough being sent a page at a time (poll_walk)
+        self.jump_job = None         # a long Step back / Go here replaying in slices (poll_jump)
+        self._run_chunk = 2000       # instructions per run_until call, adapted to the speed seen
 
     # ── transport ────────────────────────────────────────────────────────────
+
+    # What the program printed since it was loaded.  Kept as a list of pieces
+    # (each putchar appends one) and joined only when read, so a program that
+    # prints for a long time costs the same per character at the end as at
+    # the start (review panel S5).
+    @property
+    def out_text(self):
+        if len(self._out) > 1:
+            self._out[:] = [''.join(self._out)]
+        return self._out[0] if self._out else ''
+
+    @out_text.setter
+    def out_text(self, text):
+        self._out = [text] if text else []
+        self._out_len = len(text)
+
+    def _printed(self, text):
+        """The program printed `text`: keep it and send it to the console."""
+        self._out.append(text)
+        self._out_len += len(text)
+        self._console_out.append(text)
+        self._console_n += len(text)
+        if not self.running or self._console_n >= CONSOLE_BATCH:
+            self.flush_console()           # a Run sends it in batches; a step at once
+
+    def flush_console(self):
+        """Send what the program printed since the last time, as one message."""
+        if self._console_out:
+            text = ''.join(self._console_out)
+            self._console_out, self._console_n = [], 0
+            self.send({'type': 'console', 'text': text, 'source': 'sim'})
 
     def send(self, obj):
         if not self.conn:
@@ -268,9 +316,11 @@ class Server:
             self.conn = None
 
     def error(self, message):
+        self.flush_console()               # the program's last output comes before the error
         self.send({'type': 'error', 'message': message})
 
     def console(self, text, source='sim'):
+        self.flush_console()               # the program's own output comes first
         self.send({'type': 'console', 'text': text, 'source': source})
 
     def hello_ok(self, line):
@@ -363,16 +413,24 @@ class Server:
             self.send_state()
         while self.conn:
             busy = self.running and not self.waiting_input
-            r, _, _ = select.select([self.conn], [], [], self._wait())
-            if r:
-                try:
-                    data = self.conn.recv(65536)
-                except OSError:
-                    break
-                if data == b'':
-                    break          # GUI closed the connection
-                self._take(data)
             try:
+                wait = self._wait()
+            except Exception:          # never let a bad setting stop the loop
+                wait = IDLE_POLL
+            r, _, _ = select.select([self.conn], [], [], wait)
+            try:
+                if r:
+                    try:
+                        data = self.conn.recv(65536)
+                    except OSError:
+                        break
+                    if data == b'':
+                        break          # GUI closed the connection
+                    self._take(data)
+                    # what the commands just did counts: a Pause, Load or Go
+                    # here must not be followed by one more slice of the old Run
+                    busy = self.running and not self.waiting_input
+                self.poll_jump(JUMP_SLICE)
                 self.poll_serial()
                 self.poll_flash()
                 self.poll_hw()
@@ -382,10 +440,17 @@ class Server:
                 self.poll_walk(0.003 if busy else WALK_SLICE)
                 if self.dirty:
                     self._send_state_now()
+                self.flush_console()
             except Exception as e:     # keep the server alive for the GUI
                 self.running = False
                 self.error(f"internal error: {e!r}")
                 self.dirty = True
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+            self.conn = None
         self.close_serial()
         if self._hw:
             self._hw.disconnect()           # stops OpenOCD too
@@ -395,8 +460,8 @@ class Server:
         flat out, until the next clock cycle is due at a set speed, otherwise
         a short poll (serial, flash, file changes).  A command from the GUI
         wakes it at once, so sleeping never delays a key press."""
-        if self.walk_job is not None:
-            return 0                       # the walkthrough's next page is being built
+        if self.walk_job is not None or self.jump_job is not None:
+            return 0                       # the walkthrough's next page, or a replay, is being built
         if not self.running or self.waiting_input:
             return IDLE_POLL
         if self.cps == MAX_SPEED or self.stop_at is not None:
@@ -409,7 +474,7 @@ class Server:
     def dispatch(self, line):
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return self.error(f"bad JSON: {line[:80]!r}")
         if not isinstance(msg, dict):
             return self.error(f"bad command: {line[:80]!r}")
@@ -419,6 +484,8 @@ class Server:
         problem = _arg_problem(cmd, msg)
         if problem:
             return self.error(f"{cmd}: {problem}")
+        if self.jump_job is not None and cmd not in JUMP_KEEPS:
+            self._cancel_jump()
         handler = getattr(self, 'cmd_' + cmd)
         try:
             handler(msg)
@@ -444,13 +511,13 @@ class Server:
         self.dirty = True
 
     def _send_state_now(self):
+        self.flush_console()
         self.dirty = False
         c = self.core
         if c is None:
             return self.send({'type': 'state', 'loaded': False, 'mode': self.mode, 'path': self.path or '',
                               'serial': self.serial.port if self.serial else None, 'build': None})
         pc = c.pc
-        sp = c.sp
         hx_addr, hx_len = self.hexview
         cur = c.insn_addr if c.in_insn else pc
         pins = self.gpio_pins()
@@ -480,6 +547,7 @@ class Server:
             'history': self.history,
             'changed': sorted(self.changed),
             'checks': self._checks(),
+            'checks_edited': self.edited_by_hand(),
             'stretch': self._stretch(),
             'changed_by': {n: a for n, a in self.writer.items() if n in self.changed},
             'action': self.action,
@@ -534,6 +602,14 @@ class Server:
                 self.stretch_counts = challenges.measure(c.profile(), challenges.code_bytes(self.prog.sections),
                                                          g.input_reads if g is not None else 0)
         return self.check_results
+
+    def edited_by_hand(self):
+        """A register, flag or memory value was typed in by hand during this
+        run (review A15): a challenge checked now may pass because of the
+        edit, not the program.  The GUI says "checked after you edited a
+        value".  Step back past the edit, or Reload, clears it.  Driving an
+        input pin is not counted: that is how a button is pressed."""
+        return any(kind in ('reg', 'flag', 'mem') for _, kind, _ in self.journal)
 
     def _stretch(self):
         """The challenge's Stretch goals (challenge.stretch): listed until
@@ -665,15 +741,13 @@ class Server:
         c = self.core
         if num == 0:
             text = svc_write_data(c).decode('latin-1')
-            self.out_text += text
-            self.console(text)
+            self._printed(text)
         elif num == 1:
             self.exit_code = c.get_reg(0)
             c.halted = True
             self.console(f"\n[program exited with code {self.exit_code}]\n", 'system')
         elif num == 2:
-            self.out_text += chr(c.get_reg(0) & 0xFF)
-            self.console(chr(c.get_reg(0) & 0xFF))
+            self._printed(chr(c.get_reg(0) & 0xFF))
         elif num == 3:
             ch = self.inp.popleft() if self.inp else 0xFFFFFFFF
             if ch != 0xFFFFFFFF:
@@ -794,6 +868,7 @@ class Server:
         no single instruction made are put down to it.  `kind` says more
         exactly what it is, for the explanation (see step_kind)."""
         self.action = action
+        self.pin_edit = None       # (pin, 0 / 1 / None) when this action drives an input pin
         self.writer = {}
         self.changed = set()
         self.mem_changed = set()
@@ -802,7 +877,7 @@ class Server:
         if c is not None:
             self.step_kind = kind or action
             self.before = {'pc': c.insn_addr if c.in_insn else c.pc, 'snap': explain.snap(c),
-                           'out': len(self.out_text), 'steps': c.steps, 'cycles': c.cycles}
+                           'out': self._out_len, 'steps': c.steps, 'cycles': c.cycles}
             if not c.in_insn:
                 self.insn_before = self.before
             self.explain_due = True
@@ -887,18 +962,7 @@ class Server:
         if self.cps == MAX_SPEED or self.stop_at is not None:   # a Step over runs flat out
             before = list(c.regs)
             before_flags = (c.N, c.Z, c.C, c.V)
-            while time.monotonic() - start < 0.01:
-                for _ in range(PIPE_SYNC if pipe else 2000):
-                    if not self.one_insn(record=False):
-                        break
-                    if c.pc in self.breakpoints or self._returned():
-                        hit = True
-                        break
-                else:
-                    if pipe:
-                        self.pipe.sync()
-                    continue
-                break
+            hit = self._run_flat_out(start, pipe)
             if pipe:
                 self.pipe.follow()
             if c.itrace_dropped:
@@ -934,7 +998,65 @@ class Server:
         if not self.running or self.waiting_input or (self.unsent and now - self.last_frame >= FRAME):
             self.last_frame = now
             self.unsent = False
+            self.flush_console()
             self.send_state()
+
+    def _run_flat_out(self, start, pipe):
+        """Run at full speed for about RUN_SLICE seconds, in the C++ core
+        (run_until), stopping at a breakpoint, at the end of a Step over, at
+        a getchar with no key waiting, at a fault or at the end.  On the
+        pipeline it stops every PIPE_SYNC instructions so the pipeline can
+        catch up.  True when it stopped at a breakpoint or a Step over's end."""
+        c = self.core
+        stops = sorted(self.breakpoints | ({self.stop_at[0]} if self.stop_at else set()))
+
+        def stopped_here():
+            return c.pc in self.breakpoints or self._returned()
+
+        while time.monotonic() - start < RUN_SLICE:
+            want = PIPE_SYNC if pipe else self._run_chunk
+            t0 = time.monotonic()
+            done = 0
+            if c.in_insn:                         # finish a partial instruction first
+                if not self.one_insn(record=False):
+                    return False
+                done = 1
+                if stopped_here():
+                    return True
+            while done < want:
+                self.waiting_input = False
+                try:
+                    n = c.run_until(want - done, stops)
+                except (RuntimeError, SimulatorError) as e:
+                    self.history = []
+                    self._fault(e)
+                    return False
+                done += n
+                self.history = []
+                if c.halted:
+                    return False
+                if n and stopped_here():
+                    return True
+                if done < want:
+                    # before a getchar, or at a Step over's return address with
+                    # the SP still deeper (a recursive call): one instruction
+                    # the careful way, then on
+                    if not self.one_insn(record=False):
+                        return False              # waiting for a key, a fault, or the end
+                    done += 1
+                    if stopped_here():
+                        return True
+            if not pipe:
+                # chunks sized from the speed just seen, so a slice stays near
+                # RUN_SLICE whether the code runs at 40 M or 1 M instructions/s
+                spent = time.monotonic() - t0
+                if spent < RUN_SLICE / 4:
+                    self._run_chunk = min(self._run_chunk * 2, RUN_CHUNK)
+                elif spent > RUN_SLICE / 2:
+                    self._run_chunk = max(self._run_chunk // 2, 1000)
+            if pipe:
+                self.pipe.sync()
+        return False
 
     # ── commands ─────────────────────────────────────────────────────────────
 
@@ -952,6 +1074,7 @@ class Server:
             self.cmd_load({'path': self.path})
 
     def cmd_load(self, msg):
+        self._cancel_jump(quiet=True)       # also when a save on disk reloads (poll_file)
         path = msg.get('path') or self.path
         if not path:
             return self.error("no program to load")
@@ -963,7 +1086,7 @@ class Server:
         try:
             # assemble with the student's program settings filled in (if any)
             src = prog_settings.effective_source(path)
-            prog = load_program(src)
+            prog = load_program(src)     # a settings copy finds its .includes (settings.original_folder)
         except LoadError as e:
             from . import errors
             raw = str(e)
@@ -999,6 +1122,7 @@ class Server:
         self.stop_at = None
         self.boot_steps = 0
         self.keys_used, self.journal, self.out_text = [], [], ''
+        self.inp = deque()                # keys typed for the old program are not this one's
         self.mem_notes = {}
         self.challenge, self.check_results, self.stretch_counts = None, None, None
         challenge_error = None
@@ -1063,7 +1187,6 @@ class Server:
             return self.send({'type': 'settings_error', 'message': f"could not save settings: {e}"})
         self.cmd_load({'path': self.path})
 
-    cmd_reset = cmd_reload
 
     def _settle(self):
         """Finish a Step over that is still running when the next step key
@@ -1119,7 +1242,7 @@ class Server:
         c = self.core
         if not c or (c.halted and not self._pipe_draining()) or self._blocked():
             return self.send_state()
-        self.cps = max(0, int(msg.get('cps', self.cps)))
+        self.cps = max(0, min(MAX_CPS, int(msg.get('cps', self.cps))))
         self._begin_action('run')
         self.stop_at = None
         self.running = True
@@ -1174,6 +1297,16 @@ class Server:
         """A fresh copy of the program run to `target`; returns (program,
         printed text, keys consumed).  `keys` defaults to the keys getchar
         has consumed so far."""
+        gen = self._replay_gen(target, keys)
+        while True:
+            try:
+                next(gen)
+            except StopIteration as done:
+                return done.value
+
+    def _replay_gen(self, target, keys=None):
+        """_replay as a generator: it yields the instructions replayed so far
+        every JUMP_CHUNK of them, and returns what _replay returns."""
         new = self.prog.clone()
         nc = new.cpu._core
         nc.itrace_enable(heat.TRACE_CAP)
@@ -1193,6 +1326,8 @@ class Server:
                 if ch != 0xFFFFFFFF:
                     used.append(ch)
                 nc.set_reg(0, ch)
+            else:                                # as the live run (_svc) does (review A4)
+                raise SimulatorError(f"Unknown SVC #{num}")
         nc.svc_handler = svc
         if self.skip_boot:
             new.run_to_main()
@@ -1203,9 +1338,10 @@ class Server:
                 while nc.in_insn:
                     nc.step_cycle()
                 nc.check_halt()
-            n = done - nc.steps
-            if n > 0:
-                nc.run(n)
+            while done > nc.steps and not nc.halted:
+                if not nc.run(min(done - nc.steps, JUMP_CHUNK)):
+                    break
+                yield nc.steps
             for _ in range(k):
                 info = nc.step_cycle()
                 if info['last']:
@@ -1215,7 +1351,7 @@ class Server:
             if pos > target:
                 break
             if pos != self._pos(nc):
-                advance(pos)
+                yield from advance(pos)
             if kind == 'gpio':
                 new.cpu.gpio.set_external(data[0], None if data[1] is None else bool(data[1]))
             elif kind == 'reg':
@@ -1226,8 +1362,27 @@ class Server:
                 for i, b in enumerate(data[1]):
                     nc.set_mem_byte(data[0] + i, b)
         if self._pos(nc) != target:
-            advance(target)
+            yield from advance(target)
         return new, ''.join(out), used
+
+    def _replayed_pipe(self, new):
+        """The 2-stage pipeline for the replayed machine `new` (review A5):
+        on the pipeline, it carries on the old one's cycle numbering and is
+        laid out up to where the machine now is, with the cursor where Step
+        instruction would have left it (the first cycle in which the last
+        instruction run is in Execute), so Step back leaves the pipeline as
+        stepping forward to here would have.  Back before where the pipeline
+        started, or on the multi-cycle machine, it starts empty here."""
+        nc = new.cpu._core
+        old = self.pipe
+        done = nc.steps - (1 if nc.in_insn else 0)
+        if self.machine != 'm0plus' or old is None or done < old.seq0:
+            return Pipeline(nc, new.asm_map)
+        pipe = Pipeline(nc, new.asm_map, origin=old.origin())
+        if pipe.seq > pipe.seq0:
+            pipe.t = next((r['start'] for r in reversed(pipe.rows)
+                           if r['seq'] == done and not r['flushed']), pipe.t)
+        return pipe
 
     def cmd_step_back(self, msg):
         """Undo one instruction (or one clock cycle, partway through one)."""
@@ -1242,21 +1397,77 @@ class Server:
         if self._jump(target, 'back'):
             self.send_state()
 
-    def _jump(self, target, kind):
+    def _jump(self, target, kind, then=None):
         """Put the machine at `target` (instructions done, cycles into the
         next) by replaying a fresh copy, backwards or forwards: Step back,
-        and the walkthrough panel's Go here.  False if it could not."""
+        and the walkthrough panel's Go here.  True when it is there, False if
+        it could not, None when a long replay goes on in slices (poll_jump
+        finishes it, calls `then` and sends the state)."""
         c = self.core
-        before_regs = list(c.regs)
-        before_flags = {f: getattr(c, f) for f in 'NZCV'}
-        before_mem = c.get_memory()
-        self._begin_action('back', kind=kind)
         keys = list(self.keys_used) + list(self.inp)      # forwards, queued keys are typed in order
+        job = {'target': target, 'kind': kind, 'keys': keys, 'then': then,
+               'prog': self.prog, 'rev': self.rev, 'machine': self.machine, 'mode': self.mode,
+               'before': (list(c.regs), {f: getattr(c, f) for f in 'NZCV'}, c.get_memory()),
+               'gen': self._replay_gen(target, keys)}
+        if target[0] <= JUMP_SYNC_STEPS:
+            try:
+                result = self._replay_to_end(job['gen'])
+            except (RuntimeError, SimulatorError) as e:
+                self.error(f"{'step back' if kind == 'back' else 'going there'} failed: {e}")
+                return False
+            self._jump_finish(job, result)
+            return True
+        # a long replay: in slices (poll_jump), so the GUI stays responsive
+        self.jump_job = job
+        what = 'Stepping back' if kind == 'back' else 'Going there'
+        self.console(f"[{what}: replaying {target[0]:,} instructions from the start, which takes a "
+                     f"moment. Press Pause to stop; the program stays where it is.]\n", 'system')
+        return None
+
+    @staticmethod
+    def _replay_to_end(gen):
+        while True:
+            try:
+                next(gen)
+            except StopIteration as done:
+                return done.value
+
+    def poll_jump(self, budget):
+        """Carry on a long Step back / Go here for up to `budget` seconds."""
+        job = self.jump_job
+        if job is None:
+            return
+        if (job['prog'] is not self.prog or job['rev'] != self.rev or job['machine'] != self.machine
+                or job['mode'] != self.mode):
+            self.jump_job = None             # the program, machine or mode changed underneath it
+            return
+        end = time.monotonic() + budget
         try:
-            new, printed, used = self._replay(target, keys)
-        except (RuntimeError, SimulatorError) as e:
-            self.error(f"{'step back' if kind == 'back' else 'going there'} failed: {e}")
-            return False
+            while time.monotonic() < end:
+                next(job['gen'])
+        except StopIteration as done:
+            self.jump_job = None
+            self._jump_finish(job, done.value)
+            if job['then']:
+                job['then']()
+            self.send_state()
+        except Exception as e:              # never leave a broken job behind
+            self.jump_job = None
+            self.error(f"{'step back' if job['kind'] == 'back' else 'going there'} failed: {e}")
+            self.send_state()
+
+    def _cancel_jump(self, quiet=False):
+        job, self.jump_job = self.jump_job, None
+        if job is not None and not quiet:
+            what = 'going back' if job['kind'] == 'back' else 'going there'
+            self.console(f"[stopped {what}: the program is where it was]\n", 'system')
+
+    def _jump_finish(self, job, result):
+        """The machine replayed to job['target'] becomes the one shown."""
+        target, kind, keys = job['target'], job['kind'], job['keys']
+        before_regs, before_flags, before_mem = job['before']
+        new, printed, used = result
+        self._begin_action('back', kind=kind)
         self.inp = deque(keys[len(used):])                 # keys not read yet come again
         self.keys_used = used
         self.journal = [e for e in self.journal if e[0] <= target]
@@ -1272,15 +1483,18 @@ class Server:
         self.exit_code = None
         self.waiting_input = False
         self.history = []
-        self.pipe = Pipeline(self.core, new.asm_map)
+        self.pipe = self._replayed_pipe(new)
         nc = self.core
         self.changed = {REG_NAMES[i] for i in range(16) if nc.regs[i] != before_regs[i]}
         self.changed |= {f for f in 'NZCV' if getattr(nc, f) != before_flags[f]}
         after = nc.get_memory()             # SRAM: what a program can change
         self.mem_changed = {SRAM_BASE + i for i in range(len(after)) if after[i] != before_mem[i]} \
             if after != before_mem else set()
+        self._console_out, self._console_n = [], 0         # replaced by the reset below
+        shown = printed if len(printed) <= CONSOLE_RESEND else \
+            f"[… {len(printed) - CONSOLE_RESEND:,} earlier characters not shown …]\n" + printed[-CONSOLE_RESEND:]
         self.send({'type': 'console_reset',
-                   'note': f"[loaded {os.path.basename(self.path)}]\n", 'text': printed})
+                   'note': f"[loaded {os.path.basename(self.path)}]\n", 'text': shown})
         return True
 
     def cmd_goto(self, msg):
@@ -1297,14 +1511,29 @@ class Server:
         self.stop_at = None
         first = self.boot_steps if self.skip_boot else 0
         n = max(first, int(msg.get('step', 0)))
-        k = 0 if self.machine == 'm0plus' else max(0, int(msg.get('cycle', 0)))
-        if self._pos() != (n, 0) and not self._jump((n, 0), 'goto'):
+        # Go here only goes to a step the walkthrough lists, or back: never
+        # far past where the program has been (an endless program never gets there)
+        furthest = max(c.steps, first) + GOTO_AHEAD
+        if n > furthest:
+            self.error(f"Go here: step {n:,} is past where the program has run "
+                       f"(it is at step {c.steps:,}); use Run to go further.")
             return self.send_state()
-        if self._pos() == (n, 0) and k == 0 and self.step_kind != 'goto':
-            self._begin_action('back', kind='goto')
-        for _ in range(k):
-            if not self.one_cycle() or not self.core.in_insn:
-                break
+        k = 0 if self.machine == 'm0plus' else max(0, min(64, int(msg.get('cycle', 0))))
+
+        def cycles():
+            if self._pos() == (n, 0) and k == 0 and self.step_kind != 'goto':
+                self._begin_action('back', kind='goto')
+            for _ in range(k):
+                if not self.one_cycle() or not self.core.in_insn:
+                    break
+
+        if self._pos() != (n, 0):
+            done = self._jump((n, 0), 'goto', then=cycles)
+            if done is None:
+                return                       # replaying in slices: poll_jump finishes it
+            if not done:
+                return self.send_state()
+        cycles()
         self.send_state()
 
     # ── step over, and hiding the OS at level 1 ─────────────────────────────
@@ -1444,6 +1673,8 @@ class Server:
                 self.console(f"[finished {text} first ({left} more clock cycle{'s' if left != 1 else ''}): "
                              "the 2-stage pipeline starts between instructions]\n", 'system')
             self.running = False
+            if c and m == 'multicycle' and self.pipe is not None:
+                self._note_pipe_cycles_dropped()
             self.machine = m
             if self.pipe:
                 self.pipe.reset()
@@ -1452,8 +1683,26 @@ class Server:
                              f"the multi-cycle count was {c.cycles}]\n", 'system')
         self.send_state()
 
+    def _note_pipe_cycles_dropped(self):
+        """Leaving the pipeline partway through an instruction's Execute
+        cycles (review B9): the core has already run that instruction, so
+        the multi-cycle datapath starts at the next one and the pipeline
+        cycles not shown yet are skipped.  Say so on the console."""
+        p = self.pipe
+        p.sync()
+        left = p.total - 1 - p.t
+        if left <= 0 or p.t < 0:
+            return
+        row = next((r for r in p.rows if not r['flushed'] and r['seq'] is not None
+                    and r['start'] <= p.t < r['start'] + r['cycles']), None)
+        text = ' '.join(row['text'].split()) if row else 'the instruction in Execute'
+        s = 's' if left != 1 else ''
+        self.console(f"[{text} has already finished: the pipeline showed it partway through, and its last "
+                     f"{left} pipeline cycle{s} are skipped. The multi-cycle datapath starts at the next "
+                     "instruction]\n", 'system')
+
     def cmd_set_speed(self, msg):
-        self.cps = max(0, int(msg.get('cps', 0)))
+        self.cps = max(0, min(MAX_CPS, int(msg.get('cps', 0))))
         self.send_state()
 
     def cmd_pause(self, msg):
@@ -1476,6 +1725,8 @@ class Server:
 
     def cmd_set_reg(self, msg):
         n = int(msg['reg'])
+        if not 0 <= n <= 15:
+            return self.error(f"set_reg: there is no register {n} (0-15: R0-R12, SP, LR, PC)")
         v = int(msg['value']) & 0xFFFFFFFF
         self.core.set_reg(n, v)
         self.journal.append((self._pos(), 'reg', (n, v)))
@@ -1498,12 +1749,33 @@ class Server:
         data = bytes.fromhex(msg['data'])
         if not data or memmap.span(addr, len(data)) is None:
             return self.error(f"write_mem: {memmap.fmt(addr)} is not in ROM, flash or SRAM")
+        refused = self._write_refused(addr, len(data))
+        if refused:
+            return self.error(refused)
         for i, b in enumerate(data):
             self.core.set_mem_byte(addr + i, b)
         self.journal.append((self._pos(), 'mem', (addr, data)))
         self._begin_action('edit')
         self.mem_changed = set(range(addr, addr + len(data)))
         self.send_state()
+
+    @staticmethod
+    def _write_refused(addr, n):
+        """Why the Memory tab may not change [addr, addr + n), or None.  Only
+        SRAM can be changed while a program runs (review A3): flash holds
+        the program's code, and the Disassembly and Explain show the code
+        as it was assembled, so an edit there would leave them showing the
+        old instruction.  On a Pico a store to flash or ROM does not change
+        it either."""
+        k = memmap.kind(addr)
+        if k == 'flash':
+            return (f"{memmap.fmt(addr)} is in flash. Flash can't be changed while the program runs: "
+                    "on a Pico, a store to flash doesn't change it either. To change the code or "
+                    "a constant, edit the .s file and save it; picosim loads it again.")
+        if k == 'rom':
+            return (f"{memmap.fmt(addr)} is in the boot ROM. ROM is read-only memory: it can't be "
+                    "changed, on a Pico too. Only SRAM (0x20000000 and up) can be changed here.")
+        return None
 
     def cmd_inside(self, msg):
         """The Inside view of a datapath block for the cycle on the diagram
@@ -1532,7 +1804,8 @@ class Server:
         self.send({'type': 'inside', **v})
 
     def cmd_view_mem(self, msg):
-        self.hexview = (int(msg['addr']) & 0xFFFFFFFF, int(msg.get('len', HEX_DEFAULT[1])))
+        n = int(msg.get('len', HEX_DEFAULT[1]))
+        self.hexview = (int(msg['addr']) & 0xFFFFFFFF, max(0, min(n, HEX_MAX)))
         self.send_state()
 
     def cmd_gpio_set(self, msg):
@@ -1544,6 +1817,9 @@ class Server:
             self.prog.cpu.gpio.set_external(pin, None if v is None else bool(v))
         except ValueError as e:
             return self.error(str(e))
+        # the pin's level may change only some cycles later (its synchroniser,
+        # or a pull taking over), so Explain needs to be told which pin it was
+        self.pin_edit = (pin, None if v is None else int(bool(v)))
         self.journal.append((self._pos(), 'gpio', (pin, v)))
         self.send_state()
 

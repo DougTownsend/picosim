@@ -27,7 +27,7 @@ split() returns a plain dict for the GUI (no logic is done there):
 
     {'format': 'ADDS Rd, Rn, #imm3', 'size': 16, 'undefined': False,
      'halves': [{'reg': 'IR', 'hex': '0x1C50', 'fields': [field, ...]}, ...],
-     'note': 'offset = ...' or ''}
+     'note': 'offset = ...', 'address = ...' or ''}
     field = {'name': 'imm3', 'hi': 8, 'lo': 6, 'bits': '001', 'value': 1,
              'kind': 'imm', 'means': '1', 'use': 'IMM / OFFSET, then ...'}
 
@@ -337,8 +337,16 @@ def _split(hw, hw2):
 
 
 def _note(enc, hw, hw2, addr):
-    """The offset (and target) a branch's fields make, as the textbook works it."""
+    """The offset (and target) a branch's fields make, and the address a
+    literal LDR reads, as the textbook works them."""
     f = enc['format']
+    if f == 'LDR Rt, [PC, #imm8*4]':
+        off = (hw & 0xFF) * 4
+        if addr is None:
+            return f"address = Align(PC + 4, 4) + imm8 × 4 = Align(PC + 4, 4) + {off} (Align rounds down to a multiple of 4)"
+        base = (addr + 4) & 0xFFFFFFFC
+        return (f"address = Align(PC + 4, 4) + imm8 × 4 = Align(0x{addr:08X} + 4, 4) + {off}"
+                f" = 0x{base:08X} + {off} = 0x{(base + off) & 0xFFFFFFFF:08X} (Align rounds down to a multiple of 4)")
     if f == 'B<cond> label':
         off = _signed(hw & 0xFF, 8) * 2
         return f"offset = SignExtend(imm8:0) = {off}" + _target(addr, off)

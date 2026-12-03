@@ -14,7 +14,8 @@ except ImportError:                     # run from inside tests/
     from test_friction import server, drive, EX
 
 EXAMPLES = ['01_hello.s', '02_add.s', '03_count_loop.s', '04_memory.s', '05_blink_led.s',
-            '07_function.s', '08_button_led.s', '09_watch_alu.s', '10_bytes_words.s']
+            '07_function.s', '08_button_led.s', '09_watch_alu.s', '10_bytes_words.s',
+            '13_datapath_tour.s', '14_fast_blink.s']
 
 
 def state(s):

@@ -315,7 +315,8 @@ class ExampleHeaderTest(unittest.TestCase):
         want = {'01_hello.s': '5 (also 2, 9)', '02_add.s': '5 (also 7, 4, 2)', '03_count_loop.s': '10 (also 6, 7)',
                 '04_memory.s': '8 (also 9, 7)', '05_blink_led.s': '12 (also 10)', '06_echo.s': '10 (also 2)',
                 '07_function.s': '11', '08_button_led.s': '12 (also 11, 8)',
-                '09_watch_alu.s': '2 (also 3, 10)', '10_bytes_words.s': '8 (also 6, 2)'}
+                '09_watch_alu.s': '2 (also 3, 10)', '10_bytes_words.s': '8 (also 6, 2)',
+                '13_datapath_tour.s': '7 (also 11, 10)', '14_fast_blink.s': '12 (also 7, 11)'}
         for name, ch in want.items():
             self.assertEqual(header(os.path.join(EX, name))['Chapter'], '@ Chapter: ' + ch, name)
 
@@ -645,8 +646,9 @@ class SizedAndFlagsChallengeTest(unittest.TestCase):
         r = challenge.run(c, [0] * 16, '', {'b': 0x20000001, 'h': 0x20000002, 'x': 0x20041FFF}, peek,
                           {'N': 0, 'Z': 1, 'C': 0, 'V': 1})
         self.assertEqual([x['ok'] for x in r], [True, True, False, True, False])
-        self.assertEqual(r[0]['got'], 'b (0x20000001) holds 255 (0xFF, which is -1 as a signed byte)')
-        self.assertEqual(r[1]['got'], 'h (0x20000002) holds 32769 (0x8001, which is -32767 as a signed halfword)')
+        # written in hex, so shown in hex first (C18)
+        self.assertEqual(r[0]['got'], 'b (0x20000001) holds 0xFF (255, which is -1 as a signed byte)')
+        self.assertEqual(r[1]['got'], 'h (0x20000002) holds 0x8001 (32769, which is -32767 as a signed halfword)')
         self.assertIn('not a multiple of 2, so it is not the start of a halfword', r[2]['got'])
         self.assertEqual(r[3]['got'], 'the flags are ZC = 10')
         self.assertEqual(r[4]['got'], 'x (0x20041FFF) holds 0')                       # the last SRAM byte is readable
@@ -803,7 +805,12 @@ class StreamedWalkthroughTest(unittest.TestCase):
                 s.out.clear()
                 cmd({'compact': True, 'limit': 500, 'stream': True, 'req': 7})
                 first = [m for m in s.out if m.get('type') == kind]
-                self.assertEqual(len(first), 1)               # the first page at once
+                for _ in range(1000):     # at once normally; a slow run (tracemalloc) may need more 8 ms slices
+                    if first:
+                        break
+                    s.poll_walk(0.008)
+                    first = [m for m in s.out if m.get('type') == kind]
+                self.assertEqual(len(first), 1)               # the first page on its own
                 self.assertEqual(first[0]['start'], 0)
                 self.assertFalse(first[0]['done'])
                 pages = self.collect(s, kind, 7)

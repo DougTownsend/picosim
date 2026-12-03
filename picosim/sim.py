@@ -11,13 +11,12 @@ import contextlib
 import os
 import signal
 import sys
-import struct
 import time
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 import capstone
 
-from .cpu import CPU, SimulatorError, stop_reason, STOP_LABELS
+from .cpu import SimulatorError, stop_reason, STOP_LABELS
 from .memmap import Image, span, fmt, OS_BASE, OS_END
 
 
@@ -377,7 +376,7 @@ class Session:
             except (SimulatorError, RuntimeError) as e:
                 print(f"  ERROR: {_error(e)}")
                 cpu.halted = True
-                self._faulted = self.prog       # check scores no Stretch goals after a fault
+                self._faulted = self.prog       # check refuses a run that stopped with a fault
             except SystemExit as e:
                 print(f"  Program exited with code {e.code}")
                 cpu.halted = True
@@ -401,10 +400,13 @@ class Session:
         if not self.cpu.halted:
             print("  The program has not finished yet: type r to run it to the end, then check.")
             return
+        if getattr(self, '_faulted', None) is self.prog:
+            print("  Not checked: the program stopped with an error, so it did not finish. "
+                  "Fix the error, type reload, run it again, then check.")
+            return
+        from .grade import finished_results
         cpu = self.cpu
-        peek = lambda a, n: {1: cpu.mem_read8, 2: cpu.mem_read16, 4: cpu.mem_read32}[n](a)
-        results = challenge.run(ch, cpu.regs, ''.join(cpu.printed), self.prog.names,
-                                peek, {f: getattr(cpu, f) for f in 'NZCV'})
+        results = finished_results(ch['checks'], self.prog)
         for r in results:
             print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['text']}: {r['got']}")
         if all(r['ok'] for r in results):
@@ -412,14 +414,12 @@ class Session:
         elif ch.get('hint'):
             print(f"  Hint: {ch['hint']}")
         if ch.get('stretch'):
-            ok = all(r['ok'] for r in results) and getattr(self, '_faulted', None) is not self.prog
+            ok = all(r['ok'] for r in results)
             counts = None
             if ok:
                 counts = challenge.measure(cpu._core.profile(), challenge.code_bytes(self.prog.sections),
                                            cpu.gpio.input_reads if cpu.gpio is not None else 0)
             st = challenge.stretch(ch, results if ok else None, counts)
-            if all(r['ok'] for r in results) and not ok:
-                print("  Stretch goals are scored only when the program finishes without a fault.")
             print(f"  {st['head']}")
             for g in st['goals']:
                 print(f"    {g['line']}")
@@ -457,12 +457,26 @@ class Session:
                                                       sorted(self.breakpoints.items())))
         if lost:
             print("  Removed (no longer an instruction in the new build): " + ', '.join(lost))
+        self.warn_challenge()
         self.show()
+
+    def warn_challenge(self):
+        """Say at load time, not only at `check`, when the challenge's lines
+        cannot be read (a bad @ Expect or @ Stretch line), as the GUI does."""
+        from . import challenge
+        from .grade import read_challenge
+        if not self.prog.path.endswith('.s'):
+            return
+        try:
+            read_challenge(self.prog.path)
+        except (OSError, challenge.ChallengeError) as e:
+            print(f"  Note: the challenge cannot be checked: {e}")
 
     # ── the prompt ────────────────────────────────────────────────────────────
 
     def loop(self):
         print("ARMv6-M Simulator  (type 'h' for help)")
+        self.warn_challenge()
         if OS_BASE <= self.cpu.pc < OS_END and self.prog.main_addr >= OS_END:
             print("  The next instruction is in _start: picosim's start-up code, which runs\n"
                   "  first (as on a Pico) and then calls your main. To go to your own\n"
@@ -496,6 +510,7 @@ class Session:
                 print(f"  Bad argument ({e}).  Type 'h' for help.")
             except (SimulatorError, RuntimeError) as e:
                 print(f"  ERROR: {e}")
+                self._faulted = self.prog       # check refuses a run that stopped with a fault
 
     def command(self, op, parts):
         cpu = self.cpu
@@ -536,12 +551,18 @@ class Session:
             names = {}
             for n, a in self.prog.names.items():
                 names.setdefault(a, []).append(n)
-            for i in range(count):
-                a = (base + i * 4) & 0xFFFFFFFF
-                v = cpu.mem_read32(a)    # memory, or a simulated I/O register
-                here = names.get(a) or ([self.prog.sym_map[a]] if a in self.prog.sym_map else [])
-                sym_str = f" <{', '.join(sorted(here))}>" if here else ""
-                print(f"  {fmt(a)}{sym_str}: 0x{v:08X}  ({v})")
+            g = cpu.gpio
+            reads = g.input_reads if g is not None else None
+            try:
+                for i in range(count):
+                    a = (base + i * 4) & 0xFFFFFFFF
+                    v = cpu.mem_read32(a)    # memory, or a simulated I/O register
+                    here = names.get(a) or ([self.prog.sym_map[a]] if a in self.prog.sym_map else [])
+                    sym_str = f" <{', '.join(sorted(here))}>" if here else ""
+                    print(f"  {fmt(a)}{sym_str}: 0x{v:08X}  ({v})")
+            finally:
+                if g is not None:            # looking is not the program reading its input
+                    g.input_reads = reads
 
         elif op == 'b':
             if len(parts) < 2:
@@ -589,9 +610,18 @@ class Session:
                 print("  Usage: reg <rN> <value>"); return
             rname = parts[1].lower()
             val   = int(parts[2], 0)
+            if not -0x80000000 <= val <= 0xFFFFFFFF:
+                raise CommandError(f"{parts[2]} does not fit in a 32-bit register "
+                                   f"(use -2147483648 to 4294967295, or 0x0 to 0xFFFFFFFF)")
             if rname in REG_NAMES:
-                cpu.set_reg(REG_NAMES.index(rname), val)
-                print(f"  {rname} = 0x{val:08X}")
+                n = REG_NAMES.index(rname)
+                cpu.set_reg(n, val & 0xFFFFFFFF)     # -1 is stored as 0xFFFFFFFF
+                stored = cpu.regs[n]
+                note = ""
+                if stored != val & 0xFFFFFFFF:
+                    note = (" (the PC holds halfword addresses: bit 0 is cleared)" if rname == 'pc'
+                            else f" (you typed 0x{val & 0xFFFFFFFF:08X})")
+                print(f"  {rname} = 0x{stored:08X}{note}")
             else:
                 print(f"  Unknown register: {rname}")
 
@@ -676,7 +706,7 @@ def _run_bounded(cmd, timeout):
 
 
 def assemble(s_file, elf_file, ld_file, extra_s_files=None, extra_ld_flags=None,
-             timeout=BUILD_TIMEOUT):
+             timeout=BUILD_TIMEOUT, include_dirs=()):
     """Assemble and link a .s file.  Returns (ok, message).  Line-number debug
     info (-g) is always included, so the GUI can show each instruction's
     source line (see source_lines).
@@ -685,16 +715,20 @@ def assemble(s_file, elf_file, ld_file, extra_s_files=None, extra_ld_flags=None,
     one step, so another picosim process building the same file at the same
     time (Testing in one window, a test run in another) never reads it half
     written, and a failed build leaves the last good elf_file as it was.
-    `.include` finds files next to the source file.  The build is stopped
-    after `timeout` seconds."""
+    `.include` finds files in `include_dirs` first, then next to the source
+    file.  The build is stopped after `timeout` seconds."""
     import subprocess, threading
     gcc = toolchain()
     if gcc is None:
         return False, ("arm-none-eabi-gcc not found on PATH.\n"
                        "Install it (installation.md, step 5), then check with: "
                        "picosim --run examples/01_hello.s")
+    from .settings import original_folder
+    found = original_folder(s_file)          # a copy with program settings filled in
+    include_dirs = list(include_dirs) + ([found] if found and found not in include_dirs else [])
     cmd = [
         gcc,
+        *[f'-Wa,-I{os.path.abspath(d)}' for d in include_dirs],
         f'-Wa,-I{os.path.dirname(os.path.abspath(s_file))}',   # .include next to the source
         '-mcpu=cortex-m0plus', '-mthumb',
         '-nostdlib',
@@ -731,33 +765,15 @@ def assemble(s_file, elf_file, ld_file, extra_s_files=None, extra_ld_flags=None,
     return result.returncode == 0, combined
 
 
-def compile_asm(s_file, elf_file, ld_file, extra_s_files=None, extra_ld_flags=None):
-    """Assemble and link a .s file.  Returns True on success, False on error."""
-    ok, msg = assemble(s_file, elf_file, ld_file, extra_s_files, extra_ld_flags)
-    if not ok:
-        print("Assembler/linker error:" if 'not found' not in msg else "Error:",
-              file=sys.stderr)
-        if msg:
-            print(msg, file=sys.stderr)
-    return ok
-
-
-def ensure_os_elf():
-    """Compile os.s → os.elf if missing or stale.  Returns path to os.elf."""
-    from .loader import build_os_elf, LoadError
-    try:
-        return build_os_elf(verbose=True)
-    except LoadError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-
 # ── GUI launcher ───────────────────────────────────────────────────────────────
 
 def _find_godot():
     import shutil
-    cands = [os.environ.get('PICOSIM_GODOT'), shutil.which('godot'),
-             '/Applications/Godot.app/Contents/MacOS/Godot']
+    # PICOSIM_GODOT, then the names Godot's downloads and package managers use
+    # (shutil.which adds .exe on Windows), then the macOS app
+    cands = [os.environ.get('PICOSIM_GODOT')] + \
+            [shutil.which(n) for n in ('godot', 'godot4', 'Godot', 'godot-4')] + \
+            ['/Applications/Godot.app/Contents/MacOS/Godot']
     for c in cands:
         if c and os.path.exists(c):
             return c
@@ -799,6 +815,32 @@ def _error(e):
     return f"{e}" + (f"\n  [{STOP_LABELS[r]}]" if r in STOP_LABELS else "")
 
 
+def _run_challenge_report(prog):
+    """After --run finishes: the challenge's result, on stderr (stdout stays
+    only what the program printed).  Nothing for a program without one."""
+    from . import challenge
+    from .grade import read_challenge, finished_results
+    if not prog.path.endswith('.s'):
+        return
+    try:
+        ch = read_challenge(prog.path)
+    except (OSError, challenge.ChallengeError) as e:
+        _status(f"Challenge: cannot read it: {e}")
+        return
+    if ch is None:
+        return
+    results = finished_results(ch['checks'], prog)
+    if all(r['ok'] for r in results):
+        _status("Challenge passed.")
+        return
+    _status("Challenge not passed yet:")
+    for r in results:
+        if not r['ok']:
+            _status(f"  {r['text']}: {r['got']}")
+    if ch.get('hint'):
+        _status(f"  Hint: {ch['hint']}")
+
+
 def _status(msg):
     """A message from picosim itself (not the program): always on stderr, so
     stdout carries only what the program prints."""
@@ -831,6 +873,142 @@ def _batch(cpu, count=None, trace=False):
         signal.signal(signal.SIGINT, old)
 
 
+TRACE_FORMAT = 'picosim-trace'
+TRACE_FORMAT_VERSION = 1
+
+
+def picosim_version():
+    """The package version (pyproject.toml), or None if it cannot be found."""
+    try:
+        from importlib.metadata import version
+        return version('picosim')
+    except Exception:
+        pass
+    try:
+        import re
+        root = os.path.dirname(_script_dir())
+        with open(os.path.join(root, 'pyproject.toml'), encoding='utf-8') as f:
+            m = re.search(r'^version\s*=\s*"([^"]+)"', f.read(), re.M)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def _sha256(path):
+    import hashlib
+    try:
+        with open(path, 'rb') as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def trace_header(prog):
+    """The first line of a --trace-json file: what produced the trace and
+    the models behind its numbers."""
+    from .discover.runner import picosim_commit
+    from . import timing
+    from .memmap import REGIONS as MEM
+    pc = picosim_commit()
+    return {
+        'type': 'header', 'format': TRACE_FORMAT, 'format_version': TRACE_FORMAT_VERSION,
+        'picosim_version': picosim_version(),
+        'git_commit': pc['commit'], 'git_dirty': pc['dirty'], 'git_diff_sha256': pc.get('diff_sha256'),
+        'input': os.path.basename(prog.path), 'input_sha256': _sha256(prog.path),
+        'elf_sha256': _sha256(prog.elf),
+        'data_regions': list(timing.REGIONS),
+        'code_regions': [name for name, _, _, _ in MEM] + ['I/O'],
+        'models': {
+            'rp2040_cycles': (
+                "Cortex-M0+ cycles: RP2040 datasheet Table 81, plus the measured APB "
+                f"bridge wait cycles (load +{timing.APB_LOAD_EXTRA}, store +{timing.APB_STORE_EXTRA}); "
+                "the multiplier is the RP2040's 1-cycle one. Zero wait states: code "
+                "fetched from flash is counted as if every fetch hit the XIP cache, so "
+                "flash-resident totals are a lower bound. SVC and BKPT have no time "
+                "(null). One core, no interrupts or DMA."),
+            'datapath_cycles': (
+                "clock cycles of the multi-cycle teaching datapath (course text Ch. 7) "
+                "with 0 memory wait states: the C++ FSM's own count, not a model of the chip."),
+            'clock_mhz': timing.PICO_CLOCK_MHZ,
+        },
+    }
+
+
+def trace_record(cpu, prog, rec, m0, dp):
+    """One --trace-json line for the instruction the core just completed
+    (`rec` from CPUCore.recent(1); `m0`, `dp`: its RP2040 and datapath cycles)."""
+    from .memmap import region_name, in_os
+    from .timing import pico_row
+    a, hw1, hw2 = rec['addr'], rec['hw1'], rec['hw2']
+    wide = cpu.is_32bit_thumb(hw1)
+    return {
+        'type': 'insn', 'seq': rec['seq'], 'addr': a, 'region': region_name(a), 'os': in_os(a),
+        'hw1': hw1, 'hw2': hw2 if wide else None, 'asm': ' '.join(prog.asm_map.get(a, '?').split()),
+        'table81_row': pico_row(hw1, hw2 if wide else 0)[1],
+        'rp2040_cycles': m0, 'datapath_cycles': dp,
+        'branched': bool(rec['branched']), 'cond_taken': bool(rec['cond_taken']),
+        'reads': list(rec['reads']), 'writes': list(rec['writes']),
+    }
+
+
+def run_trace_json(prog, out, count=None):
+    """Run the program one instruction at a time, writing JSON Lines to `out`:
+    a header, one 'insn' line per completed instruction, then an 'end' line.
+    Returns (instructions run, why it stopped, exit code or None).  A fault
+    ends the trace with its message (it is not raised)."""
+    import json
+    cpu, core = prog.cpu, prog.cpu._core
+    dump = lambda d: out.write(json.dumps(d, separators=(',', ':')) + '\n')
+    dump(trace_header(prog))
+    stop = {'ctrl-c': False}
+    def ask(sig, frame):
+        stop['ctrl-c'] = True
+    try:
+        old = signal.signal(signal.SIGINT, ask)
+    except ValueError:              # not the main thread
+        old = None
+    n, why, code, error = 0, 'count', None, None
+    m0_total, dp_total, untimed = 0, 0, 0
+    try:
+        while not cpu.halted and (count is None or n < count):
+            if stop['ctrl-c']:
+                why = 'ctrl-c'
+                break
+            last = core.recent(1)
+            seq_before = last[0]['seq'] if last else 0
+            dp_before = core.cycles
+            try:
+                cpu.step()
+                cpu.check_halt()
+            except SystemExit as e:
+                code, why = e.code, 'exit'
+            except (SimulatorError, RuntimeError) as e:
+                error, why = str(e), 'fault'
+            last = core.recent(1)
+            if last and last[0]['seq'] != seq_before:     # the instruction completed
+                rec = last[0]
+                m0 = core.m0_last if core.m0_last >= 0 else None
+                dp = core.cycles - dp_before
+                if m0 is None:
+                    untimed += 1
+                else:
+                    m0_total += m0
+                dp_total += dp
+                dump(trace_record(cpu, prog, rec, m0, dp))
+                n += 1
+            if why in ('exit', 'fault'):
+                break
+        else:
+            why = 'halt' if cpu.halted else why
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGINT, old)
+        dump({'type': 'end', 'stop': why, 'exit_code': code, 'error': error, 'pc': cpu.pc, 'instructions': n,
+              'rp2040_cycles': m0_total, 'rp2040_untimed': untimed, 'datapath_cycles': dp_total})
+        out.flush()
+    return n, why, code, error
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(
@@ -839,7 +1017,8 @@ def main():
                "--trace rows and errors go to stderr. Exit status: the program's exit code "
                "(0 when main returns), 1 for a build error or a fault, 130 when stopped with "
                "Ctrl+C.")
-    parser.add_argument("input", nargs="?", help=".s assembly file or .elf binary to load")
+    parser.add_argument("input", nargs="*", metavar="FILE",
+                        help=".s assembly file or .elf binary to load (with --check: every program to grade)")
     parser.add_argument("--run", "-r", action="store_true",
                         help="run to completion without interactive prompt")
     parser.add_argument("--steps", "-n", type=int, default=0,
@@ -860,6 +1039,25 @@ def main():
                         help="build and upload a .uf2 image to a Raspberry Pi Pico")
     parser.add_argument("--gui", action="store_true",
                         help="open the graphical simulator (requires Godot 4)")
+    parser.add_argument("--trace-json", metavar="PATH",
+                        help="run (to the end, or -n N instructions) and write a machine-readable "
+                             "trace to PATH as JSON Lines: a 'header' line (picosim version, git "
+                             "commit and whether the tree had uncommitted changes, input hashes, "
+                             "the timing models), one 'insn' line per executed instruction "
+                             "(address, memory region, encoding, Table 81 row, RP2040 cycles, "
+                             "multi-cycle datapath cycles, data accesses by region), then an "
+                             "'end' line with the totals. RP2040 cycles assume zero wait states "
+                             "(flash code as XIP cache hits): a lower bound for flash code. "
+                             "Field list: docs/METHODS.md")
+    parser.add_argument("--check", action="store_true",
+                        help="grade each FILE against its challenge (its @ Expect lines) and "
+                             "exit: it is built and run to the end quietly; a fault or an endless "
+                             "loop fails. Exit status 0 when every program passes, 1 otherwise")
+    parser.add_argument("--key", metavar="KEY.s",
+                        help="with --check: take the challenge from this file (its @ Expect lines "
+                             "and hidden @ Case tests) and ignore the programs' own @ lines")
+    parser.add_argument("--json", metavar="PATH",
+                        help="with --check: also write the results as JSON to PATH ('-' for stdout)")
     parser.add_argument("--cycle-table", action="store_true",
                         help="print the teaching multi-cycle datapath's cycles per instruction "
                              "(Markdown) and exit")
@@ -869,6 +1067,24 @@ def main():
         from .cycles import print_table
         print_table()
         return
+    if args.check:
+        other = [o for o, on in (('--run', args.run), ('-n', args.steps), ('--trace', args.trace),
+                                 ('--elf', args.elf), ('--time', args.time), ('--uf2', args.uf2),
+                                 ('--flash', args.flash), ('--gui', args.gui),
+                                 ('--trace-json', args.trace_json)) if on]
+        if other:
+            parser.error(f"--check runs each program itself: leave out {', '.join(other)}")
+        if not args.input:
+            parser.error("name the programs to grade (picosim --check a.s b.s)")
+        from .grade import main as grade_main
+        sys.exit(grade_main(args.input, args.key, args.json, args.quiet))
+    if args.key or args.json:
+        parser.error("--key and --json go with --check")
+    if len(args.input) > 1:
+        parser.error("give one program (to grade several, use --check)")
+    args.input = args.input[0] if args.input else None
+    if args.steps < 0:
+        parser.error("-n needs a positive number of instructions")
     if args.gui:
         sys.exit(run_gui(args.input))
     if not args.input:
@@ -893,10 +1109,34 @@ def main():
         sys.exit(1)
     if args.elf:
         import shutil
-        shutil.copyfile(prog.elf, args.elf)
+        try:
+            shutil.copyfile(prog.elf, args.elf)
+        except OSError as e:
+            print(f"Error: cannot save the linked program to '{args.elf}': {e.strerror or e}",
+                  file=sys.stderr)
+            sys.exit(1)
         if not args.quiet:
             _status(f"Saved the linked program to '{args.elf}'")
     cpu = prog.cpu
+
+    if args.trace_json:
+        try:
+            out = open(args.trace_json, 'w', encoding='utf-8')
+        except OSError as e:
+            print(f"Error: cannot write the trace: {e}", file=sys.stderr); sys.exit(1)
+        with out:
+            n, why, code, error = run_trace_json(prog, out, args.steps or None)
+        if not args.quiet:
+            _status(f"Wrote {n:,} instructions to '{args.trace_json}' (JSON Lines)")
+        if why == 'fault':
+            print(f"ERROR: {error}", file=sys.stderr); sys.exit(1)
+        if why == 'ctrl-c':
+            sys.exit(130)
+        if why == 'exit':
+            sys.exit(code)
+        if args.steps:
+            print_state(cpu, prog.asm_map, prog.sym_map, prog.source, os.path.basename(prog.path))
+        return
 
     if not (args.time or args.run or args.steps):
         run_interactive(prog, args.trace)
@@ -908,11 +1148,20 @@ def main():
     except (RuntimeError, SimulatorError) as e:
         print(f"ERROR: {_error(e)}", file=sys.stderr); sys.exit(1)
     except SystemExit as e:
+        cpu.halted = True
+        if args.run and not args.quiet:
+            _run_challenge_report(prog)
         sys.exit(e.code)
     elapsed = time.perf_counter() - t_start
     if why == 'ctrl-c':
         _status(f"Stopped (Ctrl+C) at {fmt(cpu.pc)} after {n:,} instructions.")
+        if args.time:
+            ips = n / elapsed if elapsed > 0 else float('inf')
+            _status(f"Executed {n:,} instructions in {elapsed:.4f}s of host time ({ips:,.0f} insn/s "
+                    f"on this computer: the simulator's speed, not the Pico's)")
         sys.exit(130)
+    if why == 'halt' and args.run and not args.quiet:
+        _run_challenge_report(prog)
     if args.time:
         ips = n / elapsed if elapsed > 0 else float('inf')
         _status(f"Executed {n:,} instructions in {elapsed:.4f}s of host time ({ips:,.0f} insn/s "

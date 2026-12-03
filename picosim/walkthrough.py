@@ -36,6 +36,18 @@ COND = {
     'gt': ('signed >', 'Z = 0 and N = V'), 'le': ('signed ≤', 'Z = 1 or N ≠ V'),
 }
 
+COND_CODE = {'eq': 0, 'ne': 1, 'cs': 2, 'hs': 2, 'cc': 3, 'lo': 3, 'mi': 4, 'pl': 5, 'vs': 6,
+             'vc': 7, 'hi': 8, 'ls': 9, 'ge': 10, 'lt': 11, 'gt': 12, 'le': 13}
+
+
+def cond_taken(cond, flags):
+    """Is a B<cond> taken?  Decided by the condition and the flags, as the
+    CPU decides it, never by whether the PC moved: a taken branch to the very
+    next instruction (beq 1f / 1:) lands where an untaken one would."""
+    from .components import cond_eval
+    return bool(cond_eval(COND_CODE[cond], flags))
+
+
 ALU_WORDS = {
     'ADD': 'add its inputs', 'SUB': 'subtract B from A', 'ADC': 'add A, B and the carry flag',
     'SBC': 'subtract B and the borrow from A', 'RSB': 'subtract A from B', 'NEG': 'negate B (0 − B)',
@@ -137,6 +149,51 @@ def _imm(tok):
         return None
 
 
+_NZCV_OPS = ('adds', 'subs', 'adcs', 'sbcs', 'rsbs', 'negs', 'cmp', 'cmn')
+_NZ_OPS = ('movs', 'ands', 'orrs', 'eors', 'bics', 'mvns', 'muls', 'tst')
+_SHIFT_OPS = ('lsls', 'lsrs', 'asrs', 'rors')
+
+
+def flags_written(text, regs=None):
+    """The flags an instruction writes, as a string such as 'NZ', 'NZC' or
+    'NZCV' ('' when it writes none).  ADDS, SUBS, CMP and friends write all
+    four; a shift writes N, Z and C (not C when it shifts by 0); MOVS,
+    the logic operations, MULS and TST write only N and Z.  `regs` (the
+    registers before it ran) tells a shift by a register how far it went."""
+    parts = text.split()
+    if not parts:
+        return ''
+    base = re.sub(r'\.(w|n)$', '', parts[0].lower())
+    if base in _NZCV_OPS:
+        return 'NZCV'
+    if base in _NZ_OPS:
+        return 'NZ'
+    if base in _SHIFT_OPS:
+        ops = _operands(text)
+        amount = None
+        if ops and ops[-1].strip().startswith('#'):
+            amount = _imm(ops[-1])
+            if base != 'lsls' and amount == 0:
+                amount = 32               # LSRS / ASRS #0 encodes a shift by 32
+        elif ops and regs is not None and _reg(ops[-1]) in REG_NAMES:
+            amount = regs[REG_NAMES.index(_reg(ops[-1]))] & 0xFF
+        return 'NZ' if amount == 0 else 'NZC'
+    return ''
+
+
+def flags_text(written, before, after):
+    """'N Z = 0 1 (C and V are kept)' for the flags `written`, with
+    '(the same as before)' when none of them changed."""
+    vals = ' '.join(str(int(after[k])) for k in written)
+    t = f"{' '.join(written)} = {vals}"
+    if all(int(before[k]) == int(after[k]) for k in written):
+        t += " (the same as before)"
+    kept = [k for k in 'NZCV' if k not in written]
+    if kept:
+        t += f"; {_join(kept)} {'is' if len(kept) == 1 else 'are'} kept"
+    return t
+
+
 def _opnd(tok, regs):
     """Describe an operand in words: 'R1 (0x00000005)' or 'the number 5'."""
     v = _imm(tok)
@@ -154,7 +211,7 @@ def _intro(info, regs0, dp0, dp1):
     walkthrough asks for one per cycle)."""
     st = info['state']
     if st == 'FETCH_ADDR':
-        return (f"The fetch of the next instruction begins. The PC holds its address, {h32(regs0[15])}; "
+        return (f"The fetch of this instruction begins. The PC holds its address, {h32(regs0[15])}; "
                 "that address must go to MAR before memory can be read, and the PC is stepped on to the next "
                 "halfword in the same cycle.")
     if st == 'FETCH_MEMORY':
@@ -184,20 +241,73 @@ def _intro(info, regs0, dp0, dp1):
         return ("The address adder computes the memory address this instruction uses"
                 + (" (here the address itself is the result)." if not _has(info, 'LD.MAR') else '.'))
     if st == 'FETCH_OPERANDS':
-        return ("Memory is read at the address in MAR." if _has(info, 'R/W=READ') else
-                "The store data is prepared: the register's value travels through the ALU and the bus "
-                "into MDR." if _has(info, 'LD.MDR') else
-                "The source registers are read and loaded into the ALU's input latches A and B.")
+        if _has(info, 'R/W=READ'):
+            return "Memory is read at the address in MAR."
+        if _has(info, 'LD.MDR'):
+            return ("The store data is prepared: the register's value travels through the ALU and the bus "
+                    "into MDR.")
+        return _operands_intro(info)
+    if st == 'EXECUTE_COMMIT':
+        return _commit_intro(info)
+    if st == 'EXECUTE_PC':
+        return _pc_intro(info)
     if st == 'STORE_RESULT':
         return ("The memory write happens: MDR's value is stored at the address in MAR." if _has(info, 'R/W=WRITE')
                 else "The result is written to its destination register.")
     return _INTRO.get(st, info['desc'])
 
 
+def _operands_intro(info):
+    """FETCH_OPERANDS for an ALU instruction: only the input latches its
+    signals load (MOVS loads only B, BX only A)."""
+    sr1, sr2 = _sig(info, 'SR1='), _sig(info, 'SR2=')
+    a, b = _has(info, 'LD.ALUA'), _has(info, 'LD.ALUB')
+    parts = []
+    if a:
+        parts.append(f"{sr1 or 'the source register'} is read into the ALU A input register")
+    if b:
+        where = "the ALU B input register"
+        parts.append(f"the immediate from the instruction goes into {where}" if _has(info, 'SR2MUX=IMM')
+                     else f"{sr2 or 'the second source register'} is read into {where}")
+    if not parts:
+        return "No ALU input is loaded in this cycle."
+    only = '' if a and b else (" (only A is needed)" if a else " (only B is needed)")
+    return _cap(' and '.join(parts)) + only + "."
+
+
+def _commit_intro(info):
+    """EXECUTE_COMMIT: what the ALU's result is used for, from LD.REG and
+    LD.CC (CMP, CMN and TST keep only the flags)."""
+    dr = _sig(info, 'DR=')
+    reg, cc = _has(info, 'LD.REG'), _has(info, 'LD.CC')
+    head = "The ALU computes the result from its latched inputs"
+    if reg and cc:
+        return f"{head}. The result is written to {dr or 'its destination register'}, and the flags are set from it."
+    if reg:
+        return f"{head}, and the result is written to {dr or 'its destination register'}. The flags are not changed."
+    if cc:
+        return (f"{head} only to set the flags. The result itself is not kept: no register is written "
+                "(this is how CMP, CMN and TST compare).")
+    return head + "."
+
+
+def _pc_intro(info):
+    """EXECUTE_PC: what happens to the PC, from BranchTaken and PCMUX."""
+    bt = _sig(info, 'BranchTaken=')
+    if bt == '0':
+        return ("The branch condition is false, so the branch is not taken: PCMUX selects the incrementer with "
+                "PCINC = +0, so the PC reloads its own value, which already points at the next instruction.")
+    if bt == '1':
+        return "The branch condition is true, so the branch is taken: the PC is loaded with the branch target."
+    pm = _sig(info, 'PCMUX=')
+    if pm == 'ADDER':
+        return "The PC is loaded with the branch target from the address adder."
+    if pm == 'BUS':
+        return "The PC is loaded with the new address from the bus (bit 0 cleared)."
+    return "The PC is updated."
+
+
 _INTRO = {
-    'EXECUTE_COMMIT': "The ALU computes the result from its latched inputs, and the result is committed "
-                      "(written to its destination).",
-    'EXECUTE_PC': "The PC is updated (or, for a branch that is not taken, left alone).",
     'LINK': "The return address is saved in LR so the called function can come back.",
     'WRITEBACK': "The base register (SP for PUSH/POP) is updated past the words that were transferred.",
     'SVC_CALL': "The supervisor call starts exception entry; picosim then performs the OS service directly.",
@@ -287,7 +397,6 @@ class Walkthrough:
     def steps(self, compact=False):
         """Each instruction as a walkthrough step (see build); compact steps
         are what compact() would make of them, built without the detail."""
-        prev_dp = None
         for pc, pre, cycles in self._instructions(not compact):
             text = self.prog.asm_map.get(pc, '???')
             step = {'addr': pc, 'text': text, 'label': self.label(pc),
@@ -313,13 +422,16 @@ class Walkthrough:
     def pipeline_steps(self, compact=False):
         """The same run on the RP2040's 2-stage pipeline (see build_pipeline);
         compact steps carry each Execute cycle's name, worked out from the
-        pipeline's schedule rather than a picture of every cycle."""
+        pipeline's schedule rather than a picture of every cycle.  The very
+        first fetch is the first step's first cycle, marked 'first_fetch'
+        (it is not part of that instruction's own count: an LDR still takes
+        2 cycles, shown as "2 (+1 first fetch)")."""
         from .pipeline import Pipeline
         c = self.core
         pipe = Pipeline(c, self.prog.asm_map)
         regs = lambda: {'regs': list(c.regs), 'flags': {'N': c.N, 'Z': c.Z, 'C': c.C, 'V': c.V}}
         if compact:
-            first = [{'state': 'first fetch', 'phase': 'FETCH', 'what': '', 'cycle': 0}]
+            first = [{'state': 'first fetch', 'phase': 'FETCH', 'what': '', 'cycle': 0, 'first_fetch': True}]
         else:
             first = [{'view': pipe.view(-1), 'post': regs()}]
         for pc, pre, cycles in self._instructions(not compact):
@@ -367,14 +479,11 @@ class Walkthrough:
         ops = _operands(text)
         mn = text.split()[0].lower() if text.strip() else ''
         base = re.sub(r'\.(w|n)$', '', mn)
-        wide = any(x['info']['state'] == 'FETCH2_IR' for x in cycles)
-        seq = cycles[0]['info']['insn_addr'] + (4 if wide else 2)
         pc1 = regs1[15]
         mem_addr = None
         for cy in cycles:
             if cy['info']['state'] == 'EVALUATE_ADDRESS':
                 mem_addr = cy['post']['datapath']['MAR']
-        changes = [ch for cy in cycles for ch in cy['info']['changes']]
 
         def rset(r):
             return regs1[REG_NAMES.index(r)] if r in REG_NAMES else 0
@@ -416,8 +525,8 @@ class Walkthrough:
             s = f"Jumps to {self.where(pc1)}."
         elif cond:
             words, rule = COND[cond]
-            taken = pc1 != seq
             f = post['flags']
+            taken = cond_taken(cond, f)
             s = (f"Branches if {words} ({rule}). The flags are N={f['N']} Z={f['Z']} C={f['C']} V={f['V']}, so the "
                  f"branch is {'taken: execution continues at ' + self.where(pc1) if taken else 'not taken: execution continues with the next instruction'}.")
         elif base == 'bl':
@@ -439,15 +548,15 @@ class Walkthrough:
         elif base == 'bkpt':
             s = "Breakpoint: the processor halts here, so the program is finished."
         elif base.startswith(('cmp', 'cmn', 'tst')) and len(ops) >= 2:
-            f = post['flags']
             verb = {'cmp': 'Compares', 'cmn': 'Compares (by adding)', 'tst': 'Tests the bits of'}[base[:3]]
-            s = (f"{verb} {_opnd(ops[0], regs0)} with {_opnd(ops[1], regs0)}. Only the flags change: "
-                 f"N={f['N']} Z={f['Z']} C={f['C']} V={f['V']}, for a following conditional branch to use.")
+            s = (f"{verb} {_opnd(ops[0], regs0)} with {_opnd(ops[1], regs0)}. Only the flags are written, "
+                 f"for a following conditional branch to use: "
+                 f"{flags_text(flags_written(text) or 'NZCV', pre['flags'], post['flags'])}.")
         else:
-            s = self._data_summary(base, ops, regs0, regs1, pre, post) or f"Executes {text}."
+            s = self._data_summary(base, ops, regs0, regs1, pre, post, text) or f"Executes {text}."
         return s
 
-    def _data_summary(self, base, ops, regs0, regs1, pre, post):
+    def _data_summary(self, base, ops, regs0, regs1, pre, post, text=''):
         setsflags = base.endswith('s') and base[:-1] in (
             'mov', 'add', 'sub', 'adc', 'sbc', 'rsb', 'neg', 'and', 'orr', 'eor', 'bic', 'mvn',
             'mul', 'lsl', 'lsr', 'asr', 'ror')
@@ -487,9 +596,8 @@ class Walkthrough:
             phrase += f" and puts the result in {rd}"
         s = phrase + f": {rd} = {h32(res)}."
         if setsflags:
-            f0, f1 = pre['flags'], post['flags']
-            s += " Flags N Z C V = " + ' '.join(str(f1[k]) for k in 'NZCV')
-            s += '.' if f0 != f1 else ' (unchanged).'
+            written = flags_written(text or base, regs0) or 'NZCV'
+            s += " Flags " + flags_text(written, pre['flags'], post['flags']) + "."
         return s
 
     # ── a cycle in words ─────────────────────────────────────────────────────
@@ -559,9 +667,10 @@ class Walkthrough:
         if bt is not None:
             out.append("COND EVAL checks the flags against the branch condition and sends BranchTaken = "
                        f"{bt} to the FSM" + (", so it selects the branch target." if bt == '1' else
-                                             f", so LD.PC stays off and the PC keeps {h32(regs0[15])}."))
+                                             f", so it selects the sequential PC: the PC reloads {h32(regs0[15])}."))
         if pm and _has(info, 'LD.PC'):
-            src = {'PC+2': f"the +2 incrementer's output ({h32(regs0[15])} + 2)",
+            inc = _sig(info, 'PCINC=') or '+2'
+            src = {'INC': f"the incrementer's output ({h32(regs0[15])} {inc[0]} {inc[1:]}, PCINC = {inc})",
                    'ADDER': "the branch target from the address adder",
                    'BUS': "the bus value with bit 0 cleared by CLR THUMB"}.get(pm, pm)
             out.append(f"PCMUX selects {src}.")
@@ -575,9 +684,10 @@ class Walkthrough:
 
         # load enables
         dr = _sig(info, 'DR=')
+        written = flags_written(text, regs0) or 'NZCV'
         loads = []
         names = {'LD.MAR': 'MAR (LD.MAR)', 'LD.MDR': 'MDR (LD.MDR)', 'LD.IR': 'IR (LD.IR)',
-                 'LD.IR2': 'IR2 (LD.IR2)', 'LD.PC': 'the PC (LD.PC)', 'LD.CC': 'the N Z C V flags (LD.CC)',
+                 'LD.IR2': 'IR2 (LD.IR2)', 'LD.PC': 'the PC (LD.PC)', 'LD.CC': f"the {' '.join(written)} flags (LD.CC)",
                  'LD.LR': 'LR (LD.LR)', 'LD.SP': 'SP (LD.SP)', 'LD.ALUA': 'ALU input A (LD.ALUA)',
                  'LD.ALUB': 'ALU input B (LD.ALUB)', 'MAR+4': 'MAR from its +4 incrementer (MAR+4)',
                  'LD.REG': f"register {dr} (LD.REG, DR = {dr})"}
@@ -607,6 +717,9 @@ class Walkthrough:
             last = "At the clock edge: " + '; '.join(edge) + "."
         elif st == 'DECODE':
             last = "At the clock edge nothing is stored; the FSM simply moves to its next state."
+        elif _has(info, 'LD.CC'):
+            last = (f"At the clock edge the {' '.join(written)} flags are loaded, but they already held these "
+                    "values, so nothing changes.")
         else:
             last = ("At the clock edge no stored value changes"
                     + (" (MDR is loaded with the value it already held)." if _has(info, 'LD.MDR') else "."))
@@ -659,7 +772,8 @@ def compact(wt):
             if pipe:
                 e = cy['view'].get('E')
                 if e is None:
-                    cycles.append({'state': 'first fetch', 'phase': 'FETCH', 'what': '', 'cycle': cy['view'].get('cycle')})
+                    cycles.append({'state': 'first fetch', 'phase': 'FETCH', 'what': '', 'cycle': cy['view'].get('cycle'),
+                                   'first_fetch': True})
                     continue
                 name = f"Execute {e['k']}/{e['cycles']}"
                 kind = 'EXECUTE'

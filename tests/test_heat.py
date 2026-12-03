@@ -15,7 +15,8 @@ from picosim.timing import is_wide
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EX = os.path.join(ROOT, 'examples')
 EXAMPLES = ['01_hello', '02_add', '03_count_loop', '04_memory', '05_blink_led',
-            '06_echo', '07_function', '08_button_led', '09_watch_alu', '10_bytes_words']
+            '06_echo', '07_function', '08_button_led', '09_watch_alu', '10_bytes_words',
+            '13_datapath_tour', '14_fast_blink']
 
 
 def run_by_cycles(name, max_cycles=60000, keys='ab\rq'):
@@ -74,7 +75,11 @@ class ExactnessTest(unittest.TestCase):
     def test_branch_paths_differ(self):
         u = heat.encoding_usage(0xD1F8)            # bne loop
         self.assertIn('PC:w', sum(u['taken'], ()))
-        self.assertNotIn('PC:w', sum(u['not_taken'][3:], ()))   # after fetch, no PC load
+        # Ch. 7: an untaken branch also loads the PC, from the incrementer with PCINC=+0;
+        # a taken one loads it from the address adder and leaves the incrementer alone
+        self.assertIn('PC:w', sum(u['not_taken'][3:], ()))
+        self.assertIn('inc', sum(u['not_taken'][3:], ()))
+        self.assertNotIn('inc', sum(u['taken'][3:], ()))
         self.assertIn('Z:r', sum(u['taken'], ()))
 
     def test_register_reads_and_writes(self):
@@ -164,8 +169,10 @@ class PipelineEstimateTest(unittest.TestCase):
                 m = timing.summarize(prof)['machines']['m0plus']
                 untimed_execs = sum(r['execs'] for r in prof
                                     if timing.pico_row(r['hw1'], r['hw2'])[2] is None)
-                self.assertEqual(t['_cycles'], m['cycles'] + untimed_execs)
-                self.assertEqual(t['p_decode'], c.steps)          # one decode per instruction
+                # SVC / BKPT count nothing, as in the Performance window (B11)
+                self.assertEqual(t['_cycles'], m['cycles'])
+                self.assertEqual(t['_execs'], c.steps)
+                self.assertEqual(t['p_decode'], c.steps - untimed_execs)   # one decode per timed instruction
                 self.assertEqual(t.get('R4:w', 0), heat.totals(prof).get('R4:w', 0))
 
     def test_pipeline_timeline_sums(self):
@@ -174,10 +181,13 @@ class PipelineEstimateTest(unittest.TestCase):
         c.itrace_enable(1 << 16)
         c.svc_handler = lambda n: None
         c.run(60)
+        from picosim import timing
         tot = heat.totals(c.profile(), model='m0plus')
         heat.set_table(c, 'm0plus')
-        self.assertEqual(c.heat_trace_cycles(), tot['_cycles'])
-        rows = heat.timeline(c, 0, tot['_cycles'], 5, refresh=False, model='m0plus')
+        # the timeline keeps one empty cycle per untimed SVC / BKPT
+        untimed = sum(r['execs'] for r in c.profile() if timing.pico_row(r['hw1'], r['hw2'])[2] is None)
+        self.assertEqual(c.heat_trace_cycles(), tot['_cycles'] + untimed)
+        rows = heat.timeline(c, 0, c.heat_trace_cycles(), 5, refresh=False, model='m0plus')
         for i, cid in enumerate(heat.PIPE_IDS):
             self.assertEqual(sum(r[i] for r in rows), tot.get(cid, 0), cid)
 

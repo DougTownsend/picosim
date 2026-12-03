@@ -100,7 +100,12 @@ class GateModelTest(unittest.TestCase):
                 self.assertEqual(sum(en), 1, where)
                 self.assertEqual(inside.REG_NAMES[en.index(1)], m['dr'], where)
             else:
-                self.assertEqual(sum(v0['slice']['enables']), 0, where)
+                # the DR decoder enables nothing; SP / LR may still load
+                # through their own LD.SP / LD.LR
+                sl = v0['slice']
+                self.assertEqual(sum(sl['ands']), 0, where)
+                want = [int(n in m.get('direct', {})) for n in inside.REG_NAMES[:15]]
+                self.assertEqual(sl['enables'], want, where)
             if nxt and 'REGFILE' in nxt:
                 for name, val in m['writes'].items():
                     self.assertEqual(nxt['REGFILE']['regs'][inside.REG_NAMES.index(name)], val, where)
