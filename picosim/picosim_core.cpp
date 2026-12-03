@@ -1,13 +1,18 @@
 /**
  * picosim_core.cpp — ARMv6-M (Cortex-M0+) CPU core in C++
  *
- * Exposes a CPUCore class to Python via pybind11.
+ * Exposes CPUCore, Bus and System to Python via pybind11.
  * Memory is the RP2040's: ROM at 0x00000000, XIP flash at 0x10000000
  * (picosim's OS, then the program's code and constants) and SRAM at
  * 0x20000000-0x20041FFF (its data and stack, also seen bank by bank at
- * 0x21000000-0x2103FFFF) live in C++; every other address is
- * dispatched to Python callbacks for GPIO etc.
- * SVC syscalls are also dispatched to a Python callback.
+ * 0x21000000-0x2103FFFF) live in C++ in a Bus; every other address is
+ * dispatched to the Bus's Python callbacks for GPIO etc.
+ * SVC syscalls are dispatched to a per-core Python callback.
+ *
+ * A System is the RP2040's two cores on one Bus (Stage 5, T1): both see the
+ * same memory and peripherals.  Core 1 is parked (asleep, as after reset)
+ * until something launches it.  A CPUCore made on its own gets a Bus of its
+ * own, so scratch cores and replays work as before.
  */
 
 #include <pybind11/pybind11.h>
@@ -16,6 +21,8 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <functional>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -166,14 +173,68 @@ static inline int32_t sign_extend(uint32_t v, int bits) {
     return (v & sign) ? (int32_t)(v | (~0u << bits)) : (int32_t)v;
 }
 
+// ── Bus ──────────────────────────────────────────────────────────────────────
+// What the RP2040's two cores share: ROM, flash, SRAM and every other address
+// (the peripherals, through Python callbacks).  Bus contention is not
+// modelled yet (Stage 5, T5).
+
+struct Bus {
+    uint8_t  rom[ROM_SIZE];      // the OS (read-only to the program)
+    uint8_t  sram[SRAM_SIZE];    // data and the stack
+    std::vector<uint8_t> flash;  // the program, as loaded; the rest of flash reads FLASH_ERASED
+    // peripheral_read(addr, nbytes) -> int
+    std::function<uint32_t(uint32_t, int)> peripheral_read;
+    // peripheral_write(addr, val, nbytes) -> None
+    std::function<void(uint32_t, uint32_t, int)> peripheral_write;
+    // The core whose access is going on: set before each peripheral
+    // callback, so a per-core register (SIO CPUID, the FIFOs) can answer.
+    int active_core = 0;
+
+    Bus() {
+        std::memset(rom, 0, sizeof(rom));
+        std::memset(sram, 0, sizeof(sram));
+    }
+
+    // One byte of ROM, flash or SRAM (0 for any other address: only an
+    // unaligned access by a non-strict core can run off the end of one).
+    uint8_t get(uint32_t a) const {
+        switch (mem_kind(a)) {
+        case MK_ROM:   return rom[a - ROM_BASE];
+        case MK_SRAM:  return sram[a - SRAM_BASE];
+        case MK_SRAM_NS: return sram[ns_sram_offset(a)];
+        case MK_FLASH: { uint32_t o = a - FLASH_BASE; return o < flash.size() ? flash[o] : FLASH_ERASED; }
+        default:       return 0;
+        }
+    }
+    // Store one byte (the loader and the debugger can write ROM and flash).
+    void set(uint32_t a, uint8_t v) {
+        switch (mem_kind(a)) {
+        case MK_ROM:  rom[a - ROM_BASE] = v; break;
+        case MK_SRAM: sram[a - SRAM_BASE] = v; break;
+        case MK_SRAM_NS: sram[ns_sram_offset(a)] = v; break;
+        case MK_FLASH: {
+            uint32_t o = a - FLASH_BASE;
+            if (o >= flash.size()) flash.resize(o + 1, FLASH_ERASED);
+            flash[o] = v;
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
 // ── CPUCore ──────────────────────────────────────────────────────────────────
 
 class CPUCore {
 public:
     // ── state ────────────────────────────────────────────────────────────────
-    uint8_t  rom[ROM_SIZE];      // the OS (read-only to the program)
-    uint8_t  sram[SRAM_SIZE];    // data and the stack
-    std::vector<uint8_t> flash;  // the program, as loaded; the rest of flash reads FLASH_ERASED
+    // The memory this core sees.  bus_ref keeps it alive; bus is the same
+    // pointer, kept raw for the memory hot path.
+    std::shared_ptr<Bus> bus_ref;
+    Bus*     bus;
+    int      core_id = 0;    // 0 or 1 (SIO CPUID)
+    // Parked: asleep as core 1 is after reset (step and run do nothing).
+    bool     parked = false;
     uint32_t regs[16];       // R0–R15 (R13=SP, R14=LR, R15=PC)
     int N, Z, C, V;          // APSR flags
     bool     halted;
@@ -200,17 +261,16 @@ public:
     uint32_t    invstate_pc = 0;
     std::string invstate_msg;
 
-    // Python callbacks
-    // peripheral_read(addr, nbytes) -> int
-    std::function<uint32_t(uint32_t, int)> peripheral_read;
-    // peripheral_write(addr, val, nbytes) -> None
-    std::function<void(uint32_t, uint32_t, int)> peripheral_write;
-    // svc_handler(num, regs[0..15]) -> None  (modifies regs in-place via array)
+    // Python callback (the peripherals' callbacks are on the Bus)
+    // svc_handler(num) -> None  (reads and sets registers through the core)
     std::function<void(int)> svc_handler;
 
-    CPUCore() {
-        std::memset(rom, 0, sizeof(rom));
-        std::memset(sram, 0, sizeof(sram));
+    CPUCore() : CPUCore(std::make_shared<Bus>(), 0) {}
+
+    CPUCore(std::shared_ptr<Bus> b, int id) : bus_ref(std::move(b)), core_id(id) {
+        if (!bus_ref) throw std::invalid_argument("CPUCore: no bus");
+        if (id != 0 && id != 1) throw std::invalid_argument("CPUCore: core_id must be 0 or 1");
+        bus = bus_ref.get();
         std::memset(regs, 0, sizeof(regs));
         N = Z = C = V = 0;
         halted = false;
@@ -395,31 +455,18 @@ public:
 
     bool is_peripheral(uint32_t addr) const { return mem_kind(addr) == MK_IO; }
 
-    // One byte of ROM, flash or SRAM (0 for any other address: only an
-    // unaligned access by a non-strict core can run off the end of one).
-    uint8_t mem_get(uint32_t a) const {
-        switch (mem_kind(a)) {
-        case MK_ROM:   return rom[a - ROM_BASE];
-        case MK_SRAM:  return sram[a - SRAM_BASE];
-        case MK_SRAM_NS: return sram[ns_sram_offset(a)];
-        case MK_FLASH: { uint32_t o = a - FLASH_BASE; return o < flash.size() ? flash[o] : FLASH_ERASED; }
-        default:       return 0;
-        }
+    // One byte of ROM, flash or SRAM, through the bus (Bus::get / Bus::set).
+    uint8_t mem_get(uint32_t a) const { return bus->get(a); }
+    void mem_set(uint32_t a, uint8_t v) { bus->set(a, v); }
+
+    // The peripherals, through the bus's callbacks (0 / dropped with none).
+    uint32_t periph_read(uint32_t addr, int n) {
+        bus->active_core = core_id;
+        return bus->peripheral_read ? bus->peripheral_read(addr, n) : 0;
     }
-    // Store one byte (the loader and the debugger can write ROM and flash).
-    void mem_set(uint32_t a, uint8_t v) {
-        switch (mem_kind(a)) {
-        case MK_ROM:  rom[a - ROM_BASE] = v; break;
-        case MK_SRAM: sram[a - SRAM_BASE] = v; break;
-        case MK_SRAM_NS: sram[ns_sram_offset(a)] = v; break;
-        case MK_FLASH: {
-            uint32_t o = a - FLASH_BASE;
-            if (o >= flash.size()) flash.resize(o + 1, FLASH_ERASED);
-            flash[o] = v;
-            break;
-        }
-        default: break;
-        }
+    void periph_write(uint32_t addr, uint32_t val, int n) {
+        bus->active_core = core_id;
+        if (bus->peripheral_write) bus->peripheral_write(addr, val, n);
     }
 
     // [addr, addr + n) lies inside one of ROM, flash, SRAM or SRAM's non-striped view.
@@ -477,30 +524,21 @@ public:
 
     uint8_t  read8 (uint32_t addr) {
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return (uint8_t)peripheral_read(addr, 1);
-            return 0;
-        }
+        if (is_peripheral(addr)) return (uint8_t)periph_read(addr, 1);
         return mem_get(addr);
     }
 
     uint16_t read16(uint32_t addr) {
         check_align(addr, 2, false);
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return (uint16_t)peripheral_read(addr, 2);
-            return 0;
-        }
+        if (is_peripheral(addr)) return (uint16_t)periph_read(addr, 2);
         return (uint16_t)ram_get(addr, 2);
     }
 
     uint32_t read32(uint32_t addr) {
         check_align(addr, 4, false);
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return peripheral_read(addr, 4);
-            return 0;
-        }
+        if (is_peripheral(addr)) return periph_read(addr, 4);
         return ram_get(addr, 4);
     }
 
@@ -518,28 +556,19 @@ public:
 
     void write8 (uint32_t addr, uint32_t val) {
         if (log_write(addr, 1, val & 0xFF)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val & 0xFF, 1);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val & 0xFF, 1); return; }
         mem_set(addr, (uint8_t)(val & 0xFF));
     }
 
     void write16(uint32_t addr, uint32_t val) {
         if (log_write(addr, 2, val & 0xFFFF)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val & 0xFFFF, 2);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val & 0xFFFF, 2); return; }
         ram_put(addr, 2, val & 0xFFFF);
     }
 
     void write32(uint32_t addr, uint32_t val) {
         if (log_write(addr, 4, val)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val, 4);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val, 4); return; }
         ram_put(addr, 4, val);
     }
 
@@ -705,7 +734,7 @@ public:
     // ── step ─────────────────────────────────────────────────────────────────
 
     void step() {
-        if (halted) return;
+        if (halted || parked) return;
         if (in_insn) {   // finish a partially clocked instruction
             while (in_insn && !halted) step_cycle();
             return;
@@ -745,7 +774,7 @@ public:
     uint64_t run(int64_t max_steps = -1) {
         uint64_t count = 0;
         py::gil_scoped_release release;
-        while (!halted) {
+        while (!halted && !parked) {
             step();
             check_halt();
             count++;
@@ -2182,6 +2211,7 @@ public:
     CycleInfo step_cycle() {
         CycleInfo ci;
         if (halted) { ci.state = "HALTED"; ci.phase = "HALTED"; ci.desc = "Processor is halted"; return ci; }
+        if (parked) { ci.state = "PARKED"; ci.phase = "PARKED"; ci.desc = "Core is asleep until launched"; return ci; }
         if (!in_insn) { invstate_stop(); begin_fetch(); }
 
         uint32_t r0[16]; std::memcpy(r0, regs, sizeof r0);
@@ -2252,6 +2282,20 @@ public:
     }
 };
 
+// ── System ───────────────────────────────────────────────────────────────────
+// The RP2040: two cores on one bus.  Core 1 starts parked, as it sleeps in
+// the boot ROM after reset.  (Running both on one clock is T3.)
+
+struct System {
+    std::shared_ptr<Bus> bus;
+    std::shared_ptr<CPUCore> cores[2];
+
+    System() : bus(std::make_shared<Bus>()) {
+        for (int i = 0; i < 2; ++i) cores[i] = std::make_shared<CPUCore>(bus, i);
+        cores[1]->parked = true;
+    }
+};
+
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  pybind11 module
@@ -2267,8 +2311,25 @@ PYBIND11_MODULE(_picosim_core, m) {
     py::register_exception<TeachingStop>(m, "TeachingStop", PyExc_RuntimeError);
     m.attr("CODE_SLOTS") = CODE_SLOTS;
 
-    py::class_<CPUCore>(m, "CPUCore")
+    py::class_<Bus, std::shared_ptr<Bus>>(m, "Bus",
+        "ROM, flash, SRAM and the peripheral callbacks, shared by the cores on it")
         .def(py::init<>())
+        .def_readwrite("peripheral_read",  &Bus::peripheral_read)
+        .def_readwrite("peripheral_write", &Bus::peripheral_write)
+        .def_readonly("active_core", &Bus::active_core,
+             "The core whose peripheral access is going on (or was the last)")
+        .def("get_memory", [](const Bus& b) {
+            return py::bytes(reinterpret_cast<const char*>(b.sram), SRAM_SIZE);
+        }, "All of SRAM (0x20000000-0x20041FFF).");
+
+    py::class_<CPUCore, std::shared_ptr<CPUCore>>(m, "CPUCore")
+        .def(py::init<>(), "A core with a bus of its own")
+        .def(py::init<std::shared_ptr<Bus>, int>(), py::arg("bus"), py::arg("core_id") = 0,
+             "A core on a shared bus")
+        .def_property_readonly("bus", [](const CPUCore& s) { return s.bus_ref; })
+        .def_readonly("core_id", &CPUCore::core_id)
+        .def_readwrite("parked", &CPUCore::parked,
+             "Asleep, as core 1 is after reset: step and run do nothing")
 
         // ── raw memory access (loading, the debugger) ─────────────────────
         // Addresses are the RP2040's; a range must lie inside one of ROM,
@@ -2282,10 +2343,10 @@ PYBIND11_MODULE(_picosim_core, m) {
             for (size_t i = 0; i < buf.size(); ++i) self.mem_set(addr + (uint32_t)i, (uint8_t)buf[i]);
         }, py::arg("data"), py::arg("addr"))
         .def("get_memory", [](CPUCore& self) {
-            return py::bytes(reinterpret_cast<const char*>(self.sram), SRAM_SIZE);
+            return py::bytes(reinterpret_cast<const char*>(self.bus->sram), SRAM_SIZE);
         }, "All of SRAM (0x20000000-0x20041FFF): the memory a program changes.")
         .def("get_flash", [](CPUCore& self) {
-            return py::bytes(reinterpret_cast<const char*>(self.flash.data()), self.flash.size());
+            return py::bytes(reinterpret_cast<const char*>(self.bus->flash.data()), self.bus->flash.size());
         }, "Flash from 0x10000000 as loaded (the rest reads as erased, 0xFF).")
         .def("get_mem_slice", [](CPUCore& self, uint32_t addr, uint32_t length) {
             if (length && !self.in_one_memory(addr, length))
@@ -2360,8 +2421,13 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_readwrite("PSP", &CPUCore::PSP)
 
         // ── callbacks ─────────────────────────────────────────────────────
-        .def_readwrite("peripheral_read",  &CPUCore::peripheral_read)
-        .def_readwrite("peripheral_write", &CPUCore::peripheral_write)
+        // the bus's (shared by every core on it)
+        .def_property("peripheral_read",
+            [](const CPUCore& s) { return s.bus->peripheral_read; },
+            [](CPUCore& s, std::function<uint32_t(uint32_t, int)> f) { s.bus->peripheral_read = std::move(f); })
+        .def_property("peripheral_write",
+            [](const CPUCore& s) { return s.bus->peripheral_write; },
+            [](CPUCore& s, std::function<void(uint32_t, uint32_t, int)> f) { s.bus->peripheral_write = std::move(f); })
         .def_readwrite("svc_handler",      &CPUCore::svc_handler)
 
         // ── execution ─────────────────────────────────────────────────────
@@ -2490,6 +2556,19 @@ PYBIND11_MODULE(_picosim_core, m) {
         }, py::arg("n") = 64, "The last n completed instructions with their data accesses by region.")
         .def_static("insn_cycle_count", [](uint16_t hw1, uint16_t hw2) {
             return CPUCore::insn_cycle_count(hw1, hw2);
+        })
+        ;
+
+    py::class_<System, std::shared_ptr<System>>(m, "System",
+        "The RP2040's two cores on one bus; core 1 starts parked")
+        .def(py::init<>())
+        .def_readonly("bus", &System::bus)
+        .def("core", [](const System& s, int i) {
+            if (i != 0 && i != 1) throw py::index_error("core must be 0 or 1");
+            return s.cores[i];
+        }, py::arg("i"))
+        .def_property_readonly("cores", [](const System& s) {
+            return std::vector<std::shared_ptr<CPUCore>>{s.cores[0], s.cores[1]};
         })
         ;
 }

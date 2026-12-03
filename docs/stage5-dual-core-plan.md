@@ -1,6 +1,7 @@
 # Stage 5: the second core (dual-core RP2040)
 
-**Status:** planned 2026-11-12, not started. Comes after Stage 4.
+**Status:** planned 2026-11-12. Re-scheduled 2026-11-19 to finish by Dec 12 2026:
+T1 (the shared bus) moves ahead of Stage 4, and T2–T7 follow Stage 4 (see §6).
 **Goal:** picosim runs both of the RP2040's Cortex-M0+ cores, as the chip
 does: the same clock, shared memory and peripherals, core 1 asleep until
 core 0 launches it, the SIO FIFOs and spinlocks, and bus contention
@@ -13,7 +14,7 @@ measured on the real chip. The textbook says the second core may come
 
 | # | Decision | Default |
 |---|---|---|
-| E1 | When | **Stage 5, after Stage 4.** It needs Stage 4's events and exceptions (WFE/SEV, NVIC, the SIO_IRQ_PROC lines) and proposal 4's SIO blocks. |
+| E1 | When | **T1 before Stage 4, T2–T7 after it.** T2 onward needs Stage 4's events and exceptions (WFE/SEV, NVIC, the SIO_IRQ_PROC lines) and proposal 4's SIO blocks. T1 goes first (decided 2026-11-19) because each RP2040 core has its own SysTick, NVIC and SCB: with the shared bus in place, Stage 4 builds them per core instead of being taken apart later. |
 | E2 | Which levels show it | **Levels 1–2:** one core, plus a small "Core 1: asleep" badge, and only once a program uses core 1. **Levels 3–4:** core tabs and everything in §4. **Level 5:** the measured facts. |
 | E3 | How students start core 1 | A `launch_core1` OS call: R0 = entry, R1 = stack top (0 means the default 0x20041000, the top of SCRATCH_X, as the Pico SDK uses). It does the real FIFO handshake, so students can step through it. Writing the handshake by hand also works. |
 | E4 | What keeps the two cores in time | The RP2040 model's cycle counts (`timing.py`, Table 81 plus the measured APB numbers), never the textbook's multi-cycle counts. Each core has a cycle clock, and picosim always moves the core that is behind. Each access is placed at the cycle it really happens inside its instruction, so races come out as on the chip. |
@@ -170,11 +171,28 @@ The same wiring as Testing. Nothing is flashed. Before it runs:
 
 ## 6. Schedule
 
-The dates for Stages 3–4 are estimates (Stage 2 finished early, so
-Stage 3 moves up a week). They move if a stage takes longer.
+Re-planned 2026-11-19: the simulator is to be finished by **Dec 12 2026**
+(it was Feb 14 2027). Stages 2 and 3 took days instead of weeks, so the
+limits now are the two board sessions and review time, not building.
 
-| Weeks | Dates (2026–27) | Work |
+| Dates (2026) | Work | Board |
 |---|---|---|
+| Nov 19–22 | Finish Stage 3 (on-screen look at the layout fixes, demo video, merge `stage3-inside`) | – |
+| Nov 23–29 (Thanksgiving, light) | **Stage 5 T1** (shared bus), then Stage 4 parts 1–2: TIMER, SysTick/NVIC/SCB built per core | – |
+| Nov 30 – Dec 4 | Stage 4 parts 3–5: exception entry/return FSM, MSP/PSP, UART0, datasheet refs, Pico 2 guard | – |
+| ~Dec 4–5 | Board session 1: exception entry/return cycles, SysTick, TIMER, UART on GP0/GP1; commit and merge Stage 4 | ✔ |
+| Dec 5–8 | T2 (SIO, events, launch) + T3 (scheduler) | – |
+| ~Dec 9 | T4: board session 2, campaign I (§5) | ✔ |
+| Dec 9–12 | T5 (contention, dual-core Testing), T6 GUI, T7 teaching text, examples, screenshots, commit, merge, demo video re-render | – |
+
+**If the last week slips, cut in this order:** (1) dual-core Testing
+window runs (two-core OpenOCD), (2) a fitted contention rule (keep the
+measured table and say so, as §7 allows), (3) datasheet section numbers
+in the tooltips. UART on GP0/GP1 needs a USB-serial adapter or a probe
+reading those pins; without one it moves to session 2 or is labelled
+unmeasured.
+
+---|---|---|
 | — | Nov 12–15 | Level 5 board work (B, G gpio-bypass, old checks), commit, merge |
 | 3–5 | Nov 16 – Dec 6 | Stage 3: inside views (Thanksgiving week light) |
 | 6–9 | Dec 7 – Jan 10 | Stage 4: TIMER, SysTick/NVIC/exceptions, UART, SIO blocks (holiday slack included) |
@@ -206,7 +224,14 @@ Stage 3 moves up a week). They move if a stage takes longer.
 ## 8. Progress tracker
 
 - [ ] E1–E8 confirmed
-- [ ] T1 Shared bus
+- [x] T1 Shared bus (2026-11-20, branch `stage5-t1`): `Bus` (ROM, flash, SRAM, peripheral
+  callbacks, `active_core`) and `System` (bus + 2 cores, core 1 `parked`) in
+  `picosim_core.cpp`; `cpu.CPU` owns a System (`cores[i]`, core 0 = `_core`); the server's
+  `state`, `set_reg`, `set_flag` take an optional `core` (others refuse it until T3);
+  `tests/test_system.py`. Checked: suite 584 OK (570 before + 14), stand-in hwtest
+  17/17 identical before and after, all 10 examples end bit-identical, speed unchanged
+  (~60 M instructions/s). Left for T2/T3: the server's own SVC handler and GPIO's clock
+  are core 0's.
 - [ ] T2 SIO, events, launch
 - [ ] T3 Scheduler
 - [ ] T4 Campaign I on the board

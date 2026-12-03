@@ -115,9 +115,22 @@ ARG_TYPES = {
     'inside': {'block': _TEXT, 'bit': _NUM, 'cycle': _NUM, 'what_if': _NUM},
 }
 
+# The RP2040 has two cores (Stage 5).  These commands read or change one
+# core's registers and flags, so they take an optional 'core' (0 or 1,
+# default 0).  Memory and the pins are shared by both cores, and running
+# steps core 0 only until both run on one clock (Stage 5, T3), so no other
+# command takes one.
+CORE_COMMANDS = frozenset({'state', 'set_reg', 'set_flag'})
+
 
 def _arg_problem(cmd, msg):
     """Why msg's arguments have the wrong types for `cmd`, or None."""
+    if 'core' in msg:
+        n = msg['core']
+        if cmd not in CORE_COMMANDS:
+            return "takes no 'core' (only state, set_reg and set_flag do)"
+        if isinstance(n, bool) or not isinstance(n, int) or n not in (0, 1):
+            return "'core' must be 0 or 1"
     for key, types in ARG_TYPES.get(cmd, {}).items():
         v = msg.get(key)
         if v is None:
@@ -227,6 +240,7 @@ class Server:
         # wanted point; these make that replay identical to what happened.
         self.keys_used = []          # characters getchar consumed, in order
         self.journal = []            # [(position, kind, data)]: pin clicks and edits
+        self.cmd_core = 0            # the core the command in progress names (CORE_COMMANDS)
         self.out_text = ''           # what the program printed since it was loaded
         self.challenge = None        # the program's @ Expect checks (picosim/challenge.py)
         self.check_results = None    # their results once the program has halted
@@ -420,16 +434,32 @@ class Server:
         if problem:
             return self.error(f"{cmd}: {problem}")
         handler = getattr(self, 'cmd_' + cmd)
+        self.cmd_core = msg.get('core', 0)
         try:
             handler(msg)
         except Exception as e:     # keep the server alive for the GUI
             self.error(f"{cmd}: {e}")
+        finally:
+            self.cmd_core = 0
 
     # ── state snapshot ───────────────────────────────────────────────────────
 
     @property
     def core(self):
-        return self.prog.cpu._core if self.prog else None
+        """Core 0, or the core the command in progress names (CORE_COMMANDS)."""
+        return self.prog.cpu.cores[self.cmd_core] if self.prog else None
+
+    def cores_summary(self):
+        """Both cores in brief, for the state message."""
+        return [{'core': c.core_id, 'parked': c.parked, 'halted': c.halted, 'pc': c.pc}
+                for c in self.prog.cpu.cores]
+
+    def core_state(self, n):
+        """One core's registers and flags: the reply to state with 'core'."""
+        c = self.prog.cpu.cores[n]
+        return {'type': 'core_state', 'core': n, 'parked': c.parked, 'halted': c.halted,
+                'regs': list(c.regs), 'flags': {'N': c.N, 'Z': c.Z, 'C': c.C, 'V': c.V},
+                'pc': c.pc, 'steps': c.steps, 'cycles': c.cycles, 'm0_cycles': c.m0_cycles}
 
     def mem_hex(self, addr, length):
         c = self.core
@@ -463,7 +493,7 @@ class Server:
         self.send({
             'type': 'state', 'loaded': True, 'path': self.prog.path,
             'regs': list(c.regs), 'flags': {'N': c.N, 'Z': c.Z, 'C': c.C, 'V': c.V},
-            'datapath': c.datapath,
+            'datapath': c.datapath, 'cores': self.cores_summary(),
             'pc': pc, 'halted': c.halted, 'exit_code': self.exit_code, 'fault': self.fault,
             'steps': c.steps, 'cycles': c.cycles, 'boot_steps': self.boot_steps,
             'os_steps': self.os_steps() if self.step_over_os else None,
@@ -1219,9 +1249,11 @@ class Server:
             if kind == 'gpio':
                 new.cpu.gpio.set_external(data[0], None if data[1] is None else bool(data[1]))
             elif kind == 'reg':
-                nc.set_reg(*data)
+                n, v, core = data
+                new.cpu.cores[core].set_reg(n, v)
             elif kind == 'flag':
-                setattr(nc, data[0], data[1])
+                name, v, core = data
+                setattr(new.cpu.cores[core], name, v)
             elif kind == 'mem':
                 for i, b in enumerate(data[1]):
                     nc.set_mem_byte(data[0] + i, b)
@@ -1478,9 +1510,10 @@ class Server:
         n = int(msg['reg'])
         v = int(msg['value']) & 0xFFFFFFFF
         self.core.set_reg(n, v)
-        self.journal.append((self._pos(), 'reg', (n, v)))
+        self.journal.append((self._pos(), 'reg', (n, v, self.cmd_core)))
         self._begin_action('edit')
-        self.changed.add(REG_NAMES[n & 15])
+        if self.cmd_core == 0:                 # the highlights are core 0's
+            self.changed.add(REG_NAMES[n & 15])
         self.send_state()
 
     def cmd_set_flag(self, msg):
@@ -1488,9 +1521,10 @@ class Server:
         if name not in 'NZCV' or len(name) != 1:
             return self.error(f"bad flag {name}")
         setattr(self.core, name, 1 if msg['value'] else 0)
-        self.journal.append((self._pos(), 'flag', (name, 1 if msg['value'] else 0)))
+        self.journal.append((self._pos(), 'flag', (name, 1 if msg['value'] else 0, self.cmd_core)))
         self._begin_action('edit')
-        self.changed.add(name)
+        if self.cmd_core == 0:                 # the highlights are core 0's
+            self.changed.add(name)
         self.send_state()
 
     def cmd_write_mem(self, msg):
@@ -1560,6 +1594,10 @@ class Server:
         self.send_state()
 
     def cmd_state(self, msg):
+        if 'core' in msg:                  # one core's registers, now
+            if self.prog is None:
+                return self.error("state: no program is loaded")
+            return self.send(self.core_state(msg['core']))
         self.send_state()
 
     def cmd_perf(self, msg):

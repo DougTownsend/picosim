@@ -15,7 +15,7 @@ import os
 import sys
 import struct
 
-from ._picosim_core import CPUCore as _CPUCore
+from ._picosim_core import System as _System
 from . import _picosim_core as _core_mod
 from . import timing
 from .memmap import (STACK_TOP, SRAM_BASE, SRAM_END, FLASH_BASE, FLASH_END, ROM_END, fmt,
@@ -235,9 +235,17 @@ def svc_write_data(core):
 # ── CPU ────────────────────────────────────────────────────────────────────────
 
 class CPU:
+    """The RP2040's two cores on one bus (_picosim_core.System).  Everything
+    here (registers, flags, step) is core 0's, as before Stage 5; core 1 is
+    cores[1], parked until something launches it.  Memory and the
+    peripheral callbacks are the bus's, so both cores see the same ones."""
+
     def __init__(self, memory, entry, asm_map, sym_map, trace=False):
-        self._core   = _CPUCore()
-        timing.install(self._core)     # the live RP2040 cycle count (core.m0_cycles)
+        self.system  = _System()
+        self.cores   = self.system.cores   # [core 0, core 1]
+        self._core   = self.cores[0]
+        for c in self.cores:
+            timing.install(c)          # the live RP2040 cycle count (core.m0_cycles)
         self.memory  = memory          # Memory object (for peripheral dispatch)
         self.asm_map = asm_map
         self.sym_map = sym_map
@@ -253,10 +261,12 @@ class CPU:
         # Copy the program's ROM, flash and SRAM into the C++ core
         memory.image.load_into(self._core)
 
-        # Wire callbacks: peripheral I/O and SVC
-        self._core.peripheral_read  = self._periph_read
-        self._core.peripheral_write = self._periph_write
-        self._core.svc_handler      = self._svc_dispatch
+        # Wire callbacks: peripheral I/O (the bus's) and SVC (each core's)
+        bus = self.system.bus
+        bus.peripheral_read  = self._periph_read
+        bus.peripheral_write = self._periph_write
+        for c in self.cores:
+            c.svc_handler = (lambda num, c=c: self._svc_dispatch(num, c))
 
     # ── peripheral callbacks ──────────────────────────────────────────────────
     # The C++ core calls these for every address outside ROM, flash and
@@ -268,7 +278,7 @@ class CPU:
     def _block(self, addr, write):
         block = self.memory.peripheral(addr)
         if block is None:
-            c = self._core
+            c = self.cores[self.system.bus.active_core]
             raise SimulatorError(unmapped_message(addr, write, c.insn_addr, c.access),
                                  reason=unmapped_reason(addr)[0])
         return block
@@ -373,22 +383,23 @@ class CPU:
 
     # ── SVC syscall dispatch (called from C++ core) ───────────────────────────
 
-    def _svc_dispatch(self, num):
+    def _svc_dispatch(self, num, core=None):
+        core = self._core if core is None else core    # the core that ran the SVC
         if num == 0:
             # write(fd, buf_addr, len) — to the terminal only (fd 1 or 2)
-            fd  = self._core.get_reg(0)
+            fd  = core.get_reg(0)
             if fd not in (1, 2):
                 raise SimulatorError(f"SVC #0 (write): file descriptor {fd} is not 1 (stdout) or 2 (stderr)")
             sys.stdout.flush()
-            data = svc_write_data(self._core)
+            data = svc_write_data(core)
             self.printed.append(bytes(data).decode('latin-1'))
             os.write(fd, data)
         elif num == 1:
             # exit(code)
-            raise SystemExit(self._core.get_reg(0))
+            raise SystemExit(core.get_reg(0))
         elif num == 2:
             # putchar(c)
-            ch = chr(self._core.get_reg(0) & 0xFF)
+            ch = chr(core.get_reg(0) & 0xFF)
             self.printed.append(ch)
             sys.stdout.write(ch)
             sys.stdout.flush()
@@ -415,6 +426,6 @@ class CPU:
                     ch = msvcrt.getwch()
                 except ImportError:
                     ch = sys.stdin.read(1)
-            self._core.set_reg(0, ord(ch) if ch else 0xFFFFFFFF)
+            core.set_reg(0, ord(ch) if ch else 0xFFFFFFFF)
         else:
             raise SimulatorError(f"Unknown SVC #{num}")
