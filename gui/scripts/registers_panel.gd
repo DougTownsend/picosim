@@ -68,11 +68,11 @@ func _ready() -> void:
 		_format_chosen = true
 	else:
 		reg_format = _level_format()
+	# connected first, so the format is right before set_level (below) redraws
 	Level.changed.connect(func():
 		if not _format_chosen:
 			reg_format = _level_format()
-			format_select.select(reg_format)
-		update_state(Backend.state))
+			format_select.select(reg_format))
 	format_select = OptionButton.new()
 	for f in FORMATS:
 		format_select.add_item(f)
@@ -190,7 +190,7 @@ func _measure() -> void:
 	var old_info := info_label.text
 	for n in DP_NAMES:
 		dp_labels[n].text = "%s 0x00000000" % n
-	info_label.text = "Next state: FETCH_ADDR (at instruction boundary)\nInstructions: 0   Cycles: 0"
+	info_label.text = "Next state: FETCH_ADDR (at instruction boundary)\nInstructions: 0   Datapath cycles: 0"
 	info_label.custom_minimum_size.y = 36
 	change_label.custom_minimum_size.y = 36
 	base_size = content.get_combined_minimum_size()
@@ -325,24 +325,44 @@ func update_state(st: Dictionary) -> void:
 		Backend.set_text(l, "%s %s" % [n, Backend.hex16(dpv[n]) if n.begins_with("IR") else Backend.hex32(dpv[n])])
 		Backend.set_color(l, "font_color", Palette.c("changed") if changed.has(n) else Palette.c("dim"))
 	_show_changes(st)
-	var state_txt: String = st["next_state"]
-	var where := ""
-	if st["in_insn"]:
-		where = ("cycle %d; the total is known after DECODE" % int(st["cycle_index"])) if int(st["insn_total"]) < 0 \
-			else "cycle %d of %d" % [int(st["cycle_index"]), int(st["insn_total"])]
-	else:
-		where = "at instruction boundary"
-	if Level.at_least(3):
-		Backend.set_text(info_label, "Next state: %s (%s)\nInstructions: %d   Cycles: %d" % [
+	# On the 2-stage pipeline there is no FSM, MAR, MDR or IR: show the
+	# pipeline's own cycle and instruction counts instead.
+	var pv = st.get("pipe")
+	var piped: bool = pv is Dictionary and not (pv as Dictionary).is_empty()
+	dp_row.visible = Level.at_least(3) and not piped
+	if piped:
+		var e = pv.get("E")
+		var ex := "Execute: empty"
+		if e is Dictionary:
+			ex = "Execute: %d of %d cycles" % [int(e["k"]), int(e["cycles"])] if bool(e["timed"]) else "Execute: not timed"
+		Backend.set_text(info_label, "Pipeline cycle %d · %s\nInstructions finished: %d" % [
+			int(pv["cycle"]), ex, int(pv["insns"])])
+	elif Level.at_least(3):
+		var state_txt: String = st["next_state"]
+		var where := ""
+		if st["in_insn"]:
+			# cycle_index counts the cycles already done; the next state is the one after them
+			where = ("%d cycle%s done; total known after FETCH_IR" % [
+				int(st["cycle_index"]), "" if int(st["cycle_index"]) == 1 else "s"]) if int(st["insn_total"]) < 0 \
+				else "%d of %d cycles done" % [int(st["cycle_index"]), int(st["insn_total"])]
+		else:
+			where = "at instruction boundary"
+		Backend.set_text(info_label, "Next state: %s (%s)\nInstructions: %d   Datapath cycles: %d" % [
 			state_txt, where, int(st["steps"]), int(st["cycles"])])
 	info_label.visible = Level.at_least(3)    # below that, the toolbar already counts instructions
 	# Partway through an instruction the CPU diagram shows each box's value
 	# during the cycle (old → new for what the edge loads); say that this
 	# panel is the "after" side, so the two never seem to disagree.
-	var mid: bool = Level.at_least(3) and st["in_insn"]
-	Backend.set_text(title_label, "Registers · after this cycle's clock edge" if mid else "Registers")
-	title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
+	var mid: bool = Level.at_least(3) and st["in_insn"] and not piped
+	if piped:
+		Backend.set_text(title_label, "Registers · after entering Execute")
+		title_label.tooltip_text = "picosim runs each instruction whole as it enters Execute, so its results are already here while it holds Execute for the rest of its cycles."
+	else:
+		Backend.set_text(title_label, "Registers · after this cycle's clock edge" if mid else "Registers")
+		title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
 	info_label.tooltip_text = info_label.text
+	if piped:
+		info_label.tooltip_text += "\nPipeline cycles are the RP2040's own clock cycles (Pico cycles), counted from where the 2-stage pipeline started."
 
 
 func _on_program(prog: Dictionary) -> void:

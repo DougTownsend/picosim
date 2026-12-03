@@ -10,6 +10,9 @@ extends PanelContainer
 ## "@ Stretch:" goals (optimization tiers) are listed under the task and
 ## scored, one line each, once every check passed (the backend's
 ## state.stretch, built by picosim/challenge.py's stretch()).
+## A failed check on an original example points to Edit my copy (the
+## original is never changed), and a result checked after a value was
+## edited by hand says so.
 
 signal help_requested
 
@@ -64,7 +67,7 @@ func _refresh() -> void:
 	elif checks is Array:
 		now = "pass" if checks.all(func(c): return c["ok"]) else "fail"
 	var stretch = st.get("stretch")
-	var key := now + str(checks) + str(ch) + str(stale) + str(stretch)
+	var key := now + str(checks) + str(ch) + str(stale) + str(stretch) + str(Level.current) + str(st.get("path", "")) + str(st.get("checks_edited", false))
 	if key == get_meta("key", ""):
 		return
 	set_meta("key", key)
@@ -87,9 +90,14 @@ func _refresh() -> void:
 					t += "\n[color=%s]✗ wanted %s, but %s[/color]" % [Palette.hex("changed"), c["text"], c["got"]]
 			if str(ch.get("hint", "")) != "":
 				t += "\n[color=%s]Hint: %s[/color]" % [dim, str(ch["hint"])]
-			t += "\nChange your file, save it (picosim reloads it) and run it again."
+			if _is_original(str(st.get("path", ""))):
+				t += "\nThis is the original example, which stays as it is. To change it, use [b]Examples → Edit my copy of %s[/b], then save your change (picosim reloads it) and run it again." % str(st.get("path", "")).get_file()
+			else:
+				t += "\nChange your file, save it (picosim reloads it) and run it again."
 		_:
 			t = "[b]Challenge:[/b]   %s   [color=%s](checked when the program finishes)[/color]" % [task, dim]
+	if now in ["pass", "fail"] and _edited(st, checks):
+		t += "\n[color=%s]Checked after you edited a value by hand: a run with no edits may end differently. Reload and run it again to be sure.[/color]" % Palette.hex("yellow")
 	if stretch is Dictionary and now != "stale":
 		t += _stretch_text(stretch, dim)
 	if stale is Dictionary and stale.get("accepted", false) and now in ["pass", "fail"]:
@@ -109,6 +117,30 @@ func _stretch_text(stretch: Dictionary, dim: String) -> String:
 	var t := "\n[b]%s[/b]" % str(stretch.get("head", ""))
 	for g in stretch.get("goals", []):
 		t += "\n[color=%s]%s[/color]" % [Palette.hex("green") if g.get("ok") else Palette.hex("changed"), str(g.get("line", ""))]
-	for n in stretch.get("notes", []):
+	# plainer notes at Level 1, where .text and literal pools have not come up
+	var notes: Array = stretch.get("basic_notes", stretch.get("notes", [])) if Level.current < 2 else stretch.get("notes", [])
+	for n in notes:
 		t += "\n[color=%s]%s[/color]" % [dim, str(n)]
 	return t
+
+
+## True when `path` is one of the bundled examples as it is (not the
+## student's copy): a change to it means Edit my copy first.
+static func _is_original(path: String) -> bool:
+	if path == "":
+		return false
+	var ex_dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
+	return path.get_base_dir().simplify_path() == ex_dir
+
+
+## True when the checks ran after a value was typed in by hand (a register,
+## flag or memory edit; a pin press is not one): the backend's state says
+## so with "checks_edited" (a check result's own "edited" counts too).
+static func _edited(st: Dictionary, checks) -> bool:
+	if bool(st.get("checks_edited", false)):
+		return true
+	if checks is Array:
+		for c in checks:
+			if c is Dictionary and bool(c.get("edited", false)):
+				return true
+	return false

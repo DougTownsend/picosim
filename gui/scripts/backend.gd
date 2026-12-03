@@ -73,12 +73,19 @@ func _spawn_server() -> void:
 	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
 	var python := OS.get_environment("PICOSIM_PYTHON")
 	if python == "":
-		python = "python3"
-	# the server inherits the secret from our environment, only for its start
+		python = "python" if OS.get_name() == "Windows" else "python3"
+	# the server inherits the secret and PYTHONPATH from our environment, only
+	# for its start (no /usr/bin/env, which Windows does not have)
+	var old_path := OS.get_environment("PYTHONPATH")
 	OS.set_environment("PICOSIM_TOKEN", _token)
-	_server_pid = OS.create_process("/usr/bin/env", ["PYTHONPATH=" + repo, python,
-		"-m", "picosim.server", "--port", str(port)])
+	var sep := ";" if OS.get_name() == "Windows" else ":"
+	OS.set_environment("PYTHONPATH", repo if old_path == "" else repo + sep + old_path)
+	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", str(port)])
 	OS.unset_environment("PICOSIM_TOKEN")
+	if old_path == "":
+		OS.unset_environment("PYTHONPATH")
+	else:
+		OS.set_environment("PYTHONPATH", old_path)
 
 
 func _try_connect() -> void:
@@ -235,9 +242,10 @@ static func in_os(a: int) -> bool:
 	return a >= FLASH_BASE and a < OS_END
 
 
-## An address as picosim shows it: 8 hex digits, no 0x (10000104).
+## An address as picosim shows it: 0x and 8 hex digits (0x10000104), so it
+## is never read as a decimal number.
 static func addr(a: Variant) -> String:
-	return "%08X" % int(a)
+	return "0x%08X" % int(a)
 
 
 static func hex32(v: Variant) -> String:
@@ -248,6 +256,9 @@ static func hex16(v: Variant) -> String:
 	return "0x%04X" % int(v)
 
 
+## A value typed for a register: 0x… hex, 0b… binary, digits (or #digits)
+## decimal, else bare hex.  Go to in the Memory tab reads an address, so
+## there bare digits are hex (memory_view.gd _on_goto) before this is tried.
 static func parse_number(text: String) -> Variant:
 	var t := text.strip_edges().to_lower().replace("_", "")
 	if t.begins_with("0x"):

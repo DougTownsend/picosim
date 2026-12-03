@@ -1,5 +1,5 @@
 extends Control
-## "Inside this block" (Stage 3, docs/stage3-spec.md): the gates of a
+## "Inside this block" (Stage 3): the gates of a
 ## datapath block for one bit, with the values of the cycle on the diagram,
 ## and its truth table with the current row lit.  The values come from the
 ## backend's `inside` command (picosim/inside.py); nothing is computed here.
@@ -157,9 +157,12 @@ func _draw() -> void:
 		y = _banner(y)
 	# header: which cycle, which bit is drawn
 	var width := int(data.get("width", 32))
-	y += _para(Vector2(8, y + 14), "%s in %s%s · bit %d of %d (the block is %d copies of these gates)" % [
+	# "N copies" only where each bit really has its own gates (not a wire,
+	# a one-block unit, or the register file's shared decoder)
+	var copies := bool(data.get("copies", true)) and str(data.get("kind", "")) != "regfile"
+	y += _para(Vector2(8, y + 14), "%s in %s%s · bit %d of %d%s" % [
 		data["name"], data["state"], " (its last use)" if data.get("used_cycle", false) else "", bit,
-		width, width], 13, fg) + 8.0
+		width, (" (the block is %d copies of these gates)" % width) if copies else ""], 13, fg) + 8.0
 	match str(data.get("kind", "mux2")):
 		"mux2":
 			y = _draw_mux2(y)
@@ -347,6 +350,8 @@ func _draw_bus(y0: float) -> float:
 			draw_rect(Rect2(4, gy - 14, bus_x - 6, row_h - 2), Color(_col("accent"), 0.12))
 		var dtxt := ("%d" % int(g["data"])) if g["driven"] else "–"
 		_text(Vector2(8, gy + 8), "%s  in %s" % [g["name"], dtxt], 12, fg if focus else dim, mono)
+		if not bool(g.get("drawn", true)):     # GateSYS: in the model, not on the diagram
+			_text(Vector2(8, gy + 21), "(not drawn on the diagram)", 10, dim)
 		var at := Vector2(200, gy - 6)
 		_wire(PackedVector2Array([Vector2(150, gy + 4), at + Vector2(0, 10)]), int(g["data"]))
 		var o := _tri(at, 20, int(g["en"]), g["out"])
@@ -617,8 +622,11 @@ func _draw_alu(y0: float) -> float:
 		if fl.has(k):
 			flag_txt += "%s=%d " % [k, int(fl[k])]
 	var top := _values(y0, ["ALUK = %s" % data["op"],
-		"a = %s   b = %s" % [Backend.hex32(vals[0]), Backend.hex32(vals[1])],
+		"a = %s (from the %s)   b = %s" % [Backend.hex32(vals[0]), str(data.get("a_from", "ALU A input register")), Backend.hex32(vals[1])],
 		"result = %s   flags it makes: %s" % [Backend.hex32(data["out"]), flag_txt if flag_txt != "" else "none"]])
+	# input a's select (decoded from ALUK=PASS and SR1, no signal of its own)
+	if str(data.get("a_select", "")) != "":
+		top += _para(Vector2(8, top + 12), str(data["a_select"]), 11, dim) + 4
 	# the output mux: ALUK picks one unit's result
 	_text(Vector2(8, top + 12), "Output mux (ALUK picks the unit):", 12, dim)
 	top += 16
@@ -647,6 +655,11 @@ func _draw_alu(y0: float) -> float:
 					"V = carry into bit 31 XOR carry out of bit 31 = %d XOR %d = %d" % [int(cs[31]), int(cs[32]), int(gf["V"])]]:
 				_text(Vector2(8, fy + 12), line, 12, fg, mono)
 				fy += 16
+			# the textbook's form of V (Ch. 3): same answer, from the sign bits
+			var vt: Dictionary = data.get("v_textbook", {})
+			if not vt.is_empty():
+				fy += _para(Vector2(8, fy + 4), "Textbook form: V = NOT(a31 XOR b'31) AND (a31 XOR result31) = NOT(%d XOR %d) AND (%d XOR %d) = %d. Both forms always agree: two numbers of the same sign gave a result of the other sign." % [
+					int(vt["a31"]), int(vt["b31"]), int(vt["a31"]), int(vt["r31"]), int(vt["v"])], 12, fg) + 4
 			var rows := []
 			for r in data["table"]:
 				rows.append("  %d  %d    %d    │   %d     %d" % [r["a"], r["b"], r["cin"], r["sum"], r["cout"]])
@@ -654,7 +667,9 @@ func _draw_alu(y0: float) -> float:
 		"logic":
 			var sl2: Dictionary = data["slice"]
 			var g := str(data["gate"])
-			top += _para(Vector2(8, top + 12), "Logic unit, bit %d: one %s gate per bit." % [bit, g], 12, fg) + 10
+			var wire := g == "wire"     # MOV: no gate, each result bit is a wire from b
+			top += _para(Vector2(8, top + 12), ("Logic unit, bit %d: MOV has no gate. Each result bit is a wire from b." % bit) if wire
+				else ("Logic unit, bit %d: one %s gate per bit." % [bit, g]), 12, fg) + 10
 			var h := 34.0
 			var at := Vector2(140, top + 10)
 			_text(Vector2(8, top + 22), "a%d %d" % [bit, int(sl2["a"])], 12, fg, mono)
@@ -682,9 +697,13 @@ func _draw_alu(y0: float) -> float:
 			var rows2 := []
 			for r in data["table"]:
 				rows2.append("  %d  %d  │   %d" % [r["a"], r["b"], r["out"]])
-			return _table(ty + 18, "%s, one gate per bit" % g, "  a  b  │ result", rows2, int(data["row"]))
+			return _table(ty + 18, "MOV: result = b, a wire per bit" if wire else "%s, one gate per bit" % g,
+				"  a  b  │ result", rows2, int(data["row"]))
 		_:
-			return top + _para(Vector2(8, top + 12), "%s uses %s. The textbook draws it as one block, not as gates, so picosim does too: its result is %s." % [
-				data["op"], data["unit_name"], Backend.hex32(data["out"])], 12, fg) + 8
+			var ut := str(data.get("unit_text", ""))
+			if ut == "":
+				ut = "%s uses %s. The textbook draws it as one block, not as gates, so picosim does too: its result is %s." % [
+					data["op"], data["unit_name"], Backend.hex32(data["out"])]
+			return top + _para(Vector2(8, top + 12), ut, 12, fg) + 8
 	return top
 

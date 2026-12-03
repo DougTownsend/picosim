@@ -10,9 +10,9 @@ extends PanelContainer
 ## it at one of its cycles, by replaying the program (the backend's goto,
 ## like Step back).  The student carries on stepping from there.
 ##
-## At Levels 3 and 4 the walkthrough stands in for the Disassembly (which
-## makes way for the Memory tab while the diagram is shown), so it also has
-## the ● breakpoint column and Skip to main.
+## At Levels 3 and 4 it lists the program beside the diagram (the
+## Disassembly and Memory tabs stay on the left), so it also has the ●
+## breakpoint column and Skip to main.
 ##
 ## The steps come from the backend's walkthrough command (picosim/
 ## walkthrough.py, compact form), which runs a copy of the build that is
@@ -357,7 +357,10 @@ func _add_rows(from: int) -> void:
 		var it := tree.create_item(root)
 		it.set_text(1, str(i + 1))
 		it.set_text(2, "%08X  %s" % [int(s["addr"]), _tidy(str(s.get("shown", s["text"])))])
-		it.set_text(3, str(s["cycles"].size()))
+		var own := _own_cycles(s)
+		it.set_text(3, str(own) + ("+1" if own < s["cycles"].size() else ""))
+		if own < s["cycles"].size():
+			it.set_tooltip_text(3, "%d %s, +1 for the very first fetch (the pipeline was empty)" % [own, "cycle" if own == 1 else "cycles"])
 		it.set_tooltip_text(0, "Toggle a breakpoint: Run stops just before this instruction")
 		it.set_tooltip_text(2, str(s["summary"]))
 		it.set_metadata(0, i)
@@ -431,6 +434,25 @@ func _on_item_selected() -> void:
 	_show_detail()
 
 
+## The step's own cycles: on the pipeline, the first step also carries the
+## very first fetch (marked first_fetch), which is not part of its count:
+## an LDR takes 2 cycles, shown as "2 (+1 first fetch)".
+static func _own_cycles(s: Dictionary) -> int:
+	var n := 0
+	for cy in s.get("cycles", []):
+		if not (cy is Dictionary and (bool(cy.get("first_fetch", false)) or str(cy.get("state", "")) == "first fetch")):
+			n += 1
+	return n
+
+
+static func _cycles_text(s: Dictionary) -> String:
+	var own := _own_cycles(s)
+	var t := "%d %s" % [own, "cycle" if own == 1 else "cycles"]
+	if own < s.get("cycles", []).size():
+		t += " (+1 first fetch)"
+	return t
+
+
 static func _tidy(insn: String) -> String:
 	var sp := insn.find(" ")
 	if sp < 0:
@@ -454,13 +476,18 @@ func _show_detail() -> void:
 	var dim := Palette.hex("dim")
 	var t := ""
 	if here:
+		var where := ", not started yet"
+		if _cur_k > 0 and _pipe():
+			where = ", %d of its %d cycles done" % [_cur_k, s["cycles"].size()]
+		elif _cur_k > 0:
+			# numbered from 0, as Explain and Chapter 7 do
+			where = ", cycle %d just ran (it runs cycles 0–%d)" % [_cur_k - 1, s["cycles"].size() - 1]
 		t += "[color=%s][b]▶ You are here[/b][/color]   [color=%s]step %d of %d%s[/color]\n" % [
-			Palette.hex("changed"), dim, _sel + 1, steps.size(),
-			(", %d of its %d cycles done" % [_cur_k, s["cycles"].size()]) if _cur_k > 0 else ", not started yet"]
+			Palette.hex("changed"), dim, _sel + 1, steps.size(), where]
 	else:
 		t += "[color=%s]Step %d of %d[/color]   %s\n" % [dim, _sel + 1, steps.size(),
 			_link("here", "▶ back to where you are") if _cur >= 0 and _cur < steps.size() else ""]
-	t += "[b][code]%s[/code][/b]\n" % _esc(_tidy(str(s.get("shown", s["text"]))))
+	t += "[b][code]%s[/code][/b]   [color=%s]%s[/color]\n" % [_esc(_tidy(str(s.get("shown", s["text"])))), dim, _cycles_text(s)]
 	t += _esc(str(s["summary"])) + "\n"
 	if _pipe() and s.has("row"):
 		t += "[color=%s]Datasheet Table 81: %s%s[/color]\n" % [dim, _esc(str(s["row"])),
@@ -477,7 +504,10 @@ func _show_detail() -> void:
 	for k in cycles.size():
 		var cy: Dictionary = cycles[k]
 		var key: String = (PIPE_KEYS if _pipe() else CYCLE_KEYS).get(str(cy["phase"]), "accent")
-		var name := "%d · %s" % [k + 1, str(cy["state"]).replace("_", "_​")]
+		# multi-cycle: numbered from 0, as in the textbook's Chapter 7 (FETCH_ADDR
+		# is cycle 0); the pipeline's rows already say "Execute 1/2"
+		var sname := str(cy["state"]).replace("_", "_​")
+		var name := sname if _pipe() else "%d · %s" % [k, sname]
 		var done := here and k < _cur_k
 		var now := here and k == _cur_k - 1           # the cycle the diagram is showing
 		var line := ""
@@ -500,7 +530,7 @@ func _show_detail() -> void:
 		nav += _link("sel:%d" % (_sel + 1), "Next ▶")
 	t += nav
 	if not _pipe():
-		t += "\n[color=%s]Go here puts the CPU just before this instruction; click a cycle to stop right after it. Then step on from there.[/color]" % dim
+		t += "\n[color=%s]Cycles count from 0, as in Chapter 7. Go here puts the CPU just before this instruction; click a cycle to stop right after it. Then step on from there.[/color]" % dim
 	else:
 		t += "\n[color=%s]Go here puts the pipeline at this instruction; step on from there.[/color]" % dim
 	detail.text = t
@@ -531,10 +561,11 @@ func _on_meta(m: Variant) -> void:
 		_goto(int(s.substr(3)), 0)
 	elif s.begins_with("cyc:"):
 		var p := s.split(":")
-		_goto(int(p[1]), int(p[2]) + 1)
+		_goto(int(p[1]), int(p[2]) + 1)      # stop right after cycle k (from 0): k + 1 cycles run
 
 
-## Put the real machine at step i, `cycle` cycles into it.
+## Put the real machine at step i (from 0, shown as i + 1), with `cycle` of
+## its clock cycles run (a count: 0 is just before it).
 func _goto(i: int, cycle: int) -> void:
 	if i < 0 or not Backend.state.get("loaded", false):
 		return

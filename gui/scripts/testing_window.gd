@@ -13,7 +13,7 @@ extends Node
 ##           flags and memory writes of the step you click; for a benchmark,
 ##           each timed region's cycles in picosim and on the chip
 ##
-## The third group, "Hardware facts (Level 5 discovery)", lists the
+## The third group, "Hardware facts", lists the
 ## discovery campaigns (picosim/discover): each one's status, and for the
 ## one selected its summary, provenance and differences from picosim, each
 ## with an example that Open in picosim loads as a program.  Run and Resume
@@ -351,7 +351,7 @@ func _build_campaign_bar() -> Control:
 	camp_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	camp_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	camp_bar.add_child(camp_note)
-	camp_bar.add_child(HelpButton.new("discovery", "Hardware facts (Level 5 discovery)"))
+	camp_bar.add_child(HelpButton.new("discovery", "Hardware facts"))
 	return camp_bar
 
 
@@ -495,6 +495,9 @@ func _mark(key: String) -> void:
 		text = {"identical": "✓ same", "different": "✗ differs", "bounded": "✓ so far",
 			"inconclusive": "? not finished"}.get(v, v)
 		col = {"identical": "green", "different": "error", "bounded": "yellow", "inconclusive": "yellow"}.get(v, "dim")
+		if _model_only(r) and v == "identical":
+			text = "model only"   # the stand-in timed picosim's own model: not a result
+			col = "dim"
 	elif r.get("state", "") == "not run":
 		text = "not run"
 	elif key in _queue:
@@ -891,6 +894,9 @@ func _show_head() -> void:
 	var vcol: String = {"identical": "green", "different": "error", "bounded": "yellow", "inconclusive": "yellow"}.get(v, "dim")
 	var vtext: String = str(s.get("headline", "")) if str(s.get("headline", "")) != "" else \
 		{"identical": "✓ identical", "different": "✗ different"}.get(v, v)
+	if _model_only(r) and v == "identical":
+		vcol = "dim"
+		vtext = "model only: the stand-in counts picosim's own model, so the cycles agree by construction (not a measurement of a chip)"
 	t += "[color=%s][b]%s[/b][/color]   " % [Palette.hex(vcol), _esc(vtext)]
 	t += "[color=%s]%s[/color]\n" % [Palette.hex("muted"), _esc(str(s.get("note", "")))]
 	t += "[color=%s]Ran on: %s[/color]\n" % [Palette.hex("yellow" if _evidence(r) != "physical" else "dim"),
@@ -1066,7 +1072,7 @@ func _demo_select(spec: String) -> void:
 			return
 
 
-# ── hardware facts (Level 5 discovery) ─────────────────────────────────────
+# ── hardware facts (the discovery campaigns) ───────────────────────────────
 
 ## Whose results the list shows: the connection's kind, or, with no
 ## connection, the one chosen in "Connect to".
@@ -1081,14 +1087,14 @@ func _ask_discover_status() -> void:
 
 func _add_campaigns(root: TreeItem) -> void:
 	var g := test_tree.create_item(root)
-	g.set_text(0, "Hardware facts (Level 5 discovery)")
+	g.set_text(0, "Hardware facts")
 	g.set_selectable(0, false)
 	g.set_selectable(1, false)
 	g.set_custom_color(0, Palette.c("accent"))
 	var whose := "stand-in" if discover_kind == "standin" else "RP2040"
 	g.set_text(1, whose)
 	g.set_custom_color(1, Palette.c("dim"))
-	g.set_tooltip_text(0, "What the discovery campaigns measured on the chip, and where picosim differs. These are the %s's results." % ("stand-in (an emulator, not the real chip)" if discover_kind == "standin" else "real chip"))
+	g.set_tooltip_text(0, "What the discovery campaigns measured on a real RP2040, and how picosim compares. These are the %s's results.\n\nAlready matching the chip: instruction results and flags in campaign B's recorded cases (all but one known case, MRS of MSP), and the cycle counts of the 92 instruction forms campaign D timed from SRAM, alone and in all 1,600 pairs. Each campaign lists what still differs, and why." % ("stand-in (an emulator, not the real chip)" if discover_kind == "standin" else "real chip"))
 	for name in CAMPAIGNS:
 		var r: Dictionary = discover.get(name, {})
 		var it := test_tree.create_item(g)
@@ -1581,6 +1587,12 @@ func _side(r: Dictionary) -> String:
 	if r.has("side"):
 		return str(r["side"])
 	return "stand-in" if status.get("kind", "") == "standin" else "RP2040"
+
+
+## A benchmark on the stand-in: its SysTick counts picosim's own model,
+## so agreement is the model compared with itself (provenance.model_only).
+func _model_only(r: Dictionary) -> bool:
+	return str(r.get("kind", "")) == "bench" and _evidence(r) == "standin"
 
 
 func _evidence(r: Dictionary) -> String:
