@@ -101,7 +101,7 @@ const BOXES := {
 	"p_resolve": [770, 70, 200, 40, "BRANCH RESOLVE", "box",
 		"Decides in Execute whether a branch is taken. If it is: sends the target to the PC MUX and FLUSHes the wrong-path instruction in Fetch."],
 	"p_dmem": [620, 240, 170, 45, "DATA ACCESS", "box",
-		"Loads and stores: AHB-Lite (SRAM, peripherals: 2 cycles) or the single-cycle IOPORT to the SIO (1 cycle)."],
+		"Loads and stores. Over AHB-Lite: SRAM and flash take 2 cycles; APB peripherals (IO_BANK0, PADS_BANK0, RESETS…) go through a bus bridge, so a load takes 4 cycles and a store 5 (measured on a real RP2040). Over the single-cycle IOPORT to the SIO: 1 cycle."],
 }
 
 ## [id, points, label]
@@ -571,6 +571,8 @@ func _token_note(tok: Dictionary, slot: String) -> String:
 		s += " · branch taken → flush"
 	elif int(tok["sio"]) > 0:
 		s += " · SIO via IOPORT"
+	elif int(tok.get("apb", 0)) > 0:
+		s += " · APB: bridge wait cycles"
 	return s
 
 
@@ -664,7 +666,12 @@ func _draw() -> void:
 	if pipe.get("F") == null:
 		_text(_p(SLOT_F.x - 120, SLOT_F.y + 4), "(empty: the program has ended)", 11, C_DIM)
 	if e == null:
-		_text(_p(SLOT_E.x - 190, SLOT_E.y + 4), "(empty: the first instruction is being fetched)", 11, C_DIM)
+		_text(_p(SLOT_E.x - 190, SLOT_E.y + 4), _empty_e_text(pipe), 11, C_DIM)
+	# what this picture is: a timing model, with flash fetches always hitting the XIP cache
+	var tag := "model · flash code assumes XIP cache hits"
+	var tfs := _fs(9.5)
+	var tw := font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, tfs).x
+	draw_string(font, _p(W - 8, H - 4) - Vector2(tw, 0), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, tfs, C_DIM)
 
 	_draw_strip()
 
@@ -789,8 +796,10 @@ func _draw_box(id: String, active: bool) -> void:
 					sub = "AHB-Lite  ·  IOPORT → SIO"
 					if active and e != null and int(e["sio"]) > 0:
 						sub = "IOPORT → SIO (1 cycle)"
+					elif active and e != null and int(e["apb"]) > 0:
+						sub = "AHB → APB bridge (%d cycles)" % int(e["cycles"])
 					elif active and e != null:
-						sub = "AHB-Lite (2 cycles)"
+						sub = "AHB-Lite (%d cycles)" % int(e["cycles"])
 				"p_resolve":
 					var e = pipe.get("E")
 					if e != null and bool(e["redirect"]):
@@ -909,6 +918,14 @@ func _draw_strip() -> void:
 				_fit(rect.position + Vector2(5 * _scale, rect.size.y - 5 * _scale), label, 9, oc, font, cw - 10)
 
 
+## Why Execute is empty: the program's very first fetch, or a pipeline
+## that starts here (switched on, or rebuilt) with nothing laid out yet.
+static func _empty_e_text(p: Dictionary) -> String:
+	if int(p.get("base", 0)) == 0 and int(p.get("insns", 0)) == 0:
+		return "(empty: the first instruction is being fetched)"
+	return "(empty: the pipeline starts here; the next instruction is being fetched)"
+
+
 ## BBCode explaining the cycle shown (main.gd's caption panel).
 static func caption(p: Dictionary, footnote := true) -> String:
 	if p.is_empty():
@@ -920,7 +937,13 @@ static func caption(p: Dictionary, footnote := true) -> String:
 	out += "\n[color=%s][b]Fetch[/b][/color] — %s\n" % [Palette.hex("stage_f"), st["F"]]
 	if not footnote:
 		return out
-	out += "\n[color=%s]The core runs each instruction as a whole, so the registers show the state after the instruction in Execute has finished. Step cycle (F11) moves the pipeline one cycle; Step instruction (F10) jumps to the next instruction's first Execute cycle.[/color]" % dim
+	var e = p.get("E")
+	var hold := " It then holds Execute for the rest of its cycles."
+	if e != null and bool(e["timed"]):
+		hold = " The one in Execute entered it %s and holds Execute for %d cycle%s in all." % [
+			"this cycle" if int(e["k"]) == 1 else ("1 cycle ago" if int(e["k"]) == 2 else "%d cycles ago" % (int(e["k"]) - 1)),
+			int(e["cycles"]), "" if int(e["cycles"]) == 1 else "s"]
+	out += "\n[color=%s]picosim runs each instruction whole as it enters Execute: its results are committed at once, so the registers already show them.%s Step cycle (F11) moves the pipeline one cycle; Step instruction (F10) jumps to the next instruction's first Execute cycle.[/color]" % [dim, hold]
 	return out
 
 
@@ -930,7 +953,7 @@ static func stage_text(p: Dictionary) -> Dictionary:
 	var f = p.get("F")
 	var et := ""
 	if e == null:
-		et = "empty: the first instruction is still being fetched."
+		et = _empty_e_text(p).trim_prefix("(").trim_suffix(")") + "."
 	else:
 		et = "[code]%08X  %s[/code]" % [int(e["addr"]), _esc(str(e["text"]))]
 		if not bool(e["timed"]):
@@ -942,9 +965,13 @@ static func stage_text(p: Dictionary) -> Dictionary:
 			elif bool(e["refilling"]):
 				et += " The PC already holds the branch target; this cycle fetches the target to refill the pipeline. This is the cost of a taken branch."
 			elif int(e["cycles"]) > 1 and int(e["k"]) < int(e["cycles"]):
-				et += " It needs another cycle, so the instruction behind it waits."
+				var left := int(e["cycles"]) - int(e["k"])
+				et += " It holds Execute for %s, so the instruction behind it waits." % (
+					"1 more cycle" if left == 1 else "%d more cycles" % left)
 			if int(e["sio"]) > 0:
 				et += " Its data access goes to the SIO over the single-cycle IOPORT."
+			elif int(e.get("apb", 0)) > 0:
+				et += " Its data access goes to an APB peripheral: the bus bridge adds wait cycles, so a load takes 4 cycles and a store 5 (measured on a real RP2040)."
 	var ft := ""
 	if f == null:
 		ft = "empty: the program has ended."
@@ -955,7 +982,7 @@ static func stage_text(p: Dictionary) -> Dictionary:
 		elif bool(f["flushed"]):
 			ft += ": fetched from the next sequential address; the branch in Execute will redirect the PC."
 		elif str(f["status"]) == "held":
-			ft += " was fetched last cycle and waits in IF/EX until Execute is free."
+			ft += " has been fetched and waits in IF/EX until Execute is free."
 		else:
 			ft += " is fetched over the AHB-Lite bus. It will execute next cycle if Execute is free."
 	return {"E": et, "F": ft}

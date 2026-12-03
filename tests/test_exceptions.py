@@ -525,7 +525,7 @@ class SleepTest(unittest.TestCase):
         c.run(1000)
         self.assertTrue(c.sleeping)
         self.assertFalse(c.halted)
-        bus = prog.cpu.system.bus
+        bus = prog.cpu.bus
         bus.set_irq(13, True)
         self.assertTrue(c.wake())
         c.step()                                  # the entry

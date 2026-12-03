@@ -511,7 +511,7 @@ def report_markdown(data):
         else:
             regs = r['regions']
             detail = f"{sum(1 for g in regs if g.get('diff') == 0)} of {len(regs)} regions exact"
-            result = r['verdict']
+            result = provenance.verdict_text(r).lower() if provenance.model_only(r) else r['verdict']
         out.append(f"| {r['title']} | {r['kind']} | {sd} | {result} | {detail} |")
     for r in results:
         sd = provenance.side(r.get('provenance'))

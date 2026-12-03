@@ -82,11 +82,15 @@ _PADS_SWCLK_RESET, _PADS_SWD_RESET = 0xDA, 0x5A     # SVD reset values
 # measured by campaign F on 2026-11-17 (hwfacts/peripherals/gpio_flashed.json):
 # GP2 of a Pico W on a breadboard, nothing wired to it, clk_sys 125 MHz.
 # With the synchroniser bypassed the load first saw the rise at 5 + 49 and
-# the fall at 5 + 67 cycles; with it on, at 5 + 52 and 5 + 70.  A pin with
+# the fall at 5 + 67 cycles; with it on, at 5 + 52 and 5 + 69.  A pin with
 # more wiring on it (more capacitance) takes longer.  None would mean "at once".
 PULL_RISE_CYCLES = 54        # synchroniser bypassed
 PULL_FALL_CYCLES = 72
-SYNC_CYCLES = 3              # the synchroniser's own delay (datasheet: 2; measured: 3, rise and fall)
+SYNC_CYCLES = 2              # the synchroniser's own delay, as the datasheet says.  Measured 2026-12-01 by
+                             # the driven-edge sweep (discover/cases/peripherals.py _flashed_gpio_drive,
+                             # --pins 2; 10 repeats per delay, run 20261201-153411): 2 cycles on both the
+                             # rise and the fall.  Campaign F's pull sweep (3 rise, 2 fall) could not
+                             # resolve it, because the slow analog pulls left D unsteady on both edges.
 
 # IO_BANK0 GPIOn_STATUS bits
 ST_OUTFROMPERI, ST_OUTTOPAD = 1 << 8, 1 << 9
@@ -114,6 +118,16 @@ _SYSCFG = {
 def _override(mode, value):
     """IO_BANK0 CTRL overrides: 0 = normal, 1 = invert, 2 = force 0, 3 = force 1."""
     return (bool(value), not value, False, True)[mode & 3]
+
+
+def _bits(mask):
+    """The pin numbers whose bits are set in `mask`."""
+    out = []
+    while mask:
+        low = mask & -mask
+        out.append(low.bit_length() - 1)
+        mask ^= low
+    return out
 
 
 class GPIO(MemoryBlock):
@@ -230,18 +244,30 @@ class GPIO(MemoryBlock):
         if alias:
             old = self.read32(addr)
             val = (old ^ val, old | val, old & ~val & 0xFFFFFFFF)[alias - 1]
+        # Only the pins a write can change are worked out again (plus any pin
+        # still on its way somewhere): a blink loop's GPIO_OUT_XOR touches one
+        # pin, not all 30 (review panel E1).  None means every pin.
+        pins = None
         off = addr - _SIO_BASE
         if 0 <= off < 0x40:
+            out0, oe0 = self._out, self._oe
             self._sio_write(off, val)
+            pins = _bits((self._out ^ out0) | (self._oe ^ oe0))
         elif 0 <= addr - _IO_BANK0_BASE < 0x800:
-            self._io_bank0_write(addr - _IO_BANK0_BASE, val)
+            o = addr - _IO_BANK0_BASE
+            self._io_bank0_write(o, val)
+            if o < 8 * NUM_PINS:
+                pins = (o // 8,)                     # GPIOn_STATUS / GPIOn_CTRL
         elif 0 <= addr - _PADS_BANK0_BASE < 0x100:
-            self._pads_write(addr - _PADS_BANK0_BASE, val)
+            o = addr - _PADS_BANK0_BASE
+            self._pads_write(o, val)
+            if 4 <= o < 4 + 4 * NUM_PINS:
+                pins = ((o - 4) // 4,)               # GPIOn pad (offset 0 is VOLTAGE_SELECT)
         elif 0 <= addr - _SYSCFG_BASE < 0x100:
             self._syscfg_write(addr - _SYSCFG_BASE, val)
         elif 0 <= addr - _RESETS_BASE < 0x100:
             self._resets_write(addr - _RESETS_BASE, val)
-        self._update()
+        self._update(pins)
 
     # ── one pin, output side ──────────────────────────────────────────────────
     # FUNCSEL picks which peripheral drives the pin.  Only SIO (5) is
@@ -354,10 +380,13 @@ class GPIO(MemoryBlock):
             self._edges[i] |= EDGE_HIGH if irq else EDGE_LOW
             self._irq_in[i] = irq
 
-    def _update(self):
-        """After any change: where each pin is going, and the edges INTR latches."""
+    def _update(self, pins=None):
+        """After any change: where each pin is going, and the edges INTR latches.
+        `pins`: the only pins the change can affect (None: all of them).  A
+        pin still on its way (in _moving) is always looked at again."""
         now = self.clock()
-        for i in range(NUM_PINS):
+        todo = range(NUM_PINS) if pins is None else sorted(set(pins) | self._moving)
+        for i in todo:
             h = self._hist[i]
             if h:
                 self._fold(i, now)                   # keeps the history bounded (see _fold)
@@ -372,7 +401,11 @@ class GPIO(MemoryBlock):
             if h:
                 self._moving.add(i)
             self._latch(i, now)
-        self._gin = self._gpio_in_all(now)
+        if pins is None:
+            self._gin = self._gpio_in_all(now)
+        else:
+            for i in todo:
+                self._gin = self._gin & ~(1 << i) | (int(self._gpio_in_bit(i, now)) << i)
 
     def pin_level(self, i):
         """The board view's level on pin i: True/False, or None when floating (Z)."""

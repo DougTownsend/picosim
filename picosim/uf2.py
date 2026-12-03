@@ -72,7 +72,7 @@ def _cmake_exe():
     """
     try:
         import cmake as cmake_pkg
-        exe = os.path.join(cmake_pkg.CMAKE_BIN_DIR, "cmake")
+        exe = os.path.join(cmake_pkg.CMAKE_BIN_DIR, "cmake" + (".exe" if os.name == "nt" else ""))
         if os.path.isfile(exe):
             return exe
     except ImportError:
@@ -88,7 +88,7 @@ def _ninja_exe():
     """
     try:
         import ninja as ninja_pkg
-        exe = os.path.join(ninja_pkg.BIN_DIR, "ninja")
+        exe = os.path.join(ninja_pkg.BIN_DIR, "ninja" + (".exe" if os.name == "nt" else ""))
         if os.path.isfile(exe):
             return exe
     except ImportError:
@@ -127,9 +127,10 @@ def _arm_bin_dir():
     if on_path:
         cands.append(os.path.dirname(os.path.realpath(on_path)))
     cands += sorted(glob.glob("/Applications/ArmGNUToolchain/*/arm-none-eabi/bin"), reverse=True)
+    ext = ".exe" if os.name == "nt" else ""
     for d in cands:
-        gcc = os.path.join(d, "arm-none-eabi-gcc")
-        if os.path.isfile(gcc) and os.path.isfile(os.path.join(d, "arm-none-eabi-g++")) \
+        gcc = os.path.join(d, "arm-none-eabi-gcc" + ext)
+        if os.path.isfile(gcc) and os.path.isfile(os.path.join(d, "arm-none-eabi-g++" + ext)) \
                 and _has_newlib(gcc):
             return d
     return os.path.dirname(os.path.realpath(on_path)) if on_path else None

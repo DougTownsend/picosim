@@ -1,4 +1,19 @@
-.*
+# editor, OS and tool folders (named one by one: a blanket ".*" also hid
+# .mailmap, gui/.gitignore and would hide .github/)
+.DS_Store
+.vscode/
+.idea/
+.claude/
+.venv/
+venv/
+gui/.godot/
+.env
+.pytest_cache/
+.mypy_cache/
+.coverage
+*.swp
+*.tmp
+Thumbs.db
 build
 *.egg-info
 todo.md
@@ -8,3 +23,10 @@ picosim/__pycache__
 *.uf2
 *.so
 __pycache__/
+
+# internal planning and review notes (local only, never published)
+docs/internal/
+
+# the heat map's saved baseline, written next to the program (it holds this
+# computer's paths)
+*.heat-baseline.json

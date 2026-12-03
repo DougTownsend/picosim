@@ -9,6 +9,11 @@
  "run_id": "20261110-152202",
  "sha256": "ff7d76527122d75698f5a63661ab505a95ec4e779943dc41f3742ad4cf831c43",
  "timing": false,
+ "picosim": {
+  "commit": "96776657416f811f5b4647b2c70bcb76b0c15088",
+  "dirty": true
+ },
+ "picosim_from": "added 2026-11-30 from the raw run's state.json, whose SHA-256 matches hwfacts/raw_index.json",
  "full_changes": {
   "805343269": [
    [

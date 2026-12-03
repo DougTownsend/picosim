@@ -76,12 +76,12 @@ const BOXES := {
 	"adder": [95, 180, 130, 36, "ADDRESS ADDER", "adder",
 		"Adds base + offset to form an effective address or a branch target. It is separate from the ALU."],
 	"pcmux": [360, 30, 110, 30, "PCMUX", "mux",
-		"Chooses the next PC: PC + 2 (sequential), the address adder (branch target) or the bus through CLR THUMB BIT (BX, BLX, POP {PC}, MOV/ADD PC). The FSM picks the input and asserts LD.PC."],
+		"Chooses the next PC: the incrementer (sequential), the address adder (branch target) or the bus through CLR THUMB BIT (BX, BLX, POP {PC}, MOV/ADD PC). The FSM picks the input and asserts LD.PC."],
 	"pc": [360, 100, 110, 40, "PC", "reg",
 		"Program Counter: address of the next halfword to fetch."],
-	"inc": [490, 100, 50, 40, "+2", "incr",
-		"Incrementer: PC + 2, used during fetch to step to the next halfword. PCINC selects the increment."],
-	"clrt": [560, 170, 90, 30, "CLR THUMB", "box",
+	"inc": [490, 100, 50, 40, "+2/+0", "incr",
+		"Incrementer: PC + 2 during fetch, to step to the next halfword. PCINC selects the increment: +0 when a conditional branch is not taken, so the PC reloads its own value."],
+	"clrt": [560, 170, 90, 30, "CLR THUMB BIT", "box",
 		"Clears bit 0 of a value loaded into PC from the bus (BX, BLX, POP {PC}, MOV/ADD PC) to form the halfword-aligned fetch address."],
 	"ir": [665, 30, 130, 36, "IR", "reg",
 		"Instruction Register: the 16-bit instruction (or first halfword) being executed. Its bits drive the FSM."],
@@ -92,9 +92,9 @@ const BOXES := {
 	"ext": [830, 100, 115, 34, "IMM / OFFSET", "box",
 		"Extracts immediates and offsets from IR/IR2 and zero- or sign-extends and scales them."],
 	"cond": [830, 170, 115, 34, "COND EVAL", "box",
-		"Evaluates a branch condition (IR[11:8]) against the NZCV flags and sends BranchTaken to the FSM. If it is 1 the FSM selects PCMUX=ADDER and asserts LD.PC; if 0 the PC keeps its sequential value."],
+		"Evaluates a branch condition (IR[11:8]) against the NZCV flags and sends BranchTaken to the FSM. If it is 1 the FSM selects PCMUX=ADDER; if 0 it selects the incrementer with PCINC=+0, so the PC reloads its sequential value. LD.PC is asserted either way."],
 	"vec": [665, 205, 110, 30, "VECTOR ADDR", "box",
-		"Supplies the SVCall exception-vector address (0x0000002C) to the bus through gateVector on SVC entry. picosim then runs the supervisor call directly (simplified exception model)."],
+		"Supplies the SVCall exception-vector address (0x0000002C) to the bus through GateVEC on SVC entry. picosim then runs the supervisor call directly (simplified exception model)."],
 	"mar": [30, 340, 115, 40, "MAR", "reg",
 		"Memory Address Register: the address for the next memory or I/O access."],
 	"marinc": [170, 344, 44, 32, "+4", "incr",
@@ -104,19 +104,19 @@ const BOXES := {
 	"mdr": [290, 430, 115, 40, "MDR", "reg",
 		"Memory Data Register: data just read from memory, or data about to be written."],
 	"loadext": [290, 340, 115, 32, "LOAD EXT", "box",
-		"Selects the byte/halfword lanes of a loaded value and zero- or sign-extends it to 32 bits. Its output reaches the bus through the gateMDR tri-state buffer."],
+		"Selects the byte/halfword lanes of a loaded value and zero- or sign-extends it to 32 bits. Its output reaches the bus through the GateMDR tri-state buffer."],
 	"storealign": [425, 340, 115, 32, "STORE ALIGN", "box",
 		"Places store data in the correct byte lanes and sets the byte enables for STRB/STRH."],
 	"regfile": [560, 325, 230, 165, "REGISTER FILE", "regfile",
 		"R0–R12, SP and LR. Two read ports (SR1, SR2) feed the ALU and the address muxes; the write port (DR) is loaded from the bus at the clock edge when LD.REG (or LD.SP / LD.LR) is asserted."],
-	"sett": [825, 325, 115, 30, "SET THUMB", "box",
+	"sett": [825, 325, 115, 30, "SET THUMB BIT", "box",
 		"Sets bit 0 of a return address before it is written to LR (BL, BLX)."],
 	"flags": [825, 420, 115, 40, "N Z C V", "flags",
 		"Condition flags, loaded from the ALU when LD.CC is asserted (instructions ending in S, and CMP/CMN/TST)."],
 	"sr2mux": [650, 505, 95, 26, "SR2MUX", "mux",
 		"Chooses the ALU's B input: the second register read port (SR2) or an immediate from IR."],
 	"alu": [560, 548, 185, 52, "ALU", "alu",
-		"Arithmetic Logic Unit: ADD, SUB, AND, ORR, EOR, shifts, MUL… or PASS (forwards a register, e.g. store data or a BX target). Its operands are loaded into the ALU A / ALU B input latches (LD.ALUA, LD.ALUB) at the end of FETCH_OPERANDS; ALUK selects the operation."],
+		"Arithmetic Logic Unit: ADD, SUB, AND, ORR, EOR, shifts, MUL… or PASS (forwards a register, e.g. store data or a BX target). Its operands are loaded into the ALU A / ALU B input registers (LD.ALUA, LD.ALUB) at the end of FETCH_OPERANDS; ALUK selects the operation. Input A has a select in front of it: for PASS in the same cycle as an SR1 read (store data) it takes the SR1 read port directly, otherwise ALU A. That select is decoded from ALUK and SR1, so it has no signal of its own."],
 }
 
 ## [id, points, activating signals, tag]
@@ -137,8 +137,8 @@ const WIRES := [
 	["ir_fsm", [[730, 66], [730, 100]], ["@DECODE", "@FETCH2_ADDR"], "decode"],
 	["ir_ext", [[785, 66], [785, 84], [860, 84], [860, 100]], ["@DECODE", "SR2MUX=IMM", "ADDR2MUX=Z", "ADDR2MUX=S"], "decode"],
 	["ir2_ext", [[900, 66], [900, 100]], ["#WIDE&@DECODE", "#WIDE&ADDR2MUX=S"], "decode"],
-	["pc_inc", [[470, 120], [490, 120]], ["PCINC=+2"], ""],
-	["inc_pcmux", [[540, 120], [552, 120], [552, 18], [440, 18], [440, 30]], ["PCMUX=PC+2"], ""],
+	["pc_inc", [[470, 120], [490, 120]], ["PCINC="], ""],
+	["inc_pcmux", [[540, 120], [552, 120], [552, 18], [440, 18], [440, 30]], ["PCMUX=INC"], ""],
 	["pcmux_pc", [[415, 60], [415, 100]], ["LD.PC"], ""],
 	["adder_pcmux", [[200, 216], [200, 228], [330, 228], [330, 12], [392, 12], [392, 30]], ["PCMUX=ADDER"], ""],
 	["bus_clrt", [[605, BUS_Y], [605, 200]], ["PCMUX=BUS"], ""],
@@ -1293,10 +1293,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 	for id in GATES:
 		if _gate_rect(id).has_point(at_position):
 			return "%s — tri-state buffer\nConnects %s to the bus while %s = 1; otherwise it is off (Z).\n(click for details)" % [
-				id, BOXES[GATES[id][2]][4], GATES[id][1]]
+				GATES[id][1], BOXES[GATES[id][2]][4], GATES[id][1]]
 	for id in BOXES:
 		if _rect(id).has_point(at_position):
 			return "%s\n%s\n(click for details)" % [BOXES[id][4], BOXES[id][6]]
 	if abs(at_position.y - _p(0, BUS_Y).y) < 8 * _scale:
-		return "BUS\nThe single shared 32-bit bus. At most one tri-state buffer (gatePC, gateAdder, gateALU, gateMDR, gateVector) drives it in any cycle; any register whose LD signal is asserted captures it at the clock edge.\n(click for details)"
+		return "BUS\nThe single shared 32-bit bus. At most one tri-state buffer (GatePC, GateADDR, GateALU, GateMDR, GateVEC) drives it in any cycle; any register whose LD signal is asserted captures it at the clock edge.\n(click for details)"
 	return ""

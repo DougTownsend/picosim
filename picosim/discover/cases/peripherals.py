@@ -48,6 +48,7 @@ interp_model, the datasheet or the SDK headers counts as a difference;
 what picosim does not model is listed as such.
 """
 
+import os
 import random
 import time
 
@@ -1549,7 +1550,7 @@ def flashed_part(ctx, target, clocks=None):
         _dw(t, SYST + 4, 0xFFFFFF, pins)
         _dw(t, SYST + 8, 0, pins)
         _dw(t, SYST, 5, pins)
-        for name, fn in (('timer', _flashed_timer), ('uart', _flashed_uart), ('gpio', _flashed_gpio)):
+        for name, fn in (('timer', _flashed_timer), ('uart', _flashed_uart), ('gpio', _flashed_gpio_all)):
             t0 = time.monotonic()
             try:
                 out[name] = fn(ctx, t, m, ratio)
@@ -1571,7 +1572,7 @@ def flashed_part(ctx, target, clocks=None):
               for k, v in res.items() if not k.startswith('_') and k not in NOT_FACTS]
         if 'error' in res:
             fs.append(FX.fact(f"{name}.error", res['error']))
-        fs.append(FX.fact(f"{name}.differences", d))
+        fs.append(FX.fact(f"{name}.differences", d, compared_with=DIFFERENCES_COMPARED_WITH[name]))
         fs.append(FX.fact(f"picosim.{name}", 'not modelled' if name != 'gpio' else NOT_MODELLED['gpio_input_synchroniser'],
                           source='not modelled'))
         fname = 'gpio_flashed' if name == 'gpio' else name
@@ -1582,7 +1583,23 @@ def flashed_part(ctx, target, clocks=None):
     extra['flashed'] = {'facts': paths, 'differences': diffs, 'when': time.strftime('%Y-%m-%d %H:%M:%S')}
     extra['differences'] = (s.get('differences') or 0) + diffs
     ctx.status(NAME, s.get('state') if s.get('state') == 'done' else 'partial', **extra)
-    return {'paths': paths, 'differences': diffs, 'stages': stages, **out}
+    # environment.json keeps this dict: name the files relative to the facts
+    # folder, never by this computer's absolute path (status.json, which stays
+    # in the cache, keeps the full paths it opens)
+    rel = [os.path.relpath(p, FX.root(ctx.kind)) for p in paths]
+    return {'paths': rel, 'differences': diffs, 'differences_compared_with': 'datasheet predictions '
+            '(picosim does not model the timer or the UART; see each file\'s picosim.* fact)',
+            'stages': stages, **out}
+
+
+# What each flashed peripheral's differences list is measured against (every
+# *.differences fact names it; tests/test_review_research.py checks it).
+DIFFERENCES_COMPARED_WITH = {
+    'timer': 'datasheet predictions (picosim does not model the timer; see the picosim.timer fact)',
+    'uart': 'datasheet predictions (picosim does not model the UART; see the picosim.uart fact)',
+    'gpio': 'datasheet predictions (a 2-cycle input synchroniser; picosim models it with '
+            'gpio.py SYNC_CYCLES)',
+}
 
 
 def _wait_edge(c, base_reg, off, prev, cur):
@@ -1968,6 +1985,112 @@ def _flashed_gpio(ctx, t, m, ratio, profile=None, clock=time.monotonic):
             res['coverage']['status'] += '; not run: ' + ', '.join(f"{k} ({v})" for k, v in missing.items())
         ctx.log(f"peripherals (flashed) gpio: {res['coverage']['status']}")
     res['_differences'] = bad
+    return res
+
+
+# ── the synchroniser with a driven edge (added 2026-11-30) ─────────────────
+# Campaign F's pull sweep (above) times slow analog pull edges, and on
+# 2026-11-17 its one run left unsteady D at both edges (rise 3 cycles, fall
+# 2: within that noise).  Here the core drives SYNC_PIN itself through SIO,
+# so the edge is sharp and digital: OUT set, D cycles, read GPIO_IN; OUT
+# clear, D cycles, read GPIO_IN; with the synchroniser on and bypassed, each
+# D repeated.  synchroniser - bypass is the synchroniser's delay per edge.
+# It drives the pin, so it runs only when --pins names SYNC_PIN.
+SIO_OUT_SET, SIO_OUT_CLR, SIO_OE_SET, SIO_OE_CLR = 0x14, 0x18, 0x24, 0x28
+DRIVE_SWEEP = {'d': range(0, 13), 'repeats': 10, 'settle': 64, 'call_timeout': 2.0}
+
+
+def drive_latency_code(d, settle=DRIVE_SWEEP['settle']):
+    """r0 = SIO, r1 = 1 << SYNC_PIN, r2 = SYNC_PIN's CTRL, r3 = FUNCSEL_SIO,
+    r6 = the CTRL value to put back.  OUT low, FUNCSEL SIO, OE on, settle;
+    OUT set, d cycles, GPIO_IN -> r4; settle; OUT clear, d cycles, GPIO_IN
+    -> r5; then OE off and CTRL put back.  Each STR to SIO is one cycle, so
+    from the start of the STR to the start of the LDR is 1 + d cycles."""
+    c = Code(declare=False)
+    c.str(1, 0, SIO_OUT_CLR).str(3, 2).str(1, 0, SIO_OE_SET).wait_cycles(7, settle)
+    c.str(1, 0, SIO_OUT_SET).wait_cycles(7, d).ldr(4, 0, GPIO_IN).wait_cycles(7, settle)
+    c.str(1, 0, SIO_OUT_CLR).wait_cycles(7, d).ldr(5, 0, GPIO_IN)
+    c.str(1, 0, SIO_OE_CLR).str(6, 2)
+    return c.bkpt(Mini.DONE).assemble()
+
+
+def _flashed_gpio_drive(ctx, t, m, ratio, sweep=None):
+    """The synchroniser's delay on a driven edge (see DRIVE_SWEEP).  Keys:
+    drive_synchronised / drive_bypass ({'value': ..., 'rise': {d: seen},
+    'fall': ...}) and synchroniser_cycles_drive_rise / _fall."""
+    sweep = sweep or DRIVE_SWEEP
+    pins = ctx.pins
+    if SYNC_PIN not in pins:
+        return {'drive_skipped': f'needs --pins {SYNC_PIN}: this measurement drives GP{SYNC_PIN} '
+                                 '(nothing may be wired to it)', '_differences': []}
+    ctrl = ctrl_addr(SYNC_PIN)
+    pad = pad_addr(SYNC_PIN)
+    # the routine's writes, through the same safety check as a debugger write
+    for a, v in ((ctrl, safety.FUNCSEL_SIO), (SIO + SIO_OE_SET, 1 << SYNC_PIN),
+                 (SIO + SIO_OUT_SET, 1 << SYNC_PIN), (SIO + SIO_OUT_CLR, 1 << SYNC_PIN),
+                 (SIO + SIO_OE_CLR, 1 << SYNC_PIN)):
+        safety.check_write(a, 4, v, pins, why='campaign F (driven synchroniser edge)')
+    orig_ctrl, orig_pad, orig_bypass = _dr(t, ctrl), _dr(t, pad), _dr(t, SYSCFG_BYPASS)
+    if orig_ctrl is None or orig_pad is None:
+        return {'drive_error': 'IO_BANK0 or PADS_BANK0 is not readable', '_differences': []}
+    res, bad, calls = {}, [], []
+    regs = {0: SIO, 1: 1 << SYNC_PIN, 2: ctrl, 3: safety.FUNCSEL_SIO, 6: orig_ctrl}
+    try:
+        _dw(t, pad, PAD_NONE, pins)                          # input on, no pulls, output allowed
+        for bypass in (False, True):
+            setting = 'bypass' if bypass else 'synchronised'
+            if bypass:
+                if orig_bypass is None:
+                    res['drive_bypass'] = {'value': None, 'error': 'SYSCFG is not readable'}
+                    break
+                _dw(t, SYSCFG_BYPASS, orig_bypass | 1 << SYNC_PIN, pins)
+            elif orig_bypass is not None:
+                _dw(t, SYSCFG_BYPASS, orig_bypass & ~(1 << SYNC_PIN), pins)
+            rise, fall, ends = {}, {}, {}
+            for _ in range(sweep['repeats']):
+                for d in sweep['d']:
+                    r = m.call(drive_latency_code(d, sweep['settle']), regs, timeout=sweep['call_timeout'])
+                    ends[r['end']] = ends.get(r['end'], 0) + 1
+                    calls.append([setting, d, r['end']])
+                    if r['end'] != 'done':
+                        continue
+                    up = bool(r['regs'][4] >> SYNC_PIN & 1)
+                    down = not r['regs'][5] >> SYNC_PIN & 1
+                    rise[d] = up if rise.get(d, up) == up else None      # None: the repeats disagreed
+                    fall[d] = down if fall.get(d, down) == down else None
+            value = {'rise_seen_from_d': first_from(rise), 'fall_seen_from_d': first_from(fall),
+                     'unsteady_d': sorted(set(d for d, v in list(rise.items()) + list(fall.items()) if v is None)),
+                     'store_to_load_cycles': '1 + d', 'repeats': sweep['repeats'], 'clock_ratio': ratio}
+            res['drive_' + setting] = {'value': value, 'ends': ends, 'rise': rise, 'fall': fall}
+        a = (res.get('drive_synchronised') or {}).get('value') or {}
+        b = (res.get('drive_bypass') or {}).get('value') or {}
+        for edge in ('rise', 'fall'):
+            ka, kb = a.get(f'{edge}_seen_from_d'), b.get(f'{edge}_seen_from_d')
+            if ka is not None and kb is not None:
+                res[f'synchroniser_cycles_drive_{edge}'] = {'value': ka - kb, 'predicted': 2}
+                if ka - kb != 2:
+                    bad.append(f'synchroniser cycles, driven ({edge})')
+    finally:
+        try:
+            _dw(t, ctrl, orig_ctrl, pins)                    # the routine puts it back too
+            _dw(t, pad, orig_pad, pins)
+            if orig_bypass is not None:
+                _dw(t, SYSCFG_BYPASS, orig_bypass, pins)
+        except Exception as e:                                         # noqa: BLE001
+            ctx.log(f"GPIO (driven) not fully restored: {e}")
+        n_bad = sum(1 for c in calls if c[2] != 'done')
+        ctx.log(f"peripherals (flashed) gpio driven edge: {len(calls)} calls, {n_bad} not done")
+    res['drive_calls'] = len(calls)
+    res['_differences'] = bad
+    return res
+
+
+def _flashed_gpio_all(ctx, t, m, ratio):
+    """campaign F's GPIO stage: the pull sweep, then the driven edge."""
+    res = _flashed_gpio(ctx, t, m, ratio)
+    drv = _flashed_gpio_drive(ctx, t, m, ratio)
+    res['_differences'] = res.get('_differences', []) + drv.pop('_differences', [])
+    res.update(drv)
     return res
 
 

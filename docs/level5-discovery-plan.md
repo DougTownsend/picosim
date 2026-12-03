@@ -1058,7 +1058,9 @@ Found on the board (2026-11-17, campaign F's backup):
     the PC away drops the stop); the stand-in replay test counts BX even
     as a match. known_differences.json: 9 entries -> 2 (MRS/MSR MSP,
     proposal 1, Stage 4). All recorded chip cases: 97,328 match, 1 known
-    difference (MRS MSP), none new.
+    difference (MRS MSP), none new. [Corrected later: 97,238 match. The
+    97,328 counted the 90 timing-calibration cases as matches; see
+    METHODS.md E2.]
 
 Safety additions:
 - The PADS_BANK0 SWCLK/SWD pads and VOLTAGE_SELECT are never written;

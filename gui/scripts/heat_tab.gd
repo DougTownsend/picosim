@@ -654,7 +654,7 @@ class HeatGrid extends Control:
 				lbl = HeatTabNum.n(int(d["cols"][j][0]))
 			else:
 				var c: Dictionary = d["cols"][j]
-				lbl = ("line %d" % int(c["line"])) if int(c["line"]) > 0 else "%08X" % int(c["addr"])
+				lbl = ("line %d" % int(c["line"])) if int(c["line"]) > 0 else "0x%08X" % int(c["addr"])
 				if c.get("os", false):
 					lbl = "OS " + lbl
 			draw_line(Vector2(x, HEAD - 6), Vector2(x, HEAD - 1), dim, 1.0)
@@ -743,7 +743,7 @@ class HeatGrid extends Control:
 			"lines":
 				var c: Dictionary = d["cols"][j]
 				t += "\n%s%s: %s\nran %s times, %s cycles" % ["OS " if c["os"] else "",
-					("line %d" % int(c["line"])) if int(c["line"]) > 0 else "%08X" % int(c["addr"]),
+					("line %d" % int(c["line"])) if int(c["line"]) > 0 else "0x%08X" % int(c["addr"]),
 					c["text"], HeatTabNum.n(int(c["execs"])), HeatTabNum.n(int(c["cycles"]))]
 		return t
 

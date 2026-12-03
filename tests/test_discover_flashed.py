@@ -385,3 +385,87 @@ class SweepOutcomeTest(SweepTestBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FakeDriveCore:
+    """Mini.call for drive_latency_code (patched to return ('drive', d,
+    settle)): GPIO_IN shows the rise from d >= rise[bypassed] and the fall
+    from d >= fall[bypassed]; `flaky` = {(bypassed, d)} gives a different
+    answer on every other call there."""
+
+    def __init__(self, rsp, rise=(4, 2), fall=(4, 2), flaky=()):
+        self.rsp, self.rise, self.fall, self.flaky = rsp, rise, fall, set(flaky)
+        self.n = 0
+
+    def call(self, code, regs=None, primask=1, timeout=2.0):
+        kind, d, _ = code
+        assert kind == 'drive' and regs[1] == 1 << P.SYNC_PIN and regs[6] == ORIG_CTRL
+        byp = int(bool(self.rsp.mem.get(P.SYSCFG_BYPASS, 0) >> P.SYNC_PIN & 1))
+        self.n += 1
+        up, down = d >= self.rise[byp], d >= self.fall[byp]
+        if (byp, d) in self.flaky and self.n % 2:
+            up, down = not up, not down
+        regs_out = [0] * 17
+        regs_out[4] = (1 << P.SYNC_PIN) if up else 0
+        regs_out[5] = 0 if down else (1 << P.SYNC_PIN)
+        return {'end': 'done', 'regs': regs_out}
+
+
+ORIG_CTRL = 0x1F
+
+
+class DriveSweepTest(unittest.TestCase):
+    """The synchroniser measured on a driven edge (2026-11-30)."""
+
+    def setUp(self):
+        self.rsp = FakeRsp({P.pad_addr(P.SYNC_PIN): ORIG_PAD, P.SYSCFG_BYPASS: ORIG_BYPASS,
+                            P.ctrl_addr(P.SYNC_PIN): ORIG_CTRL})
+        self.t = mock.Mock(rsp=self.rsp)
+        p = mock.patch.object(P, 'drive_latency_code', lambda d, settle=64: ('drive', d, settle))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_drive(self, core, pins=frozenset({P.SYNC_PIN})):
+        ctx = mock.Mock(kind='openocd', pins=pins, log=lambda *_: None)
+        m = mock.Mock()
+        m.call = core.call
+        return P._flashed_gpio_drive(ctx, self.t, m, 1.0)
+
+    def assert_restored(self):
+        for a, v in ((P.pad_addr(P.SYNC_PIN), ORIG_PAD), (P.SYSCFG_BYPASS, ORIG_BYPASS),
+                     (P.ctrl_addr(P.SYNC_PIN), ORIG_CTRL)):
+            self.assertEqual(self.rsp.mem[a], v)
+
+    def test_it_never_drives_without_pins(self):
+        core = FakeDriveCore(self.rsp)
+        res = self.run_drive(core, pins=frozenset())
+        self.assertIn('needs --pins', res['drive_skipped'])
+        self.assertEqual(core.n, 0)
+        self.assertEqual(self.rsp.writes, [])
+
+    def test_a_symmetric_synchroniser(self):
+        res = self.run_drive(FakeDriveCore(self.rsp))
+        self.assertEqual(res['synchroniser_cycles_drive_rise'], {'value': 2, 'predicted': 2})
+        self.assertEqual(res['synchroniser_cycles_drive_fall'], {'value': 2, 'predicted': 2})
+        self.assertEqual(res['drive_synchronised']['value']['unsteady_d'], [])
+        self.assertEqual(res['_differences'], [])
+        self.assertEqual(res['drive_calls'], 2 * len(P.DRIVE_SWEEP['d']) * P.DRIVE_SWEEP['repeats'])
+        self.assert_restored()
+        json.dumps(res)
+
+    def test_rise_and_fall_told_apart(self):
+        res = self.run_drive(FakeDriveCore(self.rsp, rise=(5, 2), fall=(4, 2)))
+        self.assertEqual(res['synchroniser_cycles_drive_rise']['value'], 3)
+        self.assertEqual(res['synchroniser_cycles_drive_fall']['value'], 2)
+        self.assertEqual(res['_differences'], ['synchroniser cycles, driven (rise)'])
+
+    def test_disagreeing_repeats_are_marked_unsteady(self):
+        res = self.run_drive(FakeDriveCore(self.rsp, flaky={(0, 4)}))
+        self.assertEqual(res['drive_synchronised']['value']['unsteady_d'], [4])
+        self.assertEqual(res['drive_synchronised']['value']['rise_seen_from_d'], 5)
+
+
+class DriveRoutineTest(unittest.TestCase):
+    def test_the_routine_assembles_for_every_d(self):
+        for d in P.DRIVE_SWEEP['d']:
+            self.assertGreater(len(P.drive_latency_code(d)), 0)

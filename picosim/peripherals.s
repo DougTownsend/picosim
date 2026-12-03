@@ -4,7 +4,7 @@
  * any assembly file via .extern and ldr Rd, =SYMBOL.
  *
  * Linking:
- *   Simulator  — compile_asm() includes this file alongside the user source
+ *   Simulator  — assemble() includes this file alongside the user source
  *   UF2        — CMakeLists.txt lists it as a source file
  */
 

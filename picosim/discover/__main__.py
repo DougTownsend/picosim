@@ -186,7 +186,9 @@ def cmd_check(a):
         res, sources = check.check_run(a.run), [a.run]
     else:
         res, sources = check.check_replays(standin=a.standin)
-    text = check.report(res, sources=sources)
+    from .runner import picosim_commit
+    pc = picosim_commit()
+    text = check.report(res, sources=sources, checked_with=pc)
     out = a.report
     if not out and not a.standin and not a.run:
         out = os.path.join(HWFACTS, 'report.md')
@@ -199,20 +201,29 @@ def cmd_check(a):
     if a.json:
         import json
         with open(a.json, 'w') as f:
-            json.dump(res.summary(), f, indent=1)
+            json.dump(res.summary(checked_with=pc), f, indent=1)
         print(f"summary: {a.json}")
     c = res.counts
     print(f"evidence: {check.EVIDENCE.get(res.evidence, 'not stated')}")
     if res.sources:
         print("datasets: " + ', '.join(f"{s['name']} ({s['cases']})" for s in res.sources))
-    print(f"{res.total} cases: {c['match']} match, {c['differs']} differ ({res.differs_known} known, "
-          f"{res.differs_new} new in {len(res.new)} kinds), compared {res.compared}")
+    print(f"{res.total} cases: {c['match'] - res.calibration} match"
+          + (f" (+{res.calibration} timing calibration, nothing to compare)" if res.calibration else '')
+          + f", {c['differs']} differ ({res.differs_known} known, "
+          f"{res.differs_new} new in {len(res.new)} kinds), "
+          + ''.join(f"{c[p]} {p}, " for p in check.PENDING if c[p])
+          + (f"{c[check.NOT_COMPARED]} {check.NOT_COMPARED}, " if c[check.NOT_COMPARED] else '')
+          + (f"{c['skipped']} skipped, " if c['skipped'] else '')
+          + f"compared {res.compared} of {res.total}")
     for k in res.new:
         e = res.groups[k]['example']
         print(f"  NEW {k[1]} {k[2]}: {res.groups[k]['n']} cases, e.g. case {e['id']} of {e.get('source')}: "
               f"{e['detail']}")
     verdict = res.verdict()
     print(f"verdict: {verdict}" + (f": {res.next_step}" if res.next_step else ''))
+    if pc.get('dirty') is not False:
+        print(f"note: checked with picosim {check.commit_text(pc)}: commit first for a report "
+              "anyone can reproduce from the commit alone")
     return res.exit_code()
 
 
@@ -250,7 +261,13 @@ def cmd_status(a):
             elif 'done' in s:
                 extra = f" ({s['done']}" + (f" of {s['total']})" if 'total' in s else ' so far)')
         if s.get('differences') is not None:
-            extra += f", {s['differences']} differences from picosim"
+            n, pico = s['differences'], s.get('picosim_differences')
+            if pico is not None and pico != n:
+                extra += f", {pico} differences from picosim, {n - pico} from the datasheet"
+            elif s.get('compared_with') == 'datasheet' or pico == 0 and n:
+                extra += f", {n} differences from the datasheet (not picosim)"
+            else:
+                extra += f", {n} differences from picosim"
         elif s.get('state') == 'done':
             extra += ", measured (no picosim comparison)"
         local = s.get('state', 'not run')

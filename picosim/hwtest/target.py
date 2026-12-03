@@ -36,7 +36,6 @@ import threading
 import time
 
 from .rsp import RSP, RSPError
-from . import image as img
 
 RESETS = 0x4000C000
 RESETS_SET, RESETS_CLR = RESETS + 0x2000, RESETS + 0x3000

@@ -19,6 +19,15 @@ class Client:
         self.s.settimeout(5)
         self.buf = b''
 
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+    def __del__(self):              # tests drop clients without closing them
+        self.close()
+
     def send(self, **msg):
         self.s.sendall((json.dumps(msg) + '\n').encode())
 

@@ -10,8 +10,9 @@ Each campaign writes one JSON document:
 
 Every fact carries its provenance: the chip (CHIP_ID, ROM version), the
 date, the OpenOCD version and SWD speed, the picosim commit (and whether the
-tree had uncommitted changes), the agent's hash, the campaign and run, how
-many runs there were and whether they agreed.
+tree had uncommitted changes, with a SHA-256 of `git diff HEAD` since
+2026-11-30), the agent's hash, the campaign and run, how many runs there
+were and whether they agreed (with the repeat's disagreements when not).
 
 Real-chip results go in the repository's hwfacts/.  Results from the
 stand-in (Unicorn) go to the cache's hwfacts-standin/ instead, so emulator
@@ -216,7 +217,7 @@ def write_replay(name, records, state, target_kind, fraction=1.0, seed=0, extra=
     meta = {'name': name, 'cases': n, 'fraction': fraction, 'layout': state['layout'],
             'scratch_words': state['scratch_words'], 'flags': state['flags'], 'campaign': state['campaign'],
             'run_id': state['run_id'], 'sha256': sha256_file(data), 'timing': state.get('timing', False),
-            'full_changes': full}
+            'picosim': state.get('picosim'), 'full_changes': full}
     if extra:
         meta.update(extra)
     with open(os.path.join(d, name + '.json'), 'w') as f:

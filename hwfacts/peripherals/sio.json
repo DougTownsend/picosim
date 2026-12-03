@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "73db057219678bcfda9b500c1df6b957820ccf51",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": "ddc1370363c94c44fa27ca70211ce320015137ad",
   "campaign": "G",
@@ -39,7 +40,8 @@
   {
    "id": "sio.div.differences",
    "value": 0,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no SIO divider"
   },
   {
    "id": "sio.div.result_cycles",
@@ -250,7 +252,8 @@
   {
    "id": "sio.spinlock.differences",
    "value": 0,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no spinlocks"
   },
   {
    "id": "sio.interp.cases",
@@ -260,7 +263,8 @@
   {
    "id": "sio.interp.differences",
    "value": 48,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no interpolators"
   },
   {
    "id": "sio.interp.variants_matched",

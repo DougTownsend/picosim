@@ -7,7 +7,6 @@ the message without temporary paths, and a hint saying what usually causes
 it.  The hints match the guide's Troubleshooting page.
 """
 
-import os
 import re
 
 # (pattern in the message, hint)
@@ -16,10 +15,14 @@ HINTS = [
      "A missing S (write adds, not add; movs, not mov with a #constant), or a register "
      "from R8 to R12. Most instructions only take R0-R7."),
     (r"invalid immediate: .* is out of range",
-     "The constant is too big or negative: movs, cmp and two-register adds / subs take 0 to 255."),
+     "The constant is too big or negative: movs and cmp take 0 to 255. For a bigger number, "
+     "use ldr r0, =value."),
     (r"immediate value out of range",
-     "Three-register adds / subs (adds r0, r1, #9) take only 0 to 7. Use adds r0, #9 on one "
-     "register, or put the constant in a register first."),
+     "adds / subs with one register (adds r0, #200) take 0 to 255, but with two registers "
+     "(adds r0, r1, #5) only 0 to 7. Use the one-register form, or put the constant in a "
+     "register first."),
+    (r"invalid immediate for stack address calculation",
+     "add sp, #n and sub sp, #n take a multiple of 4 from 0 to 508."),
     (r"invalid offset, value too big",
      "A load or store offset that is too big, negative or not a multiple of the size; or, on an "
      "ldr rX, =value line, a literal pool too far away (put .ltorg after a b or pop)."),
@@ -62,6 +65,14 @@ def hint_for(msg, source=""):
     m = _MULTI_CHAR.search(code)
     if m and re.search(r"garbage following instruction|bad expression|syntax error|bad arguments", msg):
         return MULTI_CHAR_HINT
+    if re.search(r"immediate value out of range", msg) and re.match(r"\s*(adds|subs)\b", code, re.I):
+        regs = re.findall(r"\b(?:r\d+|sp|lr|pc)\b", code.split(None, 1)[1] if len(code.split(None, 1)) > 1 else "", re.I)
+        if len(regs) >= 2 and regs[0].lower() != regs[1].lower():     # adds r0, r0, #n is the one-register form
+            return ("With two registers (adds r0, r1, #5), adds and subs take only 0 to 7. "
+                    "Use the one-register form (adds r0, #200 takes 0 to 255), or put the constant "
+                    "in a register first.")
+        return ("adds and subs on one register (adds r0, #200) take 0 to 255. For a bigger number, "
+                "put it in a register first (ldr r1, =value) and add the registers.")
     for pat, hint in HINTS:
         if re.search(pat, msg):
             return hint

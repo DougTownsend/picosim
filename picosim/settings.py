@@ -189,4 +189,30 @@ def effective_source(path):
     if old != src:             # leave the mtime alone when nothing changed
         with open(out, 'w', encoding='utf-8') as f:
             f.write(src)
+    origin = os.path.join(out_dir, ORIGIN_FILE)     # so every build of the copy finds its .includes
+    if not os.path.exists(origin) or _read(origin) != os.path.dirname(path):
+        with open(origin, 'w', encoding='utf-8') as f:
+            f.write(os.path.dirname(path))
     return out
+
+
+ORIGIN_FILE = 'from-folder.txt'
+
+
+def _read(p):
+    try:
+        with open(p, encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def original_folder(source):
+    """The folder of the student's own file when `source` is a copy made by
+    effective_source() (its `.include` lines name files there), else None."""
+    folder = os.path.dirname(os.path.abspath(source))
+    root = os.path.join(_user_dir('cache'), 'with_settings')
+    if os.path.dirname(folder) != os.path.abspath(root):
+        return None
+    d = _read(os.path.join(folder, ORIGIN_FILE))
+    return d if d and os.path.isdir(d) else None

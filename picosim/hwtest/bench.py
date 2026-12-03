@@ -190,6 +190,8 @@ class Bench:
                                "main's return. " + summary.get('note', '')).strip()
         prov = provenance.stamp(summary, self.target, self.source, getattr(self, 'effective', None), cal)
         summary['timing'] = provenance.timing_labels(prov, stretches, cal)
+        # on the stand-in the cycles are picosim's own model on both sides
+        summary['model_only'] = provenance.model_only(summary)
         self.emit('summary', summary)
         return summary
 

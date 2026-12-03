@@ -67,6 +67,8 @@ var zoom_label: Button
 var diagram_area: Control
 var diagram_split: HSplitContainer   # the diagram, with the walkthrough beside it
 var walk_panel                       # every step of the program, and where you are (walk_panel.gd)
+var board_note: PanelContainer       # Pico mode: "the board is running", over the dimmed diagram
+var _board_dim := false
 var layout_root: VBoxContainer
 var right_split: VSplitContainer
 var pico_overlay: Control
@@ -209,6 +211,7 @@ func _ready() -> void:
 			_demo_level = int(args[i + 1])
 	if research:
 		btn_perf.visible = true
+		_fill_view_menu()                  # the heat overlay at any level
 
 
 func _process(_delta: float) -> void:
@@ -410,6 +413,18 @@ func _build_ui() -> void:
 	diagram_area.visible = false
 	diagram_split.visible = false
 	cycle_area.visible = false
+	board_note = PanelContainer.new()
+	board_note.visible = false
+	board_note.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	board_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var bn := Label.new()
+	bn.name = "Text"
+	bn.text = "The Pico board is running your program now (Pico mode).\nThis diagram, the walkthrough and the cycles are the simulator's, paused where you left them. Switch the mode menu back to Simulator to step here again."
+	bn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bn.custom_minimum_size.x = 380
+	bn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	board_note.add_child(bn)
+	diagram_area.add_child(board_note)
 
 	# Full-window host for the Pico board; pico_view is moved in here on demand.
 	pico_overlay = Control.new()
@@ -463,6 +478,11 @@ func _build_ui() -> void:
 	add_child(error_dialog)
 
 
+## The key that goes with a letter for a shortcut: Cmd on a Mac, else Ctrl.
+static func _mod() -> String:
+	return "Cmd" if OS.get_name() == "macOS" else "Ctrl"
+
+
 func _button(text: String, tip: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -479,7 +499,7 @@ func _sep() -> VSeparator:
 func _build_toolbar() -> Control:
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 6)
-	btn_open = _button("Open…", "Open an assembly (.s) file (Ctrl+O)", _open_dialog)
+	btn_open = _button("Open…", "Open an assembly (.s) file. Key: %s+O" % _mod(), _open_dialog)
 	examples_menu = MenuButton.new()
 	examples_menu.text = "Examples"
 	examples_menu.tooltip_text = "Open one of the example programs"
@@ -487,16 +507,16 @@ func _build_toolbar() -> Control:
 	examples_menu.flat = false
 	examples_menu.about_to_popup.connect(_fill_examples)
 	examples_menu.get_popup().id_pressed.connect(_on_example)
-	btn_reload = _button("Reload", "Start the program over: read the file again and reset the CPU (Ctrl+R)", func(): Backend.send("reload"))
+	btn_reload = _button("Reload", "Start the program over: read the file again and reset the CPU. Key: %s+R" % _mod(), func(): Backend.send("reload"))
 	settings_dialog = SettingsDialog.new()
 	add_child(settings_dialog)
 	btn_settings = _button("⚙ Settings", "This program's settings, such as which pins your LED and button are on", func(): settings_dialog.open())
 	btn_settings.visible = false
-	btn_cycle = _button("Step cycle", "Advance one clock cycle (C or F11)", _step_cycle)
-	btn_insn = _button("Step instruction", "Run one instruction, then stop (S or F10)", _step_insn)
-	btn_over = _button("Step over", "Run a whole function call (bl) and stop at the line after it (O)\nAny other instruction is just stepped", func(): Backend.send("step_over"))
-	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction (B)\nPartway through an instruction it goes back one cycle", func(): Backend.send("step_back"))
-	btn_run = _button("Run", "Run the program by itself, or pause it (Space or F5)", _toggle_run)
+	btn_cycle = _button("Step cycle", "Advance one clock cycle. Key: C (F11)", _step_cycle)
+	btn_insn = _button("Step instruction", "Run one instruction, then stop. Key: S (F10)", _step_insn)
+	btn_over = _button("Step over", "Run a whole function call (bl) and stop at the line after it. Key: O\nAny other instruction is just stepped", func(): Backend.send("step_over"))
+	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction. Key: B\nPartway through an instruction it goes back one cycle", func(): Backend.send("step_back"))
+	btn_run = _button("Run", "Run the program by itself, or pause it. Key: Space (F5)", _toggle_run)
 	btn_run.custom_minimum_size.x = 70
 	for b in [btn_open, examples_menu, btn_reload, btn_settings, _sep()]:
 		bar.add_child(b)
@@ -523,7 +543,7 @@ func _build_toolbar() -> Control:
 	sl.tooltip_text = speed_slider.tooltip_text
 	sim_controls.add_child(speed_slider)
 	speed_label = Label.new()
-	speed_label.custom_minimum_size.x = 90
+	speed_label.custom_minimum_size.x = 100
 	sim_controls.add_child(speed_label)
 	_on_speed(speed_slider.value)
 
@@ -557,10 +577,10 @@ func _build_toolbar() -> Control:
 	status_label.custom_minimum_size.x = 170
 	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	bar.add_child(status_label)
-	var zoom_out := _button("−", "Zoom out (Ctrl/Cmd −)", func(): _set_zoom(zoom - ZOOM_STEP))
-	zoom_label = _button("100%", "Fit to window (Ctrl/Cmd 0)", func(): _set_zoom(_default_zoom()))
+	var zoom_out := _button("−", "Zoom out. Key: %s+−" % _mod(), func(): _set_zoom(zoom - ZOOM_STEP))
+	zoom_label = _button("100%", "Fit to window. Key: %s+0" % _mod(), func(): _set_zoom(_default_zoom()))
 	zoom_label.custom_minimum_size.x = 52
-	var zoom_in := _button("+", "Zoom in (Ctrl/Cmd +)", func(): _set_zoom(zoom + ZOOM_STEP))
+	var zoom_in := _button("+", "Zoom in. Key: %s++" % _mod(), func(): _set_zoom(zoom + ZOOM_STEP))
 	for b in [zoom_out, zoom_label, zoom_in]:
 		bar.add_child(b)
 	btn_diagram = Button.new()
@@ -581,23 +601,14 @@ func _build_toolbar() -> Control:
 	view_menu.text = "View"
 	view_menu.flat = false
 	view_menu.focus_mode = Control.FOCUS_NONE
-	view_menu.tooltip_text = "Colour scheme (System follows your computer's light or dark setting)"
-	var vp := view_menu.get_popup()
-	vp.add_separator("Colours")
-	for i in Palette.ORDER.size():
-		vp.add_radio_check_item(Palette.TITLES[Palette.ORDER[i]], i)
-	vp.add_separator()
-	vp.add_item("Show the tour again", TOUR_ID)
-	vp.add_check_item("Heat overlay on the CPU diagram", HEAT_ID)
-	vp.set_item_tooltip(vp.get_item_index(HEAT_ID), "Tint each part of the CPU diagram by how much of the run it was used. On by itself from Level 3; untick it to turn it off. The numbers are the heat map's: Performance ▸ Heat map.")
-	vp.id_pressed.connect(_on_view_menu)
+	view_menu.tooltip_text = "The colours (System follows your computer's light or dark setting), the tour again, and help pages"
+	view_menu.get_popup().id_pressed.connect(_on_view_menu)
 	bar.add_child(view_menu)
-	_check_scheme()
 	testing_window = load("res://scripts/testing_window.gd").new()
 	add_child(testing_window)
 	var perf: Node = load("res://scripts/perf_window.gd").new()
 	add_child(perf)
-	btn_perf = _button("Performance", "Cycles, CPI, the RP2040 pipeline and design comparisons (F2)", func(): perf.open())
+	btn_perf = _button("Performance", "Cycles, CPI, the RP2040 pipeline and design comparisons. Key: F2", func(): perf.open())
 	bar.add_child(btn_perf)
 	perf_window = perf
 	perf.heat_tab.guide_requested.connect(func(t): if guide: guide.open(t))
@@ -617,19 +628,39 @@ func _build_toolbar() -> Control:
 	if ResourceLoader.exists(GUIDE):
 		guide = load(GUIDE).new()
 		add_child(guide)
-		btn_guide = _button("Guide", "How to use picosim (F1)", func(): guide.open())
-		var vp2 := view_menu.get_popup()
-		vp2.add_separator("Help")
-		vp2.add_item("Keyboard shortcuts", KEYS_ID)
-		vp2.add_item("Layout and zoom", LAYOUT_ID)
+		btn_guide = _button("Guide", "How to use picosim. Key: F1", func(): guide.open())
 		bar.add_child(btn_guide)
+	_fill_view_menu()
 	return bar
+
+
+## The View menu: colours, the tour, the heat overlay (from Level 3, where
+## there is a CPU diagram for it to tint) and the help pages.
+func _fill_view_menu() -> void:
+	var vp := view_menu.get_popup()
+	vp.clear()
+	vp.add_separator("Colours")
+	for i in Palette.ORDER.size():
+		vp.add_radio_check_item(Palette.TITLES[Palette.ORDER[i]], i)
+	vp.add_separator()
+	vp.add_item("Show the tour again", TOUR_ID)
+	if Level.at_least(3) or research:
+		vp.add_check_item("Heat overlay on the CPU diagram", HEAT_ID)
+		vp.set_item_checked(vp.get_item_index(HEAT_ID), heat_overlay)
+		vp.set_item_tooltip(vp.get_item_index(HEAT_ID), "Tint each part of the CPU diagram by how much your program has used it so far,\nwith its share of the clock cycles. It comes on by itself at Level 3; untick it to turn it off." +
+			("\nPerformance ▸ Heat map shows the same numbers in full." if Level.at_least(4) or research else ""))
+	if guide:
+		vp.add_separator("Help")
+		vp.add_item("Keyboard shortcuts", KEYS_ID)
+		vp.add_item("Layout and zoom", LAYOUT_ID)
+	_check_scheme()
 
 
 ## The six coach marks of the first-run tour (tour.gd).
 func _start_tour() -> void:
 	level_bar.visible = false
-	if mem_panel.disasm_hidden and not walk_panel.is_open:
+	var walk_shown: bool = diagram_split.visible   # the walkthrough beside the diagram
+	if walk_shown and not walk_panel.is_open:
 		walk_panel.set_open(true, false)        # "Your program" points at it
 	tour.start([
 		[btn_insn, "Step through your program",
@@ -639,9 +670,11 @@ func _start_tour() -> void:
 		[regs_panel, "Registers",
 			"The CPU's 16 registers, the numbers it is working on. Whatever the last step changed turns [color={yellow}]yellow[/color], and the line under the flags says which line of your file changed it."],
 		[walk_panel, "Your program",
-			"Every instruction your program runs, in order, with what it does. The ▶ row is where you are; click any step to read it, and [b]Go here[/b] jumps there. Click a step's ● column to set a breakpoint, where Run stops. The [b]Memory[/b] tab under the Registers shows the bytes in memory."]
-		if mem_panel.disasm_hidden else [mem_panel, "Your program",
-			"Each row is one instruction: its address, its bits, and the line of your file it came from. The highlighted row runs next. Click a row's first column to set a breakpoint, where Run stops."],
+			"Every instruction your program runs, in order, with what it does. The ▶ row is where you are; click any step to read it, and [b]Go here[/b] jumps there. Click a step's ● column to set a breakpoint, where Run stops. The [b]Disassembly[/b] tab under the Registers lists it too, and the [b]Memory[/b] tab shows the bytes in memory."]
+		if walk_shown else [mem_panel, "Your program",
+			("Each row is one instruction: its address, its bits (Raw), and the line of your file it came from." if Level.at_least(2) else
+			 "Each row is one instruction: its address in memory and the line of your file it came from.") +
+			" The highlighted row runs next. Click a row's first column to set a breakpoint, where Run stops."],
 		[console_panel, "Serial console",
 			"What your program prints appears here. When it waits for a key ([code]getchar[/code]), click here and type."],
 		[btn_guide, "The guide",
@@ -697,7 +730,7 @@ func _style_level_bar() -> void:
 ## What each level adds, for the strip: [title, what is new, guide topic].
 const LEVEL_NEWS := {
 	2: ["Level 2 · Memory & I/O", "every instruction is shown now, the built-in OS's too ([b]Step over[/b] skips a whole bl call), the [b]Memory[/b] tab (the bytes in memory and the stack), the [b]Raspberry Pi Pico[/b] board under it (the chip's pins) and the [b]Simulator[/b] menu (run your program on a real Pico).", "memmap"],
-	3: ["Level 3 · Inside the CPU", "the [b]CPU diagram[/b] on the right with the cycle inspector under it and the [b]Walkthrough[/b] beside it (every step of your program, ▶ on the one you are on, and the breakpoints), so the Disassembly makes way for the [b]Memory[/b] tab while the diagram is shown, [b]Step cycle[/b] (F11) to run one clock cycle at a time, the datapath registers in the Registers panel, and the [b]heat overlay[/b]: each part of the diagram is tinted by how much your program has used it (View menu to turn it off).", "cpuintro"],
+	3: ["Level 3 · Inside the CPU", "the [b]CPU diagram[/b] on the right with the cycle inspector under it and the [b]Walkthrough[/b] beside it (every step of your program, ▶ on the one you are on, and the breakpoints), [b]Step cycle[/b] (key C, or F11) to run one clock cycle at a time, the datapath registers in the Registers panel, and the [b]heat overlay[/b]: each part of the diagram is tinted by how much your program has used it (View menu to turn it off).", "cpuintro"],
 	4: ["Level 4 · Pipeline & performance", "the diagram now shows the Pico's own [b]2-stage pipeline[/b] (the menu next to the diagram button switches back to Multi-cycle), and the [b]Performance[/b] window (F2) measures your program.", "pipeintro"],
 }
 
@@ -735,7 +768,7 @@ func _level_up(old: int, now: int) -> void:
 	if seen < 2 and now >= 2:
 		fresh += [btn_over, mode_select, mem_panel, pico_view]
 	if seen < 3 and now >= 3:
-		fresh += [btn_cycle, btn_diagram, diagram_area, walk_panel, cycle_area, regs_panel.dp_row, mem_panel]
+		fresh += [btn_cycle, btn_diagram, diagram_area, walk_panel, cycle_area, regs_panel.dp_row]
 	if seen < 4 and now >= 4:
 		fresh += [machine_select, btn_perf]
 		if seen >= 3:
@@ -972,6 +1005,8 @@ func _apply_level() -> void:
 	mode_select.visible = lv >= 2
 	mode_sep.visible = lv >= 2
 	pico_view.visible = lv >= 2
+	_fill_view_menu()
+	_on_speed(speed_slider.value)            # cycles per second from Level 3, instructions below
 	_update_controls()
 	if Backend.state.get("loaded", false):
 		_on_state(Backend.state)   # the status text's wording depends on the level
@@ -1085,7 +1120,8 @@ func _on_view_menu(id: int) -> void:
 func _set_heat_overlay(on: bool, show_diagram := true) -> void:
 	heat_overlay = on
 	var vp := view_menu.get_popup()
-	vp.set_item_checked(vp.get_item_index(HEAT_ID), on)
+	if vp.get_item_index(HEAT_ID) >= 0:      # in the menu from Level 3
+		vp.set_item_checked(vp.get_item_index(HEAT_ID), on)
 	_heat_key = ""
 	if on and show_diagram and Level.at_least(3) and not btn_diagram.button_pressed:
 		btn_diagram.button_pressed = true
@@ -1215,9 +1251,30 @@ func _toggle_run() -> void:
 		Backend.send("run", {"cps": SPEEDS[int(speed_slider.value)]})
 
 
+## Run's speed is in clock cycles per second.  Cycles come in at Level 3, so
+## below it the label gives about how many instructions that is a second
+## (from the program's cycles per instruction so far, or a typical 5).
 func _on_speed(v: float) -> void:
 	var cps: int = SPEEDS[int(v)]
-	speed_label.text = "Max" if cps == 0 else ("%d cyc/s" % cps)
+	if cps == 0:
+		speed_label.text = "Max"
+	elif Level.at_least(3):
+		speed_label.text = "%d cyc/s" % cps
+	else:
+		var st := Backend.state
+		var cpi := 5.0
+		if int(st.get("steps", 0)) > 0 and int(st.get("cycles", 0)) > 0:
+			cpi = clampf(float(st["cycles"]) / float(st["steps"]), 1.0, 20.0)
+		var ips := cps / cpi
+		if ips < 10.0:
+			speed_label.text = "≈ %.1f instr/s" % ips
+		elif ips < 1000.0:
+			speed_label.text = "≈ %d instr/s" % roundi(ips)
+		else:
+			speed_label.text = "≈ %dk instr/s" % roundi(ips / 1000.0)
+	speed_slider.tooltip_text = "How fast Run goes, in clock cycles per second (Max = as fast as possible)" if Level.at_least(3) else \
+		"How fast Run goes, in about how many instructions a second (Max = as fast as possible)"
+	speed_slider.get_parent().get_child(speed_slider.get_index() - 1).tooltip_text = speed_slider.tooltip_text
 	if diagram:
 		diagram.set_speed(cps)
 	if pipe_view:
@@ -1291,8 +1348,8 @@ func _apply_machine() -> void:
 	pipe_view.visible = pipe
 	cycle_panel.visible = not pipe
 	caption_panel.visible = pipe
-	btn_cycle.tooltip_text = "Advance one pipeline cycle (F11)" if pipe else "Advance one clock cycle (F11)"
-	btn_insn.tooltip_text = "Go to the next instruction's first Execute cycle (F10)" if pipe else "Run one instruction, then stop (F10)"
+	btn_cycle.tooltip_text = "Advance one pipeline cycle. Key: C (F11)" if pipe else "Advance one clock cycle. Key: C (F11)"
+	btn_insn.tooltip_text = "Go to the next instruction's first Execute cycle. Key: S (F10)" if pipe else "Run one instruction, then stop. Key: S (F10)"
 	caption_panel.add_theme_stylebox_override("panel", Palette.panel_box("panel", 6, 10))
 
 
@@ -1303,9 +1360,6 @@ func _on_diagram_toggled(on: bool) -> void:
 	btn_diagram.text = "Hide CPU Diagram" if on else "Show CPU Diagram"
 	console_panel.set_compact(on)
 	explain_panel.set_diagram_shown(on)
-	# the walkthrough beside the diagram lists the program: the Disassembly
-	# makes way for the Memory tab (buttons for the diagram exist from Level 3)
-	mem_panel.set_disasm_hidden(on and Level.at_least(3))
 
 
 func _on_pico_fullscreen(on: bool) -> void:
@@ -1435,8 +1489,10 @@ func _on_state(st: Dictionary) -> void:
 		var tip := ""
 		if not Level.at_least(3):
 			# levels 1-2 count instructions; cycles come in at level 3.  Level 1
-			# hides the built-in OS, so it counts the program's own instructions
-			# (a Step over putchar adds one) and says how many the OS ran.
+			# hides the built-in OS, so it counts the program's own instructions:
+			# steps − os_steps, every instruction run at an address outside the
+			# OS (server.py os_steps).  A bl putchar is one; the putchar it calls
+			# is not.  Explain's "Run ran N" counts the same way (explain.py).
 			var os_n = st.get("os_steps")
 			if os_n != null:
 				s = "instruction %d" % (int(st["steps"]) - int(os_n))
@@ -1456,7 +1512,7 @@ func _on_state(st: Dictionary) -> void:
 		elif stale is Dictionary and not stale.get("accepted", false):
 			s = "Not built: %s%s · Run and Step are off" % [str(stale["file"]), (" line %d" % int(stale["line"])) if int(stale.get("line", 0)) > 0 else ""]
 		elif st.get("halted", false):
-			s += "   — halted"
+			s += "   — finished"
 		elif st.get("waiting_input", false):
 			s += "   — waiting for input"
 		_set_status(s, fault or (stale is Dictionary and not stale.get("accepted", false)))
@@ -1551,9 +1607,13 @@ func _on_load_failed(path: String, message: String, errors: Array) -> void:
 		t += "\n"
 		if int(e["line"]) > 0:
 			t += "[color=%s][b]Line %d:[/b][/color]   [code]%s[/code]\n" % [y, int(e["line"]), str(e["source"]).replace("[", "[lb]")]
-		t += _first_upper(str(e["message"]).replace("[", "[lb]")) + "\n"
-		if str(e["hint"]) != "":
-			t += "[color=%s]%s[/color]\n" % [dim, e["hint"]]
+		# what to do first, in plain words; the assembler's own words under it
+		var raw := _first_upper(str(e["message"]).replace("[", "[lb]"))
+		if str(e.get("hint", "")) != "":
+			t += str(e["hint"]).replace("[", "[lb]") + "\n"
+			t += "[color=%s]The assembler said: [code]%s[/code][/color]\n" % [dim, raw]
+		else:
+			t += raw + "\n"
 	if errors.is_empty():
 		t += "\n[code]%s[/code]\n" % message.replace("[", "[lb]")
 	error_dialog.get_node("Text").text = t
@@ -1590,10 +1650,35 @@ func _on_flash_done(ok: bool) -> void:
 func _on_palette() -> void:
 	bg.color = Palette.c("bg")
 	_style_level_bar()
+	_style_board_note()
 	caption_panel.add_theme_stylebox_override("panel", Palette.panel_box("panel", 6, 10))
 	if Backend.state.get("pipe") is Dictionary:
 		pipe_caption.text = PipelineView.caption(Backend.state["pipe"])
 	_set_status(status_label.text, _status_bad)
+
+
+## Pico mode: the board runs the program, so the simulator's diagram,
+## walkthrough and cycle view are dimmed under a note, and the machine
+## menu (which only changes the simulator) is off.
+func _dim_for_board(on: bool) -> void:
+	if on == _board_dim:
+		return
+	_board_dim = on
+	for c in [diagram, pipe_view, walk_panel, cycle_area]:
+		c.modulate.a = 0.35 if on else 1.0
+	board_note.visible = on
+	_style_board_note()
+	machine_select.disabled = on
+	machine_select.tooltip_text = ("The board is running your program: the machine menu changes only the simulator. Switch the mode menu back to Simulator to use it." if on else
+		"What the diagram shows and Step cycle steps:\nMulti-cycle — the teaching datapath, one FSM state per cycle\n2-stage pipeline — the real Pico's Cortex-M0+, two instructions in flight")
+
+
+func _style_board_note() -> void:
+	var sb := Palette.panel_box("box_active", 6, 12)
+	sb.border_color = Palette.c("accent")
+	sb.set_border_width_all(2)
+	board_note.add_theme_stylebox_override("panel", sb)
+	board_note.get_node("Text").add_theme_color_override("font_color", Palette.c("text"))
 
 
 func _set_status(text: String, bad: bool) -> void:
@@ -1626,6 +1711,7 @@ func _update_controls() -> void:
 	btn_run.disabled = not (loaded and sim) or halted or blocked
 	btn_run.text = "Pause" if st.get("running", false) else "Run"
 	var pico_ctl := not sim and Level.at_least(2)
+	_dim_for_board(pico_ctl)
 	sim_controls.visible = not pico_ctl
 	port_select.visible = pico_ctl
 	btn_ports.visible = pico_ctl

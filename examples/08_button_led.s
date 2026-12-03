@@ -126,6 +126,9 @@ button_led:
         ldr     r0, =BUTTON_PAD
         movs    r1, #BUTTON_PAD_SETTING
         str     r1, [r0]
+        bl      settle                  @ the pull needs time to move the pin (about
+                                        @ 54 Pico cycles), so wait before reading it,
+                                        @ or the LED lights with no button pressed
         ldr     r5, =1 << BUTTON_PIN    @ R5 = the button's bit
 
         ldr     r6, =SIO_IN

@@ -292,7 +292,7 @@ class CheckCommandTest(_Files):
         self.said(s.execute)
         out = self.said(s.check)
         self.assertIn('FAIL', out)
-        self.assertIn('Stretch goals, scored once every Expect line passes', out)
+        self.assertIn('Stretch goals, scored once the challenge passes', out)
         self.assertNotIn('✓ Stretch', out)
 
     def test_terminal_check_after_a_fault(self):
@@ -301,7 +301,9 @@ class CheckCommandTest(_Files):
         s = sim.Session(load_program(self.write(src)))
         self.said(s.execute)
         out = self.said(s.check)
-        self.assertIn('only when the program finishes without a fault', out)
+        # a faulted run is not checked at all, as in the GUI (review panel S2)
+        self.assertIn('Not checked: the program stopped with an error', out)
+        self.assertNotIn('Challenge passed', out)
         self.assertNotIn('Done ✓', out)
 
 

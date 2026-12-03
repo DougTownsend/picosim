@@ -83,8 +83,10 @@ main:
 """
 
 REG_FIELDS = {'Rd', 'Rn', 'Rm', 'Rt', 'Rdn', 'Rdm'}
+# ALUK names the ALU function, as in Ch. 7 (review finding D5): CMP is SUB,
+# CMN ADD and TST AND, with no register write.
 ALUK = {'ANDS': 'AND', 'EORS': 'EOR', 'LSLS': 'LSL', 'LSRS': 'LSR', 'ASRS': 'ASR', 'ADCS': 'ADC',
-        'SBCS': 'SBC', 'RORS': 'ROR', 'TST': 'TST', 'RSBS': 'NEG', 'CMP': 'CMP', 'CMN': 'CMN',
+        'SBCS': 'SBC', 'RORS': 'ROR', 'TST': 'AND', 'RSBS': 'NEG', 'CMP': 'SUB', 'CMN': 'ADD',
         'ORRS': 'ORR', 'MULS': 'MUL', 'BICS': 'BIC', 'MVNS': 'MVN'}
 
 
@@ -196,6 +198,14 @@ class HandCheckedTest(unittest.TestCase):
         self.check(0x23A5, 0, 'MOVS Rd, #imm8', ['00100  | 011 | 10100101', 'opcode | Rd  | imm8'])
         self.check(0x68CA, 0, 'LDR Rt, [Rn, #imm5*4]', ['01101  | 00011 | 001 | 010', 'opcode | imm5  | Rn  | Rt'])
 
+    def test_literal_ldr(self):          # A6.7.27 T1: 01001 Rt imm8; address = Align(PC+4, 4) + imm8*4
+        self.check(0x4801, 0, 'LDR Rt, [PC, #imm8*4]', ['01001  | 000 | 00000001', 'opcode | Rt  | imm8'],
+                   'address = Align(PC + 4, 4) + imm8 × 4 = Align(0x10000102 + 4, 4) + 4'
+                   ' = 0x10000104 + 4 = 0x10000108 (Align rounds down to a multiple of 4)', 0x10000102)
+        self.check(0x4801, 0, 'LDR Rt, [PC, #imm8*4]', ['01001  | 000 | 00000001', 'opcode | Rt  | imm8'],
+                   'address = Align(PC + 4, 4) + imm8 × 4 = Align(PC + 4, 4) + 4'
+                   ' (Align rounds down to a multiple of 4)')
+
     def test_bl(self):                   # A6.7.13 T1: 11110 S imm10 / 11 J1 1 J2 imm11
         self.check(0xF000, 0xF806, 'BL label',
                    ['11110  | 0 | 0000000000', 'opcode | S | imm10',
@@ -244,7 +254,11 @@ class LinkedToTheMachineTest(unittest.TestCase):
             sig = [s for cy in cycles if not is_exception_state(cy['info']['state'])
                    for s in cy['info']['signals']]
             enc = encoding.split(ir, ir2, pc)
-            self.check(enc, ir, ir2, sig, f"{os.path.basename(path)} {pc:08X} {w.prog.asm_map.get(pc)}")
+            where = f"{os.path.basename(path)} {pc:08X} {w.prog.asm_map.get(pc)}"
+            self.check(enc, ir, ir2, sig, where)
+            if enc['format'] == 'LDR Rt, [PC, #imm8*4]':    # the note's address is the one MAR gets
+                addr = int(re.search(r'= 0x([0-9A-F]{8}) \(Align', enc['note']).group(1), 16)
+                self.assertEqual(addr, dp['MAR'], where)
             seen.add(enc['format'])
         self.assertFalse(w.stopped.startswith('The CPU stopped'), w.stopped)
         return seen

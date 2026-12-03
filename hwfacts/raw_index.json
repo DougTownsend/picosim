@@ -7369,5 +7369,14 @@
   "batches_done": 1,
   "batches": 1,
   "cases": 64
+ },
+ "chip1/flashed/20261201-153411": {
+  "files": {
+   "facts-environment.json": "2f5b84a66ac51d1a0919be0a8a2e2d881aa7e92b61da19aa8e8b0dc79c624be7",
+   "facts-peripherals-gpio_flashed.json": "eb381c5c26278d6a8f434f2639fdd75a0ccd3a19f794585ab2b2270941e97fd0",
+   "facts-peripherals-timer.json": "e966458a15e017d40a1543ae3960904a23bf89f79fddacd2b68513305a5a50db",
+   "facts-peripherals-uart.json": "613df53e79d7f908542b7dcae2ee69c87c3e7e1d4243d1d2505bd2efb03e8150"
+  },
+  "recorded": "2026-12-01 15:38:20"
  }
 }

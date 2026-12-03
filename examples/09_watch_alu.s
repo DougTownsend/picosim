@@ -13,9 +13,9 @@
 @   gates" and press Step cycle through an ADDS: each flag is made from gates.
 @
 @ Your turn (picosim checks it when the program finishes)
-@ Challenge: Change the last ADDS so that it sets both C and V.
+@ Challenge: Change part 3 so that its last ADDS sets both C and V (changing only that ADDS is not enough: R3 needs a different number first).
 @ Expect: flags CV = 11
-@ Hint: Both are 1 when two negative numbers (bit 31 = 1) add up to more than 32 bits can hold. R3 holds 0x80000000 just before the SUBS.
+@ Hint: Both are 1 when two negative numbers (bit 31 = 1) add up to more than 32 bits can hold. R3 holds 0x80000000, the most negative 32-bit number, just before the SUBS. What is it plus itself?
 
         .syntax unified
         .cpu cortex-m0plus

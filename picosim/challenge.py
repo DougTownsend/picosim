@@ -32,6 +32,25 @@ Z = 1 whatever came before; C and V are kept, so `flags CV = …` still
 checks an earlier ADDS, SUBS or CMP.
 Hint lines are shown after a try that did not pass.
 
+Hidden test cases (for a teacher's key file, graded with
+`picosim --check --key key.s student.s …`):
+
+    @ Case: a different list
+    @ Set: mem32[list + 8] = 7
+    @ Set: R1 = 5
+    @ Input: "ab\n"
+    @ Expect: mem32[total] = 107
+
+Each Case runs the program again from the start.  Its Set lines are
+written when the program reaches main (registers, or mem8/16/32 in
+SRAM, never SP or LR), its Input is what getchar reads, and its Expect
+lines belong to it.  A program that prints or stores a hard-coded answer
+passes the example but fails a case with other data.  Set lines are
+allowed only inside a Case, and a challenge still needs at least one
+Expect line before its first Case (the one students see).  An Input line
+before the first Case is the example's input for picosim --check (in the
+GUI and at the prompt you type it yourself).
+
 Stretch goals: optimization tiers, one per line, each reported on its own.
 
     @ Stretch: instructions <= 51
@@ -72,7 +91,7 @@ count changes from run to run.
 import ast
 import re
 
-_LINE = re.compile(r'^\s*@\s*(Challenge|Expect|Hint|Stretch)\s*:\s*(.*?)\s*$', re.I)
+_LINE = re.compile(r'^\s*@\s*(Challenge|Expect|Hint|Stretch|Case|Set|Input)\s*:\s*(.*?)\s*$', re.I)
 _STRETCH = re.compile(r'^(instructions|size|datapath\s+cycles|pico\s+cycles)\s*(?:<=|≤)\s*(\d+)\s*(bytes)?$', re.I)
 _REG = re.compile(r'^(r1[0-2]|r[0-9]|sp|lr)\s*=\s*(.+)$', re.I)
 _MEM = re.compile(r'^mem(8|16|32)\s*\[\s*([A-Za-z_.$][\w.$]*|0x[0-9a-f]+|\d+)\s*'
@@ -99,8 +118,30 @@ def _signed_value(text):
         raise ChallengeError(f"not a number: {text}") from None
 
 
-def _value(text):
-    return _signed_value(text) & 0xFFFFFFFF
+_REG_LO, _REG_HI = -(1 << 31), (1 << 32) - 1
+
+
+def _value(text, name='a register'):
+    """A register's wanted value as 32 bits.  A number that does not fit
+    in a register (more than 32 bits, or below -2147483648) is refused
+    rather than cut down to its low 32 bits (0x100000000 is not 0)."""
+    v = _signed_value(text)
+    if not _REG_LO <= v <= _REG_HI:
+        raise ChallengeError(f'a register holds 32 bits ({_REG_LO} to {_REG_HI}, or 0x00000000 to '
+                             f'0xFFFFFFFF), so {name} cannot be {text.strip()}')
+    return v & 0xFFFFFFFF
+
+
+def _same_lines(s):
+    """Output with every line ending as \\n, the way run() reads what the
+    program printed (\\r\\n and a lone \\r count as \\n)."""
+    return s.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _hex_wanted(text):
+    """True when the Expect line writes its value in hex (R0 = 0x48): the
+    result is then shown in hex first."""
+    return re.search(r'=\s*-?\s*0x', text, re.I) is not None
 
 
 def _check(text):
@@ -113,14 +154,19 @@ def _check(text):
             want = None
         if not isinstance(want, str):
             raise ChallengeError(f'write the output in quotes, like output "7\\n": {text}')
-        return ('output', None, want)
+        # the program prints bytes, which the checks read one character per
+        # byte (latin-1); text such as é is written as its UTF-8 bytes
+        return ('output', None, _same_lines(want.encode('utf-8').decode('latin-1')))
     m = _REG.match(text)
     if m:
         name = m.group(1).lower()
         n = _NAMES.get(name, None)
         if n is None:
             n = int(name[1:])
-        return ('reg', n, _value(m.group(2)))
+        try:
+            return ('reg', n, _value(m.group(2), _reg_name(n)))
+        except ChallengeError as e:
+            raise ChallengeError(f'{e}: {text}') from None
     if text.lower().startswith('mem'):
         m = _MEM.match(text)
         if not m:
@@ -169,6 +215,32 @@ def _goal(text):
     raise ChallengeError(f'a Stretch line is one goal with <=, like {_GOAL_FORMS}: {text}')
 
 
+def _set(text):
+    """One Set line: (kind, target, value) like an Expect register or
+    memory check (flags and output cannot be set)."""
+    try:
+        k = _check(text) if not text.lower().startswith(('output', 'flags')) else None
+    except ChallengeError:
+        k = None
+    if k is None or k[0] not in ('reg',) + tuple(_WIDTH):
+        raise ChallengeError(f'a Set line sets a register (R0-R12, like R1 = 5) or memory in SRAM '
+                             f'(mem32[list + 8] = 7, mem16[...], mem8[...]): {text}')
+    if k[0] == 'reg' and k[1] > 12:
+        raise ChallengeError(f'a Set line cannot change SP or LR: main needs them to return: {text}')
+    return k
+
+
+def _input(text):
+    """One Input line: the bytes getchar reads (a Python-style string)."""
+    try:
+        want = ast.literal_eval(text)
+    except (ValueError, SyntaxError):
+        want = None
+    if not isinstance(want, str):
+        raise ChallengeError(f'write the input in quotes, like "ab\\n": {text}')
+    return want.encode('utf-8')
+
+
 def parse(source):
     """The challenge in a program's source text, or None.  Only the comment
     lines before the first instruction are read."""
@@ -176,6 +248,8 @@ def parse(source):
     checks = []
     hints = []
     goals = []
+    cases = []
+    example_input = b''
     for line in source.splitlines():
         s = line.strip()
         if s and not s.startswith('@'):
@@ -190,14 +264,66 @@ def parse(source):
             hints.append(m.group(2))
         elif kind == 'stretch':
             goals.append((m.group(2), _goal(m.group(2))))
+        elif kind == 'case':
+            if not checks:
+                raise ChallengeError('a challenge needs at least one Expect line before its first '
+                                     '@ Case (the example students see)')
+            cases.append({'name': m.group(2) or f'case {len(cases) + 1}', 'sets': [],
+                          'input': b'', 'checks': []})
+        elif kind == 'input' and not cases:
+            example_input += _input(m.group(2))
+        elif kind in ('set', 'input'):
+            if not cases:
+                raise ChallengeError(f'@ Set lines belong to a hidden test: put an @ Case line '
+                                     f'above them: {m.group(2)}')
+            if kind == 'set':
+                cases[-1]['sets'].append((m.group(2), _set(m.group(2))))
+            else:
+                cases[-1]['input'] += _input(m.group(2))
+        elif cases:
+            cases[-1]['checks'].append((m.group(2), _check(m.group(2))))
         else:
             checks.append((m.group(2), _check(m.group(2))))
     if goals and not checks:
         raise ChallengeError('Stretch goals are scored once every Expect line passes, '
                              'so the challenge needs at least one Expect line')
+    for c in cases:
+        if not c['checks']:
+            raise ChallengeError(f'the case "{c["name"]}" has no Expect lines')
     if not checks:
         return None
-    return {'task': ' '.join(task), 'checks': checks, 'hint': ' '.join(hints), 'stretch': goals}
+    return {'task': ' '.join(task), 'checks': checks, 'hint': ' '.join(hints), 'stretch': goals,
+            'cases': cases, 'input': example_input}
+
+
+def lines_after_header(source):
+    """The @ Challenge / Expect / Case / Set / Input / Hint / Stretch lines
+    that come after the first instruction, which parse() never reads."""
+    seen_code, late = False, []
+    for n, line in enumerate(source.splitlines(), 1):
+        s = line.strip()
+        if s and not s.startswith('@'):
+            seen_code = True
+        elif seen_code and _LINE.match(line):
+            late.append((n, s))
+    return late
+
+
+def sram_address(kind, target, symbols):
+    """(address, None) for a mem8 / mem16 / mem32[...] target in SRAM, or
+    (None, why not)."""
+    size, unit, _, _ = _WIDTH[kind]
+    where, plus = target
+    if isinstance(where, str):
+        base = (symbols or {}).get(where)
+        if base is None:
+            return None, f'your program has no label called {where}'
+    else:
+        base = where
+    addr = (base + plus) & 0xFFFFFFFF
+    if addr % size or not SRAM[0] <= addr <= SRAM[1] - size:
+        return None, f'0x{addr:08X} is not the start of a {unit} in SRAM'
+    return addr, None
 
 
 def label_checks(challenge):
@@ -218,8 +344,12 @@ def _reg_name(n):
     return {13: 'SP', 14: 'LR'}.get(n, f'R{n}')
 
 
-def _number(v):
+def _number(v, hex_first=False):
+    """A register value as a number: signed decimal with its hex beside it,
+    or (for an Expect line written in hex) hex first."""
     signed = v - (1 << 32) if v & 0x80000000 else v
+    if hex_first:
+        return f'0x{v:X}' + (f' ({signed})' if v > 9 else '')
     return f'{signed}' + (f' (0x{v:X})' if v > 9 else '')
 
 
@@ -251,15 +381,20 @@ def _mem_check(kind, target, symbols, peek):
     return True, (at, peek(addr, size) & ((1 << 8 * size) - 1))
 
 
-def _sized(v, size):
+def _sized(v, size, hex_first=False):
     """A byte or halfword as a number, with its signed meaning when the top
-    bit is set; a word as _number does it."""
+    bit is set; a word as _number does it.  `hex_first` puts the hex first
+    (for an Expect line written in hex)."""
     if size == 4:
-        return _number(v)
+        return _number(v, hex_first)
     bits = 8 * size
+    hx = f'0x{v:0{size * 2}X}'
     if v >> (bits - 1):
-        return f'{v} (0x{v:0{size * 2}X}, which is {v - (1 << bits)} as a signed {_WIDTH["mem%d" % bits][1]})'
-    return f'{v}' + (f' (0x{v:X})' if v > 9 else '')
+        signed = f'{v - (1 << bits)} as a signed {_WIDTH["mem%d" % bits][1]}'
+        return f'{hx} ({v}, which is {signed})' if hex_first else f'{v} ({hx}, which is {signed})'
+    if hex_first:
+        return hx + (f' ({v})' if v > 9 else '')
+    return f'{v}' + (f' ({hx})' if v > 9 else '')
 
 
 def run(challenge, regs, output, symbols=None, peek=None, flags=None):
@@ -268,7 +403,7 @@ def run(challenge, regs, output, symbols=None, peek=None, flags=None):
     program's labels {name: address} and `peek(addr, size)`, which reads
     1, 2 or 4 bytes of SRAM at addr (little-endian) without changing
     anything, and for flags checks the final flags {'N': 0 or 1, ...}."""
-    out = output.replace('\r\n', '\n').replace('\r', '\n')
+    out = _same_lines(output)
     results = []
     for text, (kind, target, want) in challenge['checks']:
         if kind == 'output':
@@ -279,7 +414,7 @@ def run(challenge, regs, output, symbols=None, peek=None, flags=None):
             if readable:
                 at, v = v
                 ok = v == want
-                got = f'{at} holds {_sized(v, _WIDTH[kind][0])}'
+                got = f'{at} holds {_sized(v, _WIDTH[kind][0], _hex_wanted(text))}'
             else:
                 ok, got = False, v
         elif kind == 'flags':
@@ -292,7 +427,7 @@ def run(challenge, regs, output, symbols=None, peek=None, flags=None):
         else:
             v = regs[target] & 0xFFFFFFFF
             ok = v == want
-            got = f'{_reg_name(target)} = {_number(v)}'
+            got = f'{_reg_name(target)} = {_number(v, _hex_wanted(text))}'
         results.append({'text': text, 'ok': ok, 'got': got})
     return results
 
@@ -324,6 +459,20 @@ _NOTES = {
                     "times; code in SRAM or a flash-cache hit; OS calls not counted. A program "
                     "flashed to a Pico takes longer as a whole (putchar goes over USB, flash "
                     "can miss its cache): only the Testing window compares cycles on a board."),
+}
+
+# The same notes in plainer words for Level 1, where .text, literal pools and
+# the datapath have not come up yet (the GUI picks these at Level 1).
+_BASIC_NOTES = {
+    'own': ('Only your own code counts: bl putchar is one of your instructions, but the code '
+            'inside putchar is not.'),
+    'size': ("Size is how many bytes your program's instructions (and the constants kept "
+             "with them) take up. Writing a loop out step by step (unrolling) runs fewer "
+             "instructions but takes more bytes."),
+    'datapath cycles': ("Datapath cycles are the clock cycles of the teaching CPU that you "
+                        "can step through one cycle at a time at Level 3."),
+    'pico cycles': ("Pico cycles are how many clock cycles the real Pico's CPU would take "
+                    "to run your code."),
 }
 
 NO_INPUT = ("Stretch goals don't apply: this program read input, so its count changes "
@@ -367,7 +516,8 @@ def stretch(challenge, results, counts=None):
     `results` are run()'s results (None until the program has halted
     normally) and `counts` measure()'s (without them the goals stay unscored).
     Returns {'state', 'head', 'goals': [{'text', 'goal', 'ok', 'got',
-    'line'}], 'notes'}: state 'waiting' (not finished yet), 'expect' (an
+    'line'}], 'notes', 'basic_notes'} (basic_notes: the notes in plainer
+    words, for Level 1): state 'waiting' (not finished yet), 'expect' (an
     Expect line has not passed), 'input' (the run read input: not scored)
     or 'scored' (ok True / False per goal; otherwise ok is None)."""
     goals = (challenge or {}).get('stretch') or []
@@ -378,21 +528,20 @@ def stretch(challenge, results, counts=None):
     for text, (kind, limit) in goals:
         out.append({'text': text, 'goal': _GOAL_WORDS[kind][0].format(n=limit),
                     'ok': None, 'got': '', 'line': ''})
-    notes = []
-    if set(kinds) - {'size'}:
-        notes.append(_NOTES['own'])
-    notes += [_NOTES[k] for k in dict.fromkeys(kinds) if k in _NOTES]
+    keys = (['own'] if set(kinds) - {'size'} else []) + [k for k in dict.fromkeys(kinds) if k in _NOTES]
+    notes = [_NOTES[k] for k in keys]
+    basic = [_BASIC_NOTES[k] for k in keys]
     if results is None or counts is None or not all(r['ok'] for r in results):
         state = 'expect' if results is not None and not all(r['ok'] for r in results) else 'waiting'
-        head = ('Stretch goals, scored once every Expect line passes: ' +
+        head = ('Stretch goals, scored once the challenge passes: ' +
                 '; '.join(g['goal'] for g in out) + '.')
         for g in out:
             g['line'] = f"· Stretch: {g['goal']} (not scored yet)"
-        return {'state': state, 'head': head, 'goals': out, 'notes': notes}
+        return {'state': state, 'head': head, 'goals': out, 'notes': notes, 'basic_notes': basic}
     if counts.get('input'):
         for g in out:
             g['line'] = f"· Stretch: {g['goal']} (not scored: {counts['input']})"
-        return {'state': 'input', 'head': NO_INPUT, 'goals': out, 'notes': []}
+        return {'state': 'input', 'head': NO_INPUT, 'goals': out, 'notes': [], 'basic_notes': []}
     for g, (text, (kind, limit)) in zip(out, goals):
         v = counts[kind]
         g['ok'] = v <= limit
@@ -403,4 +552,4 @@ def stretch(challenge, results, counts=None):
         g['line'] = f"{'✓' if g['ok'] else '✗'} Stretch: {g['goal']}: {g['got']}{over}."
     measures = [_GOAL_WORDS[k][2].format(v=counts[k]) for k in dict.fromkeys(kinds)]
     head = 'Done ✓ — ' + ', '.join(measures) + '.'
-    return {'state': 'scored', 'head': head, 'goals': out, 'notes': notes}
+    return {'state': 'scored', 'head': head, 'goals': out, 'notes': notes, 'basic_notes': basic}

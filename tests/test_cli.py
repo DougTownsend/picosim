@@ -24,6 +24,16 @@ from picosim import sim, loader
 from picosim.loader import load_program, LoadError
 
 
+def _read(path, mode='r'):
+    with open(path, mode) as f:
+        return f.read()
+
+
+def _write(path, text):
+    with open(path, 'w') as f:
+        f.write(text)
+
+
 class _BuildDir(unittest.TestCase):
     """Every test builds into its own private folder."""
 
@@ -66,6 +76,37 @@ class FirstLessonTest(_BuildDir):
         self.assertIn("r0 = 0x00000048 = 72 = 'H'", r.stdout)
 
 
+class ChallengeAtLoadTest(_BuildDir):
+    def test_a_bad_stretch_line_is_reported_at_load_and_reload(self):
+        p = self.copy('02_add.s')
+        src = _read(p)
+        _write(p, src.replace('@ Expect', '@ Stretch: fast please\n@ Expect', 1))
+        s = self.session(p)
+        self.assertIn('the challenge cannot be checked', self.said(s.warn_challenge))
+        self.assertIn('the challenge cannot be checked', self.said(s.reload))
+        _write(p, src)
+        self.assertNotIn('cannot be checked', self.said(s.reload))
+
+
+class LookingIsNotReadingTest(_BuildDir):
+    def test_x_on_timer_and_uart_changes_nothing(self):
+        # x on TIMELR or UART0's data register must not count as the
+        # program's input, move the TIMEHR latch, or take a typed key
+        s = self.session(os.path.join(EX, '01_hello.s'))
+        cpu = s.prog.cpu
+        keys = [ord('k')]
+        cpu.uart.rx = lambda peek=False: (keys[0] if peek else keys.pop(0)) if keys else None
+        cpu.uart.cr = 0x301                      # UARTEN, TXE, RXE: DR hands out typed keys
+        cpu.timer._hr = 0x1234
+        before = (cpu.timer.reads, cpu.uart.reads)
+        self.said(s.command, 'x', ['x', '0x4005400C', '1'])     # TIMELR
+        out = self.said(s.command, 'x', ['x', '0x40034000', '1'])   # UART0 DR
+        self.assertIn('(107)', out)              # it shows the waiting key ...
+        self.assertEqual(keys, [ord('k')])       # ... and leaves it for the program
+        self.assertEqual((cpu.timer.reads, cpu.uart.reads), before)
+        self.assertEqual(cpu.timer._hr, 0x1234)
+
+
 class DataLabelTest(_BuildDir):
     def test_memory_lesson_by_label(self):
         s = self.session(os.path.join(EX, '04_memory.s'))
@@ -77,14 +118,14 @@ class DataLabelTest(_BuildDir):
         self.assertIn('(100)', self.said(s.command, 'x', ['x', 'total', '1']))
 
     def _edit(self, store_reg):
-        src = open(os.path.join(EX, '04_memory.s')).read()
+        src = _read(os.path.join(EX, '04_memory.s'))
         src = src.replace('.word   10, 20, 30, 40', '.word   10, 20, 30, 40, 50')
         self.assertIn('.word   10, 20, 30, 40, 50', src)
         src = src.replace('movs    r3, #4', 'movs    r3, #5')
         if store_reg != 'r2':
             src = src.replace('str     r2, [r1]', f'str     {store_reg}, [r1]')
         p = os.path.join(self.tmp, f'five_{store_reg}.s')
-        open(p, 'w').write(src)
+        _write(p, src)
         s = self.session(p)
         self.said(s.execute)
         return s
@@ -119,9 +160,9 @@ class CheckCommandTest(_BuildDir):
         out = self.said(s.check)
         self.assertIn('FAIL', out)                       # the stock program prints Hi!, not Hey!
         self.assertIn('it printed "Hi!\\n"', out)
-        src = open(p).read().replace("movs    r0, #'i'", "movs    r0, #'e'\n        bl      putchar\n"
+        src = _read(p).replace("movs    r0, #'i'", "movs    r0, #'e'\n        bl      putchar\n"
                                      "        movs    r0, #'y'")
-        open(p, 'w').write(src)
+        _write(p, src)
         self.said(s.reload)
         self.said(s.execute)
         self.assertIn('Challenge passed', self.said(s.check))
@@ -173,7 +214,7 @@ class BatchOutputTest(_BuildDir):
 
     def test_fault_exit_and_stderr(self):
         p = os.path.join(self.tmp, 'bad.s')
-        open(p, 'w').write('.syntax unified\n.thumb\nmain:\n ldr r0, =0x20000001\n ldr r1, [r0]\n bx lr\n')
+        _write(p, '.syntax unified\n.thumb\nmain:\n ldr r0, =0x20000001\n ldr r1, [r0]\n bx lr\n')
         r = self.cli('-q', '--run', p)
         self.assertEqual((r.returncode, r.stdout), (1, ''))
         self.assertIn('ERROR', r.stderr)
@@ -213,7 +254,7 @@ class CtrlCTest(_BuildDir):
 
     def test_batch_run_stops_with_130(self):
         p = os.path.join(self.tmp, 'forever.s')
-        open(p, 'w').write('.syntax unified\n.thumb\nmain:\nspin:\n b spin\n')
+        _write(p, '.syntax unified\n.thumb\nmain:\nspin:\n b spin\n')
         proc = subprocess.Popen([sys.executable, '-m', 'picosim.sim', '-q', '--run', p],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 env=self.env, cwd=self.tmp)
@@ -241,15 +282,15 @@ class ResetReloadTest(_BuildDir):
         p = self.copy('01_hello.s', 'hello.s')
         s = self.session(p)
         self.said(s.command, 'b', ['b', 'main'])
-        src = open(p).read()
-        open(p, 'w').write(src.replace("#'H'", "#'J'"))
+        src = _read(p)
+        _write(p, src.replace("#'H'", "#'J'"))
         out = self.said(s.reload)
         self.assertIn('Rebuilt', out)
         self.assertIn('Breakpoints kept: main', out)
         out = self.said(s.execute) + self.said(s.execute)     # to main, then to the end
         self.assertIn('Ji!', out)
         good = s.prog
-        open(p, 'w').write(src.replace('movs    r0, #\'H\'', 'movs    r0, #\'Hello\''))
+        _write(p, src.replace('movs    r0, #\'H\'', 'movs    r0, #\'Hello\''))
         out = self.said(s.reload)
         self.assertIn('did not build', out)
         self.assertIn(s.loaded_at, out)
@@ -259,8 +300,8 @@ class ResetReloadTest(_BuildDir):
         p = self.copy('03_count_loop.s', 'count.s')
         s = self.session(p)
         self.said(s.command, 'b', ['b', 'loop'])
-        src = open(p).read()
-        open(p, 'w').write(src.replace('loop', 'again'))
+        src = _read(p)
+        _write(p, src.replace('loop', 'again'))
         out = self.said(s.reload)
         self.assertIn('Removed', out)
         self.assertIn('loop', out)
@@ -296,14 +337,14 @@ class PrivateBuildTest(_BuildDir):
     def test_timeout_stops_the_build_and_keeps_the_last_good_one(self):
         p = self.copy('01_hello.s')
         prog = load_program(p)
-        before = open(prog.elf, 'rb').read()
+        before = _read(prog.elf, 'rb')
         with mock.patch.object(sim, 'BUILD_TIMEOUT', 0.001), \
                 mock.patch.object(sim, '_run_bounded',
                                   side_effect=subprocess.TimeoutExpired('gcc', 0.001)):
             ok, msg = sim.assemble(p, prog.elf, os.path.join(ROOT, 'picosim', 'link.ld'))
         self.assertFalse(ok)
         self.assertIn('was stopped', msg)
-        self.assertEqual(open(prog.elf, 'rb').read(), before)
+        self.assertEqual(_read(prog.elf, 'rb'), before)
         self.assertEqual([f for f in os.listdir(os.path.dirname(prog.elf)) if f.endswith('.tmp')], [])
 
     def test_a_real_timeout_kills_the_child(self):
@@ -318,12 +359,12 @@ class PrivateBuildTest(_BuildDir):
     def test_failed_build_keeps_the_previous_elf(self):
         p = self.copy('01_hello.s')
         prog = load_program(p)
-        before = open(prog.elf, 'rb').read()
+        before = _read(prog.elf, 'rb')
         with open(p, 'a') as f:
             f.write('\n        notaninstruction r0\n')
         with self.assertRaises(LoadError):
             load_program(p)
-        self.assertEqual(open(prog.elf, 'rb').read(), before)
+        self.assertEqual(_read(prog.elf, 'rb'), before)
 
 
 if __name__ == '__main__':

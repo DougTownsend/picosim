@@ -131,8 +131,8 @@ class CoreZeroUnchangedTest(unittest.TestCase):
         c.set_reg(13, c0.get_reg(13))
         c.set_reg(14, c0.get_reg(14))
         c.pc = c0.pc
-        c.peripheral_read = cpu.system.bus.peripheral_read
-        c.peripheral_write = cpu.system.bus.peripheral_write
+        c.peripheral_read = cpu.bus.peripheral_read
+        c.peripheral_write = cpu.bus.peripheral_write
         return c
 
     def _snapshot(self, c):

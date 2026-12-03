@@ -92,7 +92,7 @@ func _ready() -> void:
 		phase_chips[p] = chip
 
 	list = ItemList.new()
-	list.tooltip_text = "This instruction's clock cycles so far: click one to see it on the diagram"
+	list.tooltip_text = "This instruction's clock cycles so far, numbered from 0 as in Chapter 7: click one to see it on the diagram"
 	list.custom_minimum_size.y = 110
 	list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	list.size_flags_stretch_ratio = 0.8
@@ -222,15 +222,16 @@ func update_state(st: Dictionary) -> void:
 	if history.size() > 0:
 		var a := int(history[0]["insn_addr"])
 		insn_label.text = "%08X:  %s" % [a, _asm_at(a)]
-		progress_label.text = ("cycle %d of %d" % [selected + 1, total] if total > 0 else "cycle %d (the total is known after DECODE)" % (selected + 1)) if st["in_insn"] \
-			else "done in %d cycles — next insn at %08X" % [history.size(), int(st["pc"])]
+		# cycles are numbered from 0, as in Chapter 7 and Explain
+		progress_label.text = ("cycle %d (it runs cycles 0–%d)" % [selected, total - 1] if total > 0 else "cycle %d (the total is known after FETCH_IR)" % selected) if st["in_insn"] \
+			else "done in %d cycles (0–%d), next instruction at %08X" % [history.size(), history.size() - 1, int(st["pc"])]
 		if st.get("fault") != null and not st["in_insn"]:
-			progress_label.text = "CPU fault in cycle %d — see the console" % (history.size() + 1)
+			progress_label.text = "CPU fault in cycle %d: see the console" % history.size()
 	else:
 		insn_label.text = "%08X:  %s" % [int(st["pc"]), _asm_at(int(st["pc"]))]
-		progress_label.text = "not started — press Step cycle (F11)"
+		progress_label.text = "not started: press Step cycle, key C (F11)"
 		if st.get("fault") != null:
-			progress_label.text = "CPU fault — see the console"
+			progress_label.text = "CPU fault: see the console"
 	_show_selected()
 
 
