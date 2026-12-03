@@ -175,9 +175,9 @@ class FaultTest(unittest.TestCase):
     def test_not_simulated(self):
         """Where the Pico has something picosim does not simulate: the stop
         says it is picosim's limit, and never that the Pico would fault."""
-        for body, words in [("ldr r1, =0x40054028\nldr r0, [r1]\nbx lr", "reads from 0x40054028"),
+        for body, words in [("ldr r1, =0x40050000\nldr r0, [r1]\nbx lr", "reads from 0x40050000"),
                             ("ldr r1, =0x13000000\nldr r0, [r1]\nbx lr", "XIP cache"),
-                            ("ldr r1, =0xE000E010\nldr r0, [r1]\nbx lr", "SysTick"),
+                            ("ldr r1, =0xE000EDF0\nldr r0, [r1]\nbx lr", "debug"),
                             ("ldr r1, =0xD0000060\nldr r0, [r1]\nbx lr", "divider")]:
             with self.subTest(body=body.splitlines()[0]), ProgramFile(body) as path:
                 cpu = load_program(path).cpu
@@ -502,12 +502,14 @@ class DisassemblyTest(unittest.TestCase):
 
 class ServerRobustnessTest(unittest.TestCase):
     def test_bad_svc_at_full_speed(self):
+        # an SVC in the program is the SVCall exception (Stage 4): with no
+        # isr_svcall the run stops and says which handler is missing
         with ProgramFile("svc #9\nbx lr") as path:
             c = start(path)
             c.until(lambda m: m['type'] == 'state' and m.get('loaded'))
             c.send(cmd='run', cps=0)
             m, _ = c.until(lambda m: m['type'] == 'error')
-            self.assertIn('Unknown SVC #9', m['message'])
+            self.assertIn('isr_svcall', m['message'])
             st, _ = c.until(lambda m: m['type'] == 'state' and not m['running'])
             self.assertIsNotNone(st['fault'])
             self.assertEqual(st['pc'], st['insn_addr'])
@@ -521,7 +523,9 @@ class ServerRobustnessTest(unittest.TestCase):
             c.until(lambda m: m['type'] == 'state' and m.get('loaded'))
             c.s.sendall(b'[1, 2]\n"text"\nnot json\n{"cmd": "nosuch"}\n')
             c.send(cmd='run', cps=0)
-            m, _ = c.until(lambda m: m['type'] == 'error' and 'not all inside' in m['message'])
+            # the bad lines are ignored and the run goes on to the SVC, which is
+            # now the SVCall exception (no isr_svcall: the run stops, saying so)
+            m, _ = c.until(lambda m: m['type'] == 'error' and 'isr_svcall' in m['message'])
             c.send(cmd='state')
             c.until(lambda m: m['type'] == 'state')
 
@@ -559,6 +563,9 @@ class StateDocsTest(unittest.TestCase):
         import re
         core = open(os.path.join(ROOT, 'picosim', 'picosim_core.cpp')).read()
         used = set(re.findall(r'add\("([A-Z0-9_]+)"', core))
+        # the exception sequences' per-register states share one entry per family
+        if 'std::string("STACK_")' in core:
+            used |= {'STACK', 'STACK_WRITE', 'UNSTACK', 'UNSTACK_LOAD'}
         info = open(os.path.join(ROOT, 'gui', 'scripts', 'state_info.gd')).read()
         order = re.search(r'const ORDER := \[(.*?)\]', info, re.S).group(1)
         documented = set(re.findall(r'"([A-Z0-9_]+)"', order))

@@ -7,16 +7,16 @@
    "cpuid": "0x410CC601",
    "rom_version": 3
   },
-  "date": "2026-11-12 15:52:46",
+  "date": "2026-11-21 12:48:28",
   "openocd": "Open On-Chip Debugger 0.12.0",
   "swd_khz": 5000,
   "picosim": {
-   "commit": "06a9f61f3461da1f688d92dfa9fb72869b1616ec",
+   "commit": "2a7b32f80d11ad6479c841140be015f3df451358",
    "dirty": true
   },
   "agent": "ddc1370363c94c44fa27ca70211ce320015137ad",
   "campaign": "E",
-  "run_id": "20261112-155239",
+  "run_id": "20261121-124822",
   "runs": 1,
   "agreed": null,
   "target": "openocd",
@@ -25,15 +25,24 @@
  "facts": [
   {
    "id": "fuzz.blocks",
-   "value": 86000,
+   "value": 96000,
    "source": "measured"
   },
   {
    "id": "fuzz.differences",
    "value": 0,
    "source": "measured"
+  },
+  {
+   "id": "fuzz.address_edges.cases",
+   "value": 640,
+   "source": "measured"
   }
  ],
  "differences": [],
- "rounds": 86
+ "rounds": 96,
+ "address_edges": {
+  "cases": 640,
+  "differences": 0
+ }
 }

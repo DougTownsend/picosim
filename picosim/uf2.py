@@ -385,6 +385,49 @@ def _mounted_pico_volume():
     return None
 
 
+PICO2_MESSAGE = ("This board is an RP2350 (a Pico 2 or Pico 2 W), not an RP2040. picosim simulates the "
+                 "RP2040 (Pico, Pico W) and builds the program for it, so it was not flashed. The RP2350 "
+                 "has a different memory map and different cores (Cortex-M33 or Hazard3). Use a Pico or "
+                 "Pico W.")
+
+
+def chip_of(text):
+    """'RP2040', 'RP2350' or None from picotool's output or INFO_UF2.TXT."""
+    t = text.upper()
+    if 'RP2350' in t:
+        return 'RP2350'
+    if 'RP2040' in t or 'RPI-RP2' in t:
+        return 'RP2040'
+    return None
+
+
+def board_chip(picotool=None, volume=None):
+    """Which chip the connected board has, before anything is written:
+    from `picotool info -d` (which can reboot a running board into BOOTSEL
+    and back, as `load -f` does), else from the BOOTSEL volume's
+    INFO_UF2.TXT.  None when it cannot tell."""
+    if picotool:
+        try:
+            r = subprocess.run([picotool, "info", "-d", "-f"], capture_output=True, text=True,
+                               timeout=15, check=False)
+            chip = chip_of(r.stdout + r.stderr)
+            if chip:
+                return chip
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    vols = [volume] if volume else []
+    vols += [v for v in ("/Volumes/RP2350", "/media/RP2350", "/run/media/RP2350") if os.path.isdir(v)]
+    for v in vols:
+        try:
+            with open(os.path.join(v, "INFO_UF2.TXT"), errors="replace") as f:
+                chip = chip_of(f.read())
+            if chip:
+                return chip
+        except OSError:
+            pass
+    return None
+
+
 def flash_uf2(s_file):
     """Build *s_file* and upload its UF2 image to a connected Pico."""
     s_file = os.path.abspath(s_file)
@@ -393,6 +436,9 @@ def flash_uf2(s_file):
 
     uf2_file = os.path.splitext(s_file)[0] + ".uf2"
     picotool = shutil.which("picotool")
+    if board_chip(picotool, _mounted_pico_volume()) == 'RP2350':
+        print("Error: " + PICO2_MESSAGE, file=sys.stderr)
+        return False
     if picotool:
         print("Uploading with picotool...")
         try:

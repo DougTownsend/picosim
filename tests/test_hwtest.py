@@ -13,6 +13,7 @@ import unittest
 
 from picosim.hwtest import image as img
 from picosim.hwtest import suite
+from picosim.hwtest.lockstep import TestError
 from picosim.hwtest.lockstep import Lockstep, SimSide
 from picosim.hwtest.bench import (Bench, calibrate, calibrate_calls, uses_bench, PREDICTED_OVERHEAD,
                                   PREDICTED_CALL_OVERHEAD, STRETCH_MAX)
@@ -123,6 +124,12 @@ class StandInTest(unittest.TestCase):
 
     def test_examples_are_identical(self):
         for p in sorted(glob.glob(os.path.join(EX, '*.s'))):
+            with open(p) as f:
+                if '.global isr_' in f.read():
+                    # interrupt-driven: Testing refuses it, saying why (not traced yet)
+                    with self.assertRaises(TestError):
+                        Lockstep(self.t, p, 'hi\n', max_steps=800).run()
+                    continue
             s = Lockstep(self.t, p, 'hi\n', max_steps=800).run()
             # a program that never ends (Blink) agrees as far as the cap: bounded, not identical
             want = 'bounded' if s['end'] == 'limit' else 'identical'

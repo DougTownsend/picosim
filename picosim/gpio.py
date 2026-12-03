@@ -27,8 +27,8 @@ One pin, as the RP2040 builds it (datasheet §2.19, IO_BANK0 STATUS names):
            -> CTRL.INOVER -> INTOPERI = what GPIO_IN reads
   irq:     INTR's level and edge bits follow CTRL.IRQOVER applied to
            INFROMPAD (measured: INOVER does not reach INTR, IRQOVER does);
-           PROCn_INTS = (INTR | PROCn_INTF) & PROCn_INTE.  Nothing interrupts
-           the core yet (Stage 4); a program can poll the bits.
+           PROCn_INTS = (INTR | PROCn_INTF) & PROCn_INTE.  PROC0_INTS drives
+           IO_IRQ_BANK0 (IRQ 13) to core 0's NVIC (irq_lines).
 
 Time (GPIO.clock: the core's live RP2040 cycle count, CPUCore.m0_cycles):
   a pull change moves the pin PULL_RISE_CYCLES / PULL_FALL_CYCLES after the
@@ -163,6 +163,7 @@ class GPIO(MemoryBlock):
         # program that waits for RESET_DONE works in both places.
         out = (1 << 5) | (1 << 8)
         self._resets = 0x01FFFFFF & ~out
+        self.on_change = None               # called after a pin changes from outside (cpu.CPU: IRQs)
         self._resets_done = out
 
     def copy_from(self, other):
@@ -552,6 +553,40 @@ class GPIO(MemoryBlock):
             raise ValueError(f"GP{pin} is configured as an output")
         self._ext[pin] = None if value is None else bool(value)
         self._update()
+        if self.on_change:
+            self.on_change()
+
+    # ── the interrupt line ────────────────────────────────────────────────────
+    irq = True
+
+    def irq_lines(self):
+        """IO_IRQ_BANK0 (IRQ 13) while any pin's PROC0_INTS bit is set
+        (core 0's; PROC1_INTS is core 1's line, for Stage 5)."""
+        inte, intf = self._int['proc0']
+        if not any(inte):
+            return 0
+        self._advance(self.clock())
+        for i in range(NUM_PINS):
+            if self._ints('proc0', i):
+                return 1 << 13
+        return 0
+
+    def advance(self, now):
+        self._advance(now)
+
+    def next_event(self, now):
+        """When a pin still on its way (a pull) next changes: its INTR edge
+        can raise IO_IRQ_BANK0, and a sleeping core's time moves on to it."""
+        nxt = (1 << 64) - 1
+        for i in self._moving:
+            for when, _ in self._hist[i]:
+                if when > now:
+                    nxt = min(nxt, when)
+                    break
+        return nxt
+
+    def funcsel(self, pin):
+        return self._ctrl[pin] & 0x1F
 
     # ── display ───────────────────────────────────────────────────────────────
 

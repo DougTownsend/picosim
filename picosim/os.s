@@ -89,3 +89,17 @@ bench_start:
 .type   bench_stop, %function
 bench_stop:
     bx   lr
+
+/* ── Default exception handler ─────────────────────────────────────────────── */
+
+/*
+ * The vector table (in ROM at 0x00000000, built by the loader: memmap.py)
+ * points every exception the program has no isr_ handler for here.  picosim
+ * stops before running it and names the missing handler (it comes last
+ * in this file so every other OS label keeps os_hw.s's offsets); on a Pico the
+ * SDK's default handler stops at a breakpoint like this one.
+ */
+.global isr_unhandled
+.type   isr_unhandled, %function
+isr_unhandled:
+    bkpt #0

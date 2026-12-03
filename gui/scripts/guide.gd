@@ -545,6 +545,8 @@ func _add_topics() -> void:
 
 	_topic("gpio", "GPIO: controlling pins", _gpio())
 
+	_topic("interrupts", "Interrupts, timers and UART", _interrupts(), 3)
+
 	_topic("examples2", "Level 2 examples", _examples2())
 
 	_section("The main window")
@@ -1632,6 +1634,44 @@ func _reading_paths() -> String:
 	return t
 
 
+# ── interrupts, SysTick, TIMER, UART (Stage 4) ──────────────────────────────
+
+## "Interrupts, timers and UART".
+func _interrupts() -> String:
+	var t := _h("Interrupts, timers and UART")
+	t += "Polling asks a device again and again whether it needs attention. An [b]interrupt[/b] lets the device tell the processor instead: when it happens, the processor finishes the instruction it is running, saves its registers, and runs a [b]handler[/b], an ordinary function. When the handler returns, the program goes on exactly where it was. The examples [b]SysTick interrupts[/b] and [b]Timer alarm blink[/b] show it step by step.\n"
+	t += _sub("Writing a handler")
+	t += "Give it the Pico SDK's name, make it [code].global[/code] and put [code].thumb_func[/code] before it. picosim puts its address in the vector table, as the SDK does on a Pico:\n"
+	t += "[code]        .global isr_systick\n        .thumb_func\nisr_systick:\n        @ ... the work ...\n        bx      lr          @ returns from the exception[/code]\n"
+	t += _grid(["Handler", "Runs when"], [
+		["[code]isr_systick[/code]", "SysTick counts down to 0 (exception 15)"],
+		["[code]isr_irq0[/code] … [code]isr_irq3[/code]", "a TIMER alarm fires (TIMER_IRQ_0-3)"],
+		["[code]isr_irq13[/code]", "a GPIO pin interrupt (IO_IRQ_BANK0)"],
+		["[code]isr_irq20[/code]", "UART0 (UART0_IRQ)"],
+		["[code]isr_pendsv[/code], [code]isr_svcall[/code]", "PendSV is pended (ICSR), or the program runs [code]svc[/code]"],
+	], 1)
+	t += "An interrupt with no handler stops the program and names the handler it needs.\n"
+	t += _sub("What happens on entry and return")
+	t += "Entry saves 8 registers on the stack (R0-R3, R12, LR, the return address, xPSR), reads the handler's address from the vector table at [code]VTOR + 4 × number[/code], and puts an [b]EXC_RETURN[/b] value such as [code]0xFFFFFFF9[/code] in LR. At Level 3 these are states of their own in the cycle view (EXCEPTION_CHECK, STACK_R0 …, VECTOR_READ, LOAD_HANDLER_PC). A [code]bx lr[/code] in the handler sees EXC_RETURN and puts everything back (the UNSTACK states). On the RP2040 entry takes 12 clock cycles and the return 13, as measured on a Pico.\n"
+	t += "The registers panel says whether the processor is in [b]Thread mode[/b] (your program) or [b]Handler mode[/b] (a handler), which stack pointer SP is ([b]MSP[/b], or [b]PSP[/b] when CONTROL.SPSEL = 1 in Thread mode), and what is pending.\n"
+	t += _sub("Turning interrupts on")
+	t += _grid(["Source", "To make it interrupt"], [
+		["SysTick", "RVR ([code]0xE000E014[/code]) = cycles − 1, CVR ([code]0xE000E018[/code]) = 0, CSR ([code]0xE000E010[/code]) = 7"],
+		["TIMER alarm n", "TIMER INTE bit n, NVIC_ISER ([code]0xE000E100[/code]) bit n, then write the time to ALARMn"],
+		["GPIO pin", "the pin's bits in PROC0_INTE (edge or level), NVIC_ISER bit 13"],
+		["UART0", "UARTIMSC (RX bit 4), NVIC_ISER bit 20"],
+	], 1)
+	t += "[code]cpsid i[/code] holds all of them back (PRIMASK); [code]cpsie i[/code] lets them in again. A handler for a TIMER, GPIO or UART interrupt must clear the cause in the device (TIMER INTR, GPIO INTR), or it runs again at once.\n"
+	t += _sub("WFI: sleeping until an interrupt")
+	t += "[code]wfi[/code] stops the core until an interrupt is pending. picosim jumps straight to that moment, so a program that sleeps between timer alarms runs in simulated time at the Pico's speed. If nothing could ever wake it (nothing enabled), [code]wfi[/code] goes straight on, as the Pico does when the SDK's own interrupts wake it.\n"
+	t += _sub("The TIMER")
+	t += "TIMERAWL ([code]0x40054028[/code]) counts microseconds: one every 125 clock cycles of the 125 MHz Pico. Because picosim counts the Pico's own cycles, a delay that waits on the TIMER takes the same time in picosim and on the board. Reading TIMELR then TIMEHR gives all 64 bits safely.\n"
+	t += _sub("UART0")
+	t += "Set the baud rate (UARTIBRD = 67, UARTFBRD = 52 for 115200 baud), the format (UARTLCR_H = 0x70) and turn it on (UARTCR = 0x301); set GP0's function to 2 (UART). A byte written to UARTDR ([code]0x40034000[/code]) appears in the console. [b]On a real Pico this is pins GP0 and GP1, not the USB console[/b] that putchar uses: you need a USB-serial adapter on GP0 to see it. In picosim, keys typed in the console reach UART RX too.\n"
+	t += _note("Not simulated", "Unprivileged mode (CONTROL bit 0) is stored but not enforced, the MPU's protection is not simulated, and an interrupt waits for the end of an LDM, STM, PUSH or POP (the chip abandons and restarts them).")
+	return t
+
+
 # ── level 2 pages: memory and I/O ───────────────────────────────────────────
 
 ## "Memory and addresses".
@@ -1663,11 +1703,15 @@ func _memmap() -> String:
 		["… up to [code]0x20041FFF[/code]", "Free SRAM. The stack starts at the top and grows [i]down[/i] towards your variables."],
 		["[code]0x20042000[/code]", "SP's starting value: just past the end of SRAM. The first [code]push[/code] stores below it."],
 		["[code]0x21000000[/code] – [code]0x2103FFFF[/code]", "The first 256 KB of SRAM again, as on the RP2040: its four 64 KB banks one after another, where [code]0x20000000[/code] takes them a word at a time from each in turn. Rarely used."],
+		["[code]0x00000000[/code]", "[b]ROM[/b]: in picosim it holds the [b]vector table[/b], the handlers' addresses (see " + _link("interrupts", "Interrupts") + ")."],
 		["[code]0x4000C000[/code]", "RESETS (see " + _link("gpio", "GPIO") + ")."],
+		["[code]0x40034000[/code]", "UART0: a serial port on pins GP0 and GP1."],
+		["[code]0x40054000[/code]", "TIMER: counts microseconds; four alarms."],
 		["[code]0x40014000[/code]", "IO_BANK0: which part of the chip controls each pin."],
 		["[code]0x4001C000[/code]", "PADS_BANK0: each pin's pull-up and pull-down resistors."],
 		["[code]0xD0000000[/code]", "SIO: set, clear and read the pins."],
-		["anything else", "Reading or writing it stops the program. Where the Pico has nothing either, it is a [b]bus fault[/b] (a HardFault on the Pico). Where the Pico has a part picosim does not simulate (a timer, a UART, SysTick…), the stop says [b]Not simulated[/b]: a limit of picosim, not a mistake in your program."],
+		["[code]0xE000E000[/code]", "The Cortex-M0+'s own registers: SysTick, the NVIC (interrupt enables) and the SCB."],
+		["anything else", "Reading or writing it stops the program. Where the Pico has nothing either, it is a [b]bus fault[/b] (a HardFault on the Pico). Where the Pico has a part picosim does not simulate (PWM, SPI, I2C, the ADC…), the stop says [b]Not simulated[/b]: a limit of picosim, not a mistake in your program."],
 	], 1)
 	t += _sub("Variables go in .data, not next to the code")
 	t += "Flash holds the program, and a running program cannot write flash: a [code]str[/code] to an address in flash (or in ROM) stops the program with a [b]Write to read-only memory[/b] fault, at the store. On a real Pico the store would simply not change the value, which is harder to find. So a number your program changes must not sit among the instructions:\n"

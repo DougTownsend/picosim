@@ -6,6 +6,7 @@ what the core really does: the register a field names is the one DR, SR1 or
 SR2 selects in that instruction's cycles, and an immediate is the value
 IMM / OFFSET (components.ImmExtract) puts on SR2MUX or ADDR2MUX."""
 
+from picosim.datapath_model import is_exception_state
 import glob
 import os
 import re
@@ -240,7 +241,8 @@ class LinkedToTheMachineTest(unittest.TestCase):
         for pc, pre, cycles in w._instructions(False):
             dp = cycles[-1]['post']['datapath']
             ir, ir2 = dp['IR'], dp['IR2']
-            sig = [s for cy in cycles for s in cy['info']['signals']]
+            sig = [s for cy in cycles if not is_exception_state(cy['info']['state'])
+                   for s in cy['info']['signals']]
             enc = encoding.split(ir, ir2, pc)
             self.check(enc, ir, ir2, sig, f"{os.path.basename(path)} {pc:08X} {w.prog.asm_map.get(pc)}")
             seen.add(enc['format'])

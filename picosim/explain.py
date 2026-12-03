@@ -69,9 +69,32 @@ STATE_NEXT = {
                                      "store"),
     'LINK': ("STORE RESULT", "save the return address in LR"),
     'WRITEBACK': ("STORE RESULT", "move SP past the words that were pushed or popped"),
-    'SVC_CALL': ("EXECUTE", "call the built-in OS"),
+    'SVC_CALL': ("EXECUTE", "call the built-in OS (putchar, getchar), or make SVCall pending"),
     'HALT': ("EXECUTE", "stop the processor"),
+    'EXCEPTION_CHECK': ("EXCEPTION", "accept the pending exception: the interrupted code stops here"),
+    'EXC_ENTRY_SP': ("EXCEPTION", "make room on the stack for the 8 saved registers"),
+    'VECTOR_ADDRESS': ("EXCEPTION", "find the handler's entry in the vector table"),
+    'VECTOR_READ': ("EXCEPTION", "read the handler's address from the vector table"),
+    'LOAD_HANDLER_PC': ("EXCEPTION", "jump to the handler, with EXC_RETURN in LR"),
+    'EXC_RETURN_CHECK': ("EXCEPTION", "see that the PC got an EXC_RETURN value: return from the exception"),
+    'TAIL_CHAIN': ("EXCEPTION", "go straight into the next pending exception's handler"),
+    'RESUME': ("EXCEPTION", "put the saved PC and flags back: the interrupted code goes on"),
 }
+
+
+def _state_next(st):
+    """STATE_NEXT for a state, the per-register exception states included."""
+    if st in STATE_NEXT:
+        return STATE_NEXT[st]
+    if st.startswith('UNSTACK_'):
+        return ("EXCEPTION", "read the saved " + st[8:].replace('_LOAD', '') + " back"
+                + (" into its register" if st.endswith('_LOAD') else " from the stack frame"))
+    if st.startswith('STACK_'):
+        return ("EXCEPTION", ("write " if st.endswith('_WRITE') else "get ready to save ")
+                + st[6:].replace('_WRITE', '') + (" into the stack frame" if st.endswith('_WRITE') else ""))
+    if st == 'SLEEP':
+        return ("SLEEP", "wait (asleep) until an interrupt is pending")
+    return ('', 'run the next state')
 
 # One sentence about each instruction, for "How this instruction works".
 ABOUT = {
@@ -307,7 +330,7 @@ class Explainer:
             self._scratch_of = self.prog
         return self._scratch
 
-    def forecast(self, core, gpio, keys, whole_os_calls):
+    def forecast(self, core, gpio, keys, whole_os_calls, others=None):
         """Run the next instruction on a copy of the machine.  With
         `whole_os_calls` (Level 1) a BL into the OS runs the whole call, and
         a main that returns runs the OS's last instructions, as Step does."""
@@ -316,12 +339,19 @@ class Explainer:
         c.load_memory(core.get_memory(), SRAM_BASE)
         c.regs = list(core.regs)
         c.N, c.Z, c.C, c.V = core.N, core.Z, core.C, core.V
-        c.PRIMASK, c.CONTROL, c.PSP = core.PRIMASK, core.CONTROL, core.PSP
-        c.m0_cycles = core.m0_cycles          # the copy's GPIO runs on the same time
+        c.copy_exc_state(core)                # MSP/PSP, IPSR, NVIC, SysTick, and m0_cycles
         c.halted = False
         g = sp.cpu.gpio
         if g is not None and gpio is not None:
             g.copy_from(gpio)
+        for name in ('timer', 'uart'):        # the same time, alarms and FIFOs
+            mine, theirs = getattr(sp.cpu, name, None), getattr(others, name, None)
+            if mine is not None and theirs is not None:
+                mine.copy_from(theirs)
+        if getattr(sp.cpu, 'uart', None) is not None:
+            sp.cpu.uart.out = lambda text: out.append(text)
+            sp.cpu.uart.rx = lambda peek=False: None
+        sp.cpu._irq_update()
         out = []
         keys = list(keys)
 
@@ -908,7 +938,7 @@ class Explainer:
 
     def cycle_next(self, core):
         st = core.next_state()
-        phase, does = STATE_NEXT.get(st, ('', 'run the next state'))
+        phase, does = _state_next(st)
         k = core.cycle_index + 1
         n = core.insn_total
         of = f" of {n}" if n > 0 else ''
@@ -1120,6 +1150,6 @@ def build(srv):
     elif c.in_insn and not pipe:
         nxt = ex.cycle_next(c)
     else:
-        run = ex.forecast(c, srv.prog.cpu.gpio, srv.inp, srv.step_over_os and not pipe)
+        run = ex.forecast(c, srv.prog.cpu.gpio, srv.inp, srv.step_over_os and not pipe, srv.prog.cpu)
         nxt = ex.instruction_next(run, c)
     return {'kind': kind, 'now': now, 'next': nxt}

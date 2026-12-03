@@ -161,7 +161,8 @@ def run(case, lay, scratch_words, max_steps=None, code=None, lenient_bus=False):
     core.set_reg(13, psp)
     core.PSP = psp
     core.set_reg(14, m.to_sim(case['lr']))
-    core.CONTROL = 2 | (case['control'] & 1)
+    core.CONTROL = 2 | (case['control'] & 1)      # Thread mode on PSP, as the agent runs a case
+    core.MSP = m.to_sim(lay['MSP_TOP'])           # the agent's fresh main stack (agent.s capture)
     core.PRIMASK = case['primask'] & 1
     f = case['xpsr'] >> 28
     core.N, core.Z, core.C, core.V = bool(f & 8), bool(f & 4), bool(f & 2), bool(f & 1)

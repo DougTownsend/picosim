@@ -163,6 +163,13 @@ class Lockstep:
     def run(self):
         src = self.effective = effective(self.source)
         sim = self.sim = SimSide(src, self.input_text)
+        handlers = handler_names(sim.prog)
+        if handlers:
+            raise TestError(
+                f"{self.name} has interrupt handlers ({', '.join(handlers)}). Testing cannot trace those "
+                "step by step against the chip yet: an interrupt arrives at a time that single-stepping "
+                "changes, and the test image has no vector table for them. Run it on the board with Flash "
+                "instead (docs/stage4-board-checklist.md).")
         try:
             hwimg = self.hwimg = img.build(src, sim.prog)
         except img.ImageError as e:
@@ -460,6 +467,12 @@ class Lockstep:
 
 def fmt_flags(v):
     return _fmt_flags(v)
+
+
+def handler_names(prog):
+    """The isr_ handlers a program defines (the Pico SDK's names), sorted."""
+    names = getattr(prog, 'names', None) or {}
+    return sorted(n for n in names if n.startswith('isr_') and n != 'isr_unhandled')
 
 
 # ── verdicts ────────────────────────────────────────────────────────────────

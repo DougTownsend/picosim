@@ -18,11 +18,14 @@ import struct
 from ._picosim_core import System as _System
 from . import _picosim_core as _core_mod
 from . import timing
+from .timer import TimerInReset
+from .uart import UartInReset
 from .memmap import (STACK_TOP, SRAM_BASE, SRAM_END, FLASH_BASE, FLASH_END, ROM_END, fmt,
                      span)
 
 SIMULATED_IO = ("SIO GPIO registers (0xD0000000), IO_BANK0 (0x40014000), "
-                "PADS_BANK0 (0x4001C000) and RESETS (0x4000C000)")
+                "PADS_BANK0 (0x4001C000), RESETS (0x4000C000), TIMER (0x40054000), UART0 (0x40034000) "
+                "and the Cortex-M0+'s SysTick, NVIC and SCB (0xE000E000)")
 
 
 # Why the program stopped, as it bears on the same program on a real Pico
@@ -62,22 +65,29 @@ PICO_HAS = (
     (FLASH_END, 0x11000000, "still the 16 MB XIP flash window (the Pico's flash chip is 2 MB; "
                             "picosim's flash ends at 0x101FFFFF)"),
     (0x11000000, 0x14000000, "another view of the flash through the XIP cache (no-allocate or no-cache)"),
-    (0x14000000, 0x14004000, "the XIP cache's control registers (XIP_CTRL)"),
-    (0x18000000, 0x18004000, "the flash interface's registers (XIP_SSI)"),
-    (0x40000000, 0x40068000, "an APB peripheral's registers (clocks, UART, SPI, I2C, ADC, PWM, timer, "
-                             "watchdog, RTC and others)"),
-    (0x4006C000, 0x40070000, "the TBMAN registers"),
-    (0x50000000, 0x50004000, "the DMA controller's registers"),
-    (0x50100000, 0x50104000, "the USB controller's RAM (DPRAM)"),
-    (0x50110000, 0x50114000, "the USB controller's registers"),
-    (0x50200000, 0x50204000, "PIO0's registers"),
-    (0x50300000, 0x50304000, "PIO1's registers"),
-    (0x50400000, 0x50400010, "the XIP stream FIFO (XIP_AUX)"),
+    (0x14000000, 0x15000000, "the XIP cache's control registers (XIP_CTRL), repeated through the window "
+                             "(measured on a Pico: reads work up to 0x14FFFFFB)"),
+    (0x16000000, 0x18000000, "the XIP region past the cache's own memory, where reads worked on a Pico "
+                             "(measured; the datasheet lists nothing there)"),
+    (0x18000000, 0x20000000, "the flash interface's registers (XIP_SSI), repeated through the window "
+                             "(measured on a Pico)"),
+    (0x40000000, 0x40070000, "an APB peripheral's registers (clocks, UART1, SPI, I2C, ADC, PWM, "
+                             "watchdog, RTC, TBMAN and others; reads work through 0x4006FFFF, "
+                             "measured on a Pico)"),
+    (0x50000000, 0x50100000, "the DMA controller's registers (and their repeats, measured on a Pico)"),
+    (0x50100000, 0x50200000, "the USB controller's RAM and registers (and their repeats, measured on a Pico)"),
+    (0x50200000, 0x50300000, "PIO0's registers (and their repeats, measured on a Pico)"),
+    (0x50300000, 0x50400000, "PIO1's registers (and their repeats, measured on a Pico)"),
+    (0x50400000, 0x50500000, "the XIP stream FIFO (XIP_AUX) and its repeats"),
     (0xD0000000, 0xD0001000, "an SIO register picosim does not have (CPUID, the FIFOs, spinlocks, "
                              "the divider, the interpolators)"),
-    (0xE0000000, 0xE0100000, "the Cortex-M0+'s own registers (the PPB: SysTick, NVIC, SCB)"),
-    (0xE0100000, 0xE0101000, "the system region just past the PPB, where an access worked on a Pico "
-                             "(it read 0; measured at 0xE0100000 only)"),
+    (0xD0001000, 0xE0000000, "the SIO's registers again: they repeat through 0xDFFFFFFF (measured on a Pico)"),
+    (0xE0000000, 0xE0100000, "one of the Cortex-M0+'s own registers (the PPB) that picosim does not "
+                             "simulate: the debug registers (DHCSR, DEMCR, the breakpoint and watchpoint "
+                             "units) and the rest; picosim has SysTick, the NVIC, the SCB and the MPU's "
+                             "registers (not its protection)"),
+    (0xE0100000, 0xF0000000, "the system region past the PPB, where reads worked on a Pico "
+                             "(measured up to 0xEFFFFFFF)"),
 )
 # Where the RP2040 has nothing and a load or store HardFaults (datasheet 2.2;
 # each range checked at the addresses in hwfacts/memory_map.json "probes").
@@ -86,8 +96,8 @@ PICO_NOTHING = (
     (SRAM_END, 0x21000000),            # 0x20042000, 0x20080000
     (0x21040000, 0x40000000),          # 0x21040000, 0x30000000
     (0x40070000, 0x50000000),          # 0x40070000
-    (0x60000000, 0xD0000000),          # 0x60000000, 0xA0000000
-    (0xFFFFFFFC, 0x100000000),         # 0xFFFFFFFC
+    (0x50500000, 0xD0000000),          # 0x50500000, 0x60000000, 0xA0000000 (the sweep)
+    (0xF0000000, 0x100000000),         # 0xF0000000-0xFFFFFFFC (the sweep)
 )
 XIP_SRAM = (0x15000000, 0x15004000)    # the cache's own memory: faults while the cache is on
 
@@ -251,7 +261,10 @@ class CPU:
         self.sym_map = sym_map
         self.trace   = trace
         self.gpio    = None            # GPIO object for display/interactive use
+        self.timer   = None            # TIMER (timer.py)
+        self.uart    = None            # UART0 (uart.py)
         self.printed = []              # what the program printed (for the prompt's check)
+        self._irq_blocks = []          # peripherals with interrupt lines and time events
 
         # Initialise registers
         self._core.set_reg(13, STACK_TOP)    # SP
@@ -265,6 +278,7 @@ class CPU:
         bus = self.system.bus
         bus.peripheral_read  = self._periph_read
         bus.peripheral_write = self._periph_write
+        bus.event_cb = self._event
         for c in self.cores:
             c.svc_handler = (lambda num, c=c: self._svc_dispatch(num, c))
 
@@ -285,15 +299,69 @@ class CPU:
 
     def _periph_read(self, addr, nbytes):
         b = self._block(addr, False)
-        if nbytes == 4: return b.read32(addr)
-        if nbytes == 2: return b.read16(addr)
-        return b.read8(addr)
+        try:
+            if nbytes == 4: v = b.read32(addr)
+            elif nbytes == 2: v = b.read16(addr)
+            else: v = b.read8(addr)
+        except (TimerInReset, UartInReset) as e:
+            raise SimulatorError(str(e), reason=HARDWARE_FAULT) from None
+        if getattr(b, 'irq', False):
+            self._irq_update()
+        return v
 
     def _periph_write(self, addr, val, nbytes):
         b = self._block(addr, True)
-        if nbytes == 4: b.write32(addr, val)
-        elif nbytes == 2: b.write16(addr, val)
-        else: b.write8(addr, val)
+        try:
+            if nbytes == 4: b.write32(addr, val)
+            elif nbytes == 2: b.write16(addr, val)
+            else: b.write8(addr, val)
+        except (TimerInReset, UartInReset) as e:
+            raise SimulatorError(str(e), reason=HARDWARE_FAULT) from None
+        if getattr(b, 'irq', False):
+            self._irq_update()
+            bus = self.system.bus
+            bus.next_event = min(bus.next_event, self._next_event(self._now()))
+
+    # ── interrupt lines and time events (Stage 4) ─────────────────────────────
+    # A peripheral with irq = True has irq_lines() (a mask of IRQ0-31) and
+    # may have advance(now) and next_event(now) (RP2040 cycles).  The bus
+    # holds the lines both cores' NVICs see; the core calls _event at the
+    # next event's time.
+
+    def _now(self):
+        return self.cores[self.system.bus.active_core].m0_cycles
+
+    def _irq_update(self):
+        lines = 0
+        for b in self._irq_blocks:
+            lines |= b.irq_lines()
+        self.system.bus.irq_lines = lines
+
+    def _next_event(self, now):
+        nxt = (1 << 64) - 1
+        for b in self._irq_blocks:
+            f = getattr(b, 'next_event', None)
+            if f:
+                nxt = min(nxt, f(now))
+        return nxt
+
+    def _event(self, now):
+        for b in self._irq_blocks:
+            f = getattr(b, 'advance', None)
+            if f:
+                f(now)
+        self._irq_update()
+        return self._next_event(now)
+
+    def outside_change(self):
+        """Something outside the program changed (a pin clicked, a key typed):
+        update the interrupt lines and wake a sleeping core that can now go on."""
+        self._irq_update()
+        bus = self.system.bus
+        bus.next_event = min(bus.next_event, self._next_event(self._now()))
+        for c in self.cores:
+            if c.sleeping:
+                c.wake()
 
     # ── register accessors ────────────────────────────────────────────────────
 
@@ -346,6 +414,8 @@ class CPU:
     def add_peripheral(self, block):
         """Register a MemoryBlock peripheral with the memory system."""
         self.memory.add_block(block)
+        if getattr(block, 'irq', False):
+            self._irq_blocks.append(block)
 
     # ── memory access — the C++ core holds ROM, flash and SRAM ───────────────
 
@@ -382,6 +452,12 @@ class CPU:
         self._core.check_halt()
 
     # ── SVC syscall dispatch (called from C++ core) ───────────────────────────
+
+    def uart_out(self, text):
+        """UART0's output (what left GP0) in the terminal, like putchar's."""
+        self.printed.append(text)
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
     def _svc_dispatch(self, num, core=None):
         core = self._core if core is None else core    # the core that ran the SVC

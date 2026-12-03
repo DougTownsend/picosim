@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass, field
 
 from .cpu import CPU, SimulatorError
-from .memmap import Image, MAIN_PTR, OS_BASE, OS_END, span, fmt
+from .memmap import (Image, MAIN_PTR, OS_BASE, OS_END, STACK_TOP, VECTOR_TABLE, VECTORS, span, fmt)
 
 
 class LoadError(Exception):
@@ -38,6 +38,9 @@ class Program:
     # an address, which sym_map cannot show)
     names: dict = field(default_factory=dict)
     elf: str = ''              # the linked program file (in build_dir() for a .s)
+    # things the student should know about how the program was loaded (an
+    # isr_ handler that is not .global, ...): shown once at load
+    notes: list = field(default_factory=list)
 
     def clone(self):
         """A fresh copy of this program, exactly as it was just after loading
@@ -45,7 +48,7 @@ class Program:
         cpu = _build_cpu(self.image, self.os_entry, self.asm_map, self.sym_map)
         return Program(self.path, cpu, self.asm_map, self.sym_map, self.label_map,
                        self.main_addr, self.source, self.image, self.os_entry, self.sections,
-                       self.names, self.elf)
+                       self.names, self.elf, list(self.notes))
 
     def run_to_main(self, limit=64):
         """Run the built-in OS's start-up (_start up to the call of main), so
@@ -158,7 +161,7 @@ def _sections(elf_path):
 def load_program(path, trace=False, verbose=False):
     """Assemble (if needed), load and link `path` with the OS; return a Program."""
     from elftools.common.exceptions import ELFError
-    from .sim import assemble, load_elf, elf_symbol, elf_names
+    from .sim import assemble, load_elf, elf_symbol, elf_names, elf_isr_symbols
 
     os_elf_path = build_os_elf(verbose)
 
@@ -210,6 +213,11 @@ def load_program(path, trace=False, verbose=False):
     # Write user main()'s Thumb address into the OS pointer slot
     memory[MAIN_PTR:MAIN_PTR + 4] = struct.pack('<I', user_entry | 1)
 
+    # The vector table, in ROM where VTOR points after reset
+    os_names = elf_names(os_elf_path)
+    notes = build_vector_table(memory, os_entry, os_names.get('isr_unhandled', os_entry) | 1,
+                               elf_isr_symbols(input_file))
+
     asm_map = {**os_asm,  **user_asm}
     sym_map = {**os_syms, **user_syms}
 
@@ -227,10 +235,44 @@ def load_program(path, trace=False, verbose=False):
     if s_source:
         source.update(_source_map(input_file, s_source))
 
-    names = {**elf_names(os_elf_path), **elf_names(input_file)}
+    names = {**os_names, **elf_names(input_file)}
 
     return Program(path, cpu, asm_map, sym_map, label_map, user_entry, source, image, os_entry,
-                   _sections(input_file), names, input_file)
+                   _sections(input_file), names, input_file, notes)
+
+
+def isr_names():
+    """[the Pico SDK's handler name for exception n] for n = 0..47 (None
+    for 0, 1 and the reserved numbers)."""
+    from ._picosim_core import CPUCore
+    out = [None] * VECTORS
+    for n in (2, 3, 11, 14, 15, *range(16, VECTORS)):
+        out[n] = CPUCore.isr_name(n)
+    return out
+
+
+def build_vector_table(memory, os_entry, unhandled, isrs):
+    """Write the vector table into `memory` (an Image) at VECTOR_TABLE:
+    the initial SP, the reset entry (the OS's _start), then for every
+    exception the program's isr_ handler (the Pico SDK's names: isr_systick,
+    isr_irq13, ...), or the OS's isr_unhandled.  As with the SDK, only a
+    .global label replaces the default.  Returns notes for the student."""
+    table = [STACK_TOP, os_entry | 1] + [unhandled] * (VECTORS - 2)
+    memory.unhandled_vector = unhandled
+    notes = []
+    names = isr_names()
+    known = {nm: n for n, nm in enumerate(names) if nm}
+    for name, (value, is_global) in sorted(isrs.items()):
+        n = known.get(name)
+        if n is None:
+            continue
+        if not is_global:
+            notes.append(f"{name} is not .global, so the Pico SDK would not use it as the handler "
+                         f"(nor does picosim): put .global {name} before it.")
+            continue
+        table[n] = value
+    memory.write(VECTOR_TABLE, struct.pack(f'<{VECTORS}I', *table))
+    return notes
 
 
 def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
@@ -238,10 +280,27 @@ def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
     RP2040 peripherals attached."""
     from .memory import Memory
     from .gpio import GPIO
+    from .timer import Timer, RESETS_TIMER
+    from .uart import Uart, RESETS_UART0, FUNC_UART
     cpu = CPU(Memory(memory), os_entry, asm_map, sym_map, trace=trace)
+    for c in cpu.cores:
+        c.svc_host_lo, c.svc_host_hi = OS_BASE, OS_END - 1          # putchar, getchar: host calls
+        c.unhandled_vector = getattr(memory, 'unhandled_vector', 0)
     gpio = GPIO()
     core = cpu._core
     gpio.clock = lambda: core.m0_cycles    # pulls and the synchroniser run on RP2040 time
     cpu.add_peripheral(gpio)
     cpu.gpio = gpio
+    gpio.on_change = cpu.outside_change
+    clock = gpio.clock
+    # The SDK's start-up takes TIMER and UART0 out of reset before main()
+    # too (UART0 stays off: stdio goes to USB).  Not in GPIO() itself: the
+    # stand-in chip uses it with the chip's own reset values.
+    gpio._resets &= ~(RESETS_TIMER | RESETS_UART0)
+    gpio._resets_done |= RESETS_TIMER | RESETS_UART0
+    cpu.timer = Timer(clock, in_reset=lambda: bool(gpio._resets & RESETS_TIMER))
+    cpu.add_peripheral(cpu.timer)
+    cpu.uart = Uart(clock, in_reset=lambda: bool(gpio._resets & RESETS_UART0),
+                    tx_pin_ok=lambda: gpio.funcsel(0) == FUNC_UART, out=cpu.uart_out)
+    cpu.add_peripheral(cpu.uart)
     return cpu

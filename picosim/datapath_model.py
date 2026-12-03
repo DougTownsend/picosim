@@ -37,6 +37,17 @@ def _imm_or_none(ir):
         return None
 
 
+
+# The exception entry and return states (Stage 4): stacking, vectors and
+# unstacking happen outside the instruction datapath this model follows.
+EXCEPTION_STATES = {'EXCEPTION_CHECK', 'EXC_ENTRY_SP', 'VECTOR_ADDRESS', 'VECTOR_READ', 'LOAD_HANDLER_PC',
+                    'EXC_RETURN_CHECK', 'TAIL_CHAIN', 'RESUME'}
+
+
+def is_exception_state(state):
+    return state in EXCEPTION_STATES or state.startswith(('STACK_', 'UNSTACK_'))
+
+
 class Datapath:
     def __init__(self, regs, flags, dp, read, held=None, sysregs=None):
         """regs: R0-R15; flags: {N,Z,C,V}; dp: {MAR, MDR, IR, IR2, ALU_A, ALU_B};
@@ -83,6 +94,9 @@ class Datapath:
 
     def cycle(self, state, signals):
         """Run one cycle; returns {'bus', 'changes', 'writes', 'taken'}."""
+        if is_exception_state(state):
+            # exception entry and return: outside the instruction datapath
+            return {'bus': None, 'changes': [], 'writes': [], 'taken': None, 'held': self.held}
         sig = set(signals)
         sel = lambda p: self._sel(signals, p)
         ir, ir2 = self.ir.value, self.ir2.value

@@ -1,7 +1,8 @@
 """
 picosim's memory map: the RP2040's, at the RP2040's addresses.
 
-    0x00000000  ROM    16 KB   the Pico's boot ROM (empty in picosim)
+    0x00000000  ROM    16 KB   the Pico's boot ROM; in picosim it holds only the
+                               vector table (48 words, built by the loader)
     0x10000000  flash   2 MB   picosim's OS (os.s: _start, putchar, getchar, ...) in
                                its first 256 bytes, then the program's code and
                                constants (.text, .rodata) from 0x10000100
@@ -45,10 +46,12 @@ MAIN_PTR = OS_END - 4                       # the loader writes main's address h
 USER_BASE = OS_END                          # .text and .rodata (link.ld)
 DATA_BASE = SRAM_BASE                       # .data, then .bss (link.ld)
 STACK_TOP = SRAM_END                        # the initial SP
+VECTOR_TABLE = ROM_BASE                     # VTOR's reset value: the loader's table is here
+VECTORS = 48                                # 16 system exceptions + IRQ0-31
 ERASED = 0xFF                               # flash the program does not fill
 
 REGIONS = (                                 # (name, base, end, what is there)
-    ('ROM', ROM_BASE, ROM_END, "the Pico's boot ROM (empty in picosim)"),
+    ('ROM', ROM_BASE, ROM_END, "the Pico's boot ROM (in picosim: the vector table at 0x00000000)"),
     ('Flash', FLASH_BASE, FLASH_END, "picosim's OS, then the program's code and constants"),
     ('SRAM', SRAM_BASE, SRAM_END, "the program's variables and the stack"),
 )

@@ -192,7 +192,7 @@ class MemoryTabDataTest(unittest.TestCase):
         self.assertEqual([m['name'] for m in r['memories']], ['ROM', 'Flash', 'SRAM'])
         kinds = {k for _, _, k in r['runs']}
         self.assertEqual(kinds, {'insn', 'lit'})
-        self.assertEqual(r['os_code_end'], 0x1000001C)   # _start, putchar, getchar, bench_start/stop
+        self.assertEqual(r['os_code_end'], 0x10000020)   # _start, putchar, getchar, bench_start/stop, isr_unhandled
 
     def test_loads_and_stores(self):
         s = server(os.path.join(EX, '04_memory.s'), skip_boot=True, step_over_os=True)

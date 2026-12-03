@@ -221,6 +221,22 @@ def elf_names(path):
     return out
 
 
+def elf_isr_symbols(path):
+    """{name: (value, is_global)} of the isr_* labels the ELF at `path`
+    defines: the Pico SDK's handler names (isr_systick, isr_irq13, ...).  The
+    value is the symbol's own, with bit 0 set for a .thumb_func."""
+    out = {}
+    with open(path, 'rb') as f:
+        for section in ELFFile(f).iter_sections():
+            if not isinstance(section, SymbolTableSection):
+                continue
+            for sym in section.iter_symbols():
+                if not sym.name.startswith('isr_') or sym['st_shndx'] in ('SHN_ABS', 'SHN_UNDEF'):
+                    continue
+                out[sym.name] = (sym['st_value'], sym['st_info']['bind'] == 'STB_GLOBAL')
+    return out
+
+
 # ── Display ────────────────────────────────────────────────────────────────────
 
 REG_NAMES = ['r0','r1','r2','r3','r4','r5','r6','r7',

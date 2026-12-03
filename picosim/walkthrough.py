@@ -200,7 +200,8 @@ _INTRO = {
     'EXECUTE_PC': "The PC is updated (or, for a branch that is not taken, left alone).",
     'LINK': "The return address is saved in LR so the called function can come back.",
     'WRITEBACK': "The base register (SP for PUSH/POP) is updated past the words that were transferred.",
-    'SVC_CALL': "The supervisor call starts exception entry; picosim then performs the OS service directly.",
+    'SVC_CALL': ("An SVC in picosim's OS (putchar, getchar) runs the service at once (a Pico's putchar uses no "
+                 "SVC); an SVC in the program makes SVCall pending, and exception entry follows."),
     'HALT': "The breakpoint stops the processor.",
 }
 
@@ -273,12 +274,18 @@ class Walkthrough:
             try:
                 while True:
                     info = c.step_cycle()
+                    if info['state'] == 'SLEEP':
+                        self.stopped = ("The program sleeps (WFI) waiting for an interrupt that only something "
+                                        "outside can cause (a pin, a key): run it to continue.")
+                        return
                     cycles.append({'info': info, 'post': _snap(c) if full else {'datapath': c.datapath}})
                     if info['last'] or c.halted:
                         break
             except (RuntimeError, SimulatorError) as e:
                 self.stopped = f"The CPU stopped with a fault: {e}"
                 return
+            if cycles and cycles[0]['info'].get('exception'):
+                continue                   # an exception entry is not an instruction (the cycle view shows it)
             if not full:
                 cycles[-1]['post'] = _snap(c)
             n += 1

@@ -52,6 +52,7 @@ from . import explain
 from . import teaching
 from .cpu import SimulatorError, svc_write_data
 from .pipeline import Pipeline
+from ._picosim_core import CPUCore
 from . import memmap
 from .memmap import OS_END, USER_BASE, SRAM_BASE, SRAM_END, in_os
 
@@ -526,7 +527,26 @@ class Server:
             'pipe': self.pipe.view() if self.machine == 'm0plus' else None,
             'pipe_from': self.pipe.seq0 if self.machine == 'm0plus' else None,
             'explain': self._explanation(),
+            'exceptions': self.exception_view(),
+            'sleeping': c.sleeping,
         })
+
+    def exception_view(self):
+        """Mode, pending/active exceptions, SysTick, TIMER and the stack
+        pointers, for the registers panel and the board (Stage 4)."""
+        c = self.core
+        try:
+            st = c.exc_state()
+        except Exception:                 # noqa: BLE001 - an old core build
+            return None
+        cpu = self.prog.cpu
+        names = lambda ns: [CPUCore.exc_label(n) for n in ns]
+        st['pending_names'] = names(st['pending'])
+        st['active_names'] = names(st['active'])
+        st['timer'] = cpu.timer.state() if cpu.timer else None
+        st['uart_on'] = bool(cpu.uart and cpu.uart.cr & 1)
+        st['recent'] = c.exceptions(8)
+        return st
 
     def _explanation(self):
         """The "Explain this step" text for the last user action, built once
@@ -712,6 +732,28 @@ class Server:
         else:
             raise SimulatorError(f"Unknown SVC #{num}")
 
+    def _wire_uart(self, prog):
+        """UART0's TX into the console (and the printed text); its RX from
+        the keys typed into the console, as getchar's are."""
+        u = getattr(prog.cpu, 'uart', None)
+        if u is None:
+            return
+
+        def out(text):
+            self.out_text += text
+            self.console(text)
+
+        def rx(peek=False):
+            if not self.inp:
+                return None
+            if peek:
+                return self.inp[0]
+            ch = self.inp.popleft()
+            self.keys_used.append(ch)
+            return ch
+        u.out, u.rx = out, rx
+        prog.cpu.uart_rx = rx
+
     def needs_input(self):
         """True if the next cycle (or instruction) would block on getchar."""
         if self.inp:
@@ -859,6 +901,8 @@ class Server:
         except (RuntimeError, SimulatorError) as e:
             self._fault(e)
             return False
+        if info['state'] == 'SLEEP':
+            return False                   # asleep: wait for a pin or a key
         self._record(info)
         if info['last']:
             c.check_halt()
@@ -874,6 +918,7 @@ class Server:
                 self.waiting_input = True
                 return False
             self.waiting_input = False
+            steps = c.steps
             try:
                 c.step()
             except (RuntimeError, SimulatorError) as e:
@@ -881,7 +926,7 @@ class Server:
                 return False
             c.check_halt()
             self.history = []
-            return True
+            return not (c.sleeping and c.steps == steps)     # asleep: wait for a pin or a key
         while True:
             if not self.one_cycle():
                 return False
@@ -1021,6 +1066,7 @@ class Server:
         self.heat_overview = heat.Overview()
         self.prog, self.path = prog, path
         self.core.svc_handler = self._svc
+        self._wire_uart(prog)
         self.running = False
         self.waiting_input = False
         self.history = []
@@ -1210,6 +1256,10 @@ class Server:
         keys = iter(self.keys_used if keys is None else keys)
         used = []
         out = []
+        ahead = []                           # a key UART RX has peeked at
+
+        def next_key():
+            return ahead.pop() if ahead else next(keys, 0xFFFFFFFF)
 
         def svc(num):
             if num == 0:
@@ -1219,11 +1269,23 @@ class Server:
             elif num == 2:
                 out.append(chr(nc.get_reg(0) & 0xFF))
             elif num == 3:
-                ch = next(keys, 0xFFFFFFFF)
+                ch = next_key()
                 if ch != 0xFFFFFFFF:
                     used.append(ch)
                 nc.set_reg(0, ch)
         nc.svc_handler = svc
+
+        def uart_rx(peek=False):
+            ch = next_key()
+            if ch == 0xFFFFFFFF:
+                return None
+            if peek:
+                ahead.append(ch)
+            else:
+                used.append(ch)
+            return ch
+        if getattr(new.cpu, 'uart', None) is not None:
+            new.cpu.uart.out, new.cpu.uart.rx = out.append, uart_rx
         if self.skip_boot:
             new.run_to_main()
 
@@ -1300,6 +1362,7 @@ class Server:
         self.heat_overview.snaps = [x for x in self.heat_overview.snaps if x[0] <= nc_cycles]
         self.prog = new
         self.core.svc_handler = self._svc
+        self._wire_uart(new)
         self.fault = None
         self.exit_code = None
         self.waiting_input = False
@@ -1588,6 +1651,8 @@ class Server:
                 self.serial.write(text.encode('latin-1', 'replace'))
             return
         self.inp.extend(ord(ch) & 0xFF for ch in text)
+        if self.prog is not None:
+            self.prog.cpu.outside_change()      # UART RX: its interrupt can wake the core
         if self.waiting_input:
             self.waiting_input = False
             self.last_tick = time.monotonic()
@@ -1627,7 +1692,11 @@ class Server:
         self.send({'type': 'perf', 'loaded': True, 'stock': stock, 'custom': custom,
                    'schedule': sched, 'names': timing.MACHINE_NAMES,
                    'clock_mhz': timing.PICO_CLOCK_MHZ, 'in_insn': c.in_insn,
-                   'cycles_in_progress': c.cycle_index if c.in_insn else 0})
+                   'cycles_in_progress': c.cycle_index if c.in_insn else 0,
+                   # beyond the instructions: exceptions (entry 12, return 13 instead of
+                   # BX's 2, tail-chain 11; measured) and time asleep in WFI
+                   'live': {'m0_cycles': c.m0_cycles, 'exceptions': c.exc_entries,
+                            'sleep_cycles': c.sleep_cycles}})
 
     # ── heat map (picosim/heat.py) ──────────────────────────────────────────
 

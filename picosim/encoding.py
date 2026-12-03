@@ -146,7 +146,7 @@ USE = {
     'unused': "Not used by the processor (a debugger can read it)",
     'sysreg': "A system register, outside the teaching datapath",
     'hint': "FSM: which hint (picosim just goes on)",
-    'cps': "PRIMASK: 1 turns interrupts off (none are simulated)",
+    'cps': "PRIMASK: 1 holds interrupts back, 0 lets them in",
     'barrier': "FSM: 1111 is SY, the whole system (picosim has nothing to wait for)",
     'undefined': "FSM: no ARMv6-M instruction has this pattern, so the processor faults",
 }

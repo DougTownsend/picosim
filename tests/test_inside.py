@@ -7,6 +7,8 @@ import os
 import sys
 import unittest
 
+from picosim.datapath_model import is_exception_state
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
@@ -142,8 +144,9 @@ class GateModelTest(unittest.TestCase):
                 if info['last']:
                     c.check_halt()
                     probes, model = inside.replay(snap, history, lambda a, n: rd[n](a))
-                    if not any(h['state'].startswith('SVC') for h in history):
-                        # (an OS call changes R0 outside the datapath)
+                    if not any(h['state'].startswith('SVC') or is_exception_state(h['state']) for h in history):
+                        # (an OS call changes R0 outside the datapath; so do exception
+                        # entry and return, Stage 4)
                         self.assertEqual(model.rf.r[:15], list(c.regs)[:15], path)
                     for k, p in enumerate(probes):
                         for block in inside.BLOCKS:

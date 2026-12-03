@@ -54,6 +54,39 @@ cover.
 
 Multi-register transfers (PUSH, POP, LDM, STM) take fetch (3) + DECODE + EVALUATE_ADDRESS + 2 per register + 1 WRITEBACK when the base register is updated.
 
+
+## Exceptions (Stage 4)
+
+An exception is taken at an instruction boundary, never part-way through
+one. Its entry is a step of its own (not an instruction) and runs these
+states (21 cycles in the teaching machine):
+
+`EXCEPTION_CHECK → EXC_ENTRY_SP → (STACK_reg → STACK_reg_WRITE) × 8 → VECTOR_ADDRESS → VECTOR_READ → LOAD_HANDLER_PC`
+
+The 8 words are R0, R1, R2, R3, R12, LR, the return address and xPSR. A BX
+LR (or POP {..., PC}) that puts an EXC_RETURN value in the PC in Handler
+mode then adds the return to its own states:
+
+`EXC_RETURN_CHECK → (UNSTACK_reg → UNSTACK_reg_LOAD) × 8 → RESUME` (+18), or, when another
+exception is pending and wins, `EXC_RETURN_CHECK → TAIL_CHAIN → VECTOR_ADDRESS → VECTOR_READ → LOAD_HANDLER_PC` (+5).
+
+The RP2040's own times (the live "Pico cycles" count) are the ones measured
+on a Pico (Level 5, campaign D4: hwfacts/exceptions.json):
+
+| Event | RP2040 cycles |
+| --- | ---: |
+| Exception entry: pending to the handler's first instruction | 12 |
+| SVC in the program, to the handler's first instruction (SVC + entry) | 13 |
+| SysTick: its count reaching 0 to the handler's first instruction | 15 |
+| Return: from the start of BX LR to the next instruction, BX included | 13 |
+| Tail-chain: from the start of BX LR to the next handler's first instruction | 11 |
+| A store that pends an exception (ICSR, NVIC_ISPR, a peripheral): taken after | 2 more |
+| CPSIE i with an exception pending: taken after | 1 more |
+
+An SVC inside picosim's OS (putchar, getchar) is not an exception: on a
+Pico those calls do not use SVC at all, so picosim does the service at once
+and does not time it.
+
 ## Component usage (the heat map)
 
 The heat map (Performance ▸ Heat map, `picosim/heat.py`) counts how often each part of the datapath is used. A part is *used* in a clock cycle when that cycle's control signals make it work. These are the rules in `heat.cycle_components`, which match the CPU diagram:

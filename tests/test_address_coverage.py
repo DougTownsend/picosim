@@ -139,7 +139,8 @@ class CheckerTest(unittest.TestCase):
         self.assertTrue(any(b.startswith('0x40014000 (8-bit') for b in bad), bad)
         self.assertFalse(any('0x4007' in b for b in bad), bad)        # picosim answers from the table
         static = disagreements(rows, max_report=10 ** 6, from_table=False)
-        self.assertTrue(any(b.startswith('0x40070000') for b in static), static)
+        # reported at a sample inside the planted range (it merges with the APB range below it)
+        self.assertTrue(any(0x40070000 <= int(b.split()[0], 16) < 0x40074000 for b in static), static)
 
     def test_a_gap_is_caught(self):
         cov = self.table(self.picosim_as_chip)
@@ -167,11 +168,12 @@ class CheckerTest(unittest.TestCase):
             self.assertIn('pops', what)
         finally:
             cpu.set_measured_coverage(None)
-        # without a table: the datasheet's guess, which says so
+        # without a table: the built-in tables, which since the sweep of
+        # 2026-11-21 give a definite answer everywhere (no "most likely" left)
         try:
             cpu.set_measured_coverage([])
-            self.assertIn('most likely', cpu.unmapped_reason(0xF0000000)[1])
-            self.assertIn(SWEEP_COMMAND, cpu.unmapped_reason(0xF0000000)[1])
+            for a in (0xF0000000, 0x50500000, 0x16000000, 0xDFFFFFFC, 0xEFFFFFFC, 0x40068000):
+                self.assertNotIn('most likely', cpu.unmapped_reason(a)[1], hex(a))
         finally:
             cpu.set_measured_coverage(None)
 

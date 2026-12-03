@@ -2,6 +2,8 @@
 
 **Status:** planned 2026-11-12. Re-scheduled 2026-11-19 to finish by Dec 12 2026:
 T1 (the shared bus) moves ahead of Stage 4, and T2–T7 follow Stage 4 (see §6).
+Progress: T1 and Stage 4 parts 1–5 were built early (2026-11-20/21), uncommitted on
+branch `stage5-t1`; board session 2026-11-21 passed. T2–T7 not started.
 **Goal:** picosim runs both of the RP2040's Cortex-M0+ cores, as the chip
 does: the same clock, shared memory and peripherals, core 1 asleep until
 core 0 launches it, the SIO FIFOs and spinlocks, and bus contention
@@ -192,7 +194,10 @@ in the tooltips. UART on GP0/GP1 needs a USB-serial adapter or a probe
 reading those pins; without one it moves to session 2 or is labelled
 unmeasured.
 
----|---|---|
+**Superseded:** the first schedule (2026-11-12), kept for the record.
+
+| Weeks | Dates (2026–27) | Work |
+|---|---|---|
 | — | Nov 12–15 | Level 5 board work (B, G gpio-bypass, old checks), commit, merge |
 | 3–5 | Nov 16 – Dec 6 | Stage 3: inside views (Thanksgiving week light) |
 | 6–9 | Dec 7 – Jan 10 | Stage 4: TIMER, SysTick/NVIC/exceptions, UART, SIO blocks (holiday slack included) |
