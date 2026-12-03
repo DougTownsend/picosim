@@ -55,9 +55,11 @@ sim> p r0
 
 `Next line` is the line that runs when you step again. R0 now holds the
 letter H as a number: its ASCII code is 72, which is 0x48 in hex. `putchar`
-prints the character whose code is in R0, so stepping over the `bl` prints
-`H`. Type `r` to run to the end (`Hi!`), `reset` to start again, and `q` to
-quit. If you edit the file, `reload` builds it again without quitting.
+prints the character whose code is in R0. The prompt has no "step over": `s`
+goes into `putchar`, which is two instructions of picosim's built-in OS, so
+`s 3` runs the `bl` and both of them, prints `H`, and stops on the next line
+of `main` (the GUI's Step over does this in one press). Type `r` to run to
+the end (`Hi!`), `reset` to start again, and `q` to quit. If you edit the file, `reload` builds it again without quitting.
 
 Next: a branch in [03_count_loop.s](examples/03_count_loop.s) (`b loop`,
 then `r` and `p r4` each time round), and memory in
@@ -79,6 +81,8 @@ picosim --uf2 <file.s>     # build a .uf2 for the Raspberry Pi Pico
 picosim --flash <file.s>   # build and upload a .uf2 to the Pico
 picosim --gui [file.s]     # open the graphical simulator (Godot 4)
 picosim --cycle-table      # print per-instruction cycle counts
+picosim --check a.s b.s    # grade programs against their challenges (exit 0 = all pass)
+picosim --check --key key.s *.s --json results.json   # grade against a teacher's key
 ```
 
 The simulator assembles and links your `.s` file automatically, into a
@@ -99,6 +103,34 @@ fast this computer simulates (host time), not the Pico; `--cycle-table` is
 the teaching multi-cycle datapath's table, not RP2040 timing (the Testing
 window and `docs/hardware-testing.md` cover the chip's own cycles).
 
+### Challenges and grading
+
+An example's `@ Challenge` and `@ Expect` lines describe a task. At the
+prompt, `check` checks it once the program has finished; `--run` prints the
+result on stderr; the GUI checks it whenever the program halts. A run that
+stopped with a fault is never counted as passed.
+
+`picosim --check` grades several programs without the prompt: each is built
+and run to the end quietly, and the exit status is 0 only when every one
+passes (`--json PATH` writes the results for a spreadsheet or LMS, `-` for
+stdout). With `--key key.s` the checks come from the teacher's file and the
+programs' own `@` lines are ignored, so a student can't pass by editing an
+`@ Expect` line. A key can also hold hidden tests, which run the program
+again with other data:
+
+```
+@ Case: other numbers
+@ Set: mem32[numbers + 8] = 7
+@ Expect: mem32[total] = 127
+```
+
+`@ Set` lines (registers, or memory in SRAM) are written when the program
+reaches `main`; `@ Input: "ab\n"` is what `getchar` reads. A program that
+stores a hard-coded answer passes the example but fails the hidden test.
+Checks look only at results: a task whose answer can't change with the data
+(print a fixed string) can't tell how the answer was made, so read the code
+too.
+
 ### Interactive commands
 
 | Command | Description |
@@ -115,6 +147,7 @@ window and `docs/hardware-testing.md` cover the chip's own cycles).
 | `lb` | List breakpoints |
 | `reg <rN> <value>` | Set a register, e.g. `reg r0 42` or `reg pc 0x10000100` |
 | `gpio <pin> 0\|1\|z` | Drive an input pin high, low or floating |
+| `check` | Check the program's challenge (its `@ Expect` lines) once it has finished |
 | `q` | Quit |
 | `h` | Show help |
 | Enter | Repeat the last command |
@@ -148,8 +181,10 @@ error.
 
 Encodings the ARM manual calls UNPREDICTABLE, which the assembler never
 writes but hand-made `.hword` data can (an empty register list such as
-`pop {}`, CPS or MRS/MSR with "should be" bits wrong), run exactly as the
-RP2040 runs them: this was measured on the chip (`hwfacts/`).
+`pop {}`, CPS or MRS/MSR with "should be" bits wrong), run the way one real
+RP2040 ran them when they were measured (`hwfacts/`; the encodings in
+campaign B1 and a 5 % sample of B5, replayed by `discover check`; see
+`docs/METHODS.md` E5).
 
 ### Memory map
 
@@ -274,10 +309,11 @@ lists them in the book's order:
 |---|---|---|
 | 2 | `09_watch_alu.s`: carry vs overflow in the flags | 1 |
 | 5 | `01_hello.s`, `02_add.s` | 1 |
+| 7 | `13_datapath_tour.s`: one of each kind of instruction, cycle by cycle on the datapath | 3 |
 | 8 | `04_memory.s`; `10_bytes_words.s`: little-endian bytes, LDRB/LDRSB/LDRH, alignment | 2 |
 | 10 | `03_count_loop.s` (Level 1), `06_echo.s` | 2 |
 | 11 | `07_function.s` | 2 |
-| 12 | `05_blink_led.s`, `08_button_led.s` | 2 |
+| 12 | `05_blink_led.s`, `08_button_led.s` (Level 2); `14_fast_blink.s`: APB vs SIO stores and unrolling, in Pico cycles | 4 |
 
 Clicking an example's title runs it as it is, with no editor. Its **Edit my
 copy** button saves the student's own copy in `Documents/picosim` (only the
@@ -297,9 +333,9 @@ goes on:
 
 | Level | Shows |
 |---|---|
-| 1 · Basics | Step instruction, Run, the registers and flags (in hex, decimal or signed), the disassembly, Explain this step and the serial console |
+| 1 · Basics | Step instruction, Run, the registers and flags (in decimal at Level 1 and hex from Level 2, or signed; SP, LR and PC always in hex), the disassembly, Explain this step and the serial console |
 | 2 · Memory & I/O | + the Memory tab (a map of memory, the bytes coloured by what they are, the stack as boxes, and what each step read or wrote), the Pico board, Pico (USB serial) mode |
-| 3 · Inside the CPU | + Step cycle, the CPU diagram and cycle inspector, MAR/MDR/IR, and the walkthrough beside the diagram (every step of the program, the current one marked, Go here to jump to any step, breakpoints), which replaces the disassembly with the Memory tab while the diagram is shown |
+| 3 · Inside the CPU | + Step cycle, the CPU diagram and cycle inspector, MAR/MDR/IR, and the walkthrough beside the diagram (every step of the program, the current one marked, Go here to jump to any step, breakpoints) |
 | 4 · Pipeline & performance | + the 2-stage pipeline and the Performance window (the whole app) |
 
 The examples that use the Pico's pins (`05_blink_led.s`, `08_button_led.s`)
@@ -367,10 +403,9 @@ a NEW tag for a few seconds (`gui/scripts/spotlight.gd`). Pass
   click a flag to toggle it.
 - **Memory** (bottom left): the *Disassembly* tab follows the PC; click the
   ● column to toggle a breakpoint. The *Memory* tab has a hex dump with
-  go-to, byte editing and a stack view. At Levels 3 and 4, while the CPU
-  diagram is shown, only the *Memory* tab is shown: the walkthrough beside
-  the diagram lists the program instead, with the ▶ marker, the ● breakpoint
-  column and Skip to main. Hiding the diagram brings the Disassembly back.
+  go-to, byte editing and a stack view. At Levels 3 and 4 the walkthrough
+  beside the CPU diagram also lists the program, with the ▶ marker, its own
+  ● breakpoint column and Skip to main; both tabs stay available.
 - **Raspberry Pi Pico** (bottom left): the board with its real 40-pin
   header. Every GPIO shows its live level right on its pin: a green **1**
   for an output driven high, **0** for low, blue for an input that reads 1,
@@ -435,3 +470,7 @@ and state sequence of each instruction.
 
 Run the tests with `python3 -m unittest discover tests`.
 
+
+## Licence
+
+picosim is free software under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). To cite picosim, see [CITATION.cff](CITATION.cff).

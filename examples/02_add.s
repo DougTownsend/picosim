@@ -5,7 +5,7 @@
 @ What to watch
 @   MOVS copies a number into a register. ADDS and SUBS do arithmetic on
 @   registers. Step through and watch R0, R1, R2 and R3 change.
-@   Hover over a register to see its value in decimal.
+@   Hover over a register to see its value in hex and binary too.
 @   Try it: change 3 and 4 below (keep the sum under 10), save, press Reload.
 @
 @ Your turn (picosim checks it when the program finishes)

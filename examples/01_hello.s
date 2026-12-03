@@ -3,10 +3,10 @@
 @ Level: 1
 @ Chapter: 5 (also 2, 9)
 @ What to watch
-@   Press Step instruction (F10) one line at a time. Before each putchar,
-@   R0 holds a letter's ASCII code: 0x48 is 'H', 0x69 is 'i', 0x21 is '!'.
-@   Each code turns yellow when it changes.
-@   Press Run (F5) to let it go by itself. Press Reload to start again.
+@   Press Step instruction (S or F10) one line at a time. Before each
+@   putchar, R0 holds a letter's ASCII code: 72 (0x48) is 'H', 105 (0x69)
+@   is 'i', 33 (0x21) is '!'. Each code turns yellow when it changes.
+@   Press Run (Space or F5) to let it go by itself. Reload starts again.
 @
 @ Your turn (picosim checks it when the program finishes)
 @ Challenge: Make it print Hey! instead of Hi! (one more letter, so one more movs and bl).
@@ -17,7 +17,7 @@
         .thumb
 
 main:
-        push    {r7, lr}        @ save where to return to (see 07_function.s)
+        push    {r7, lr}        @ save the address main returns to, for the end
 
         movs    r0, #'H'        @ R0 = the letter H (ASCII code 0x48)
         bl      putchar         @ print the letter in R0

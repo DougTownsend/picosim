@@ -103,7 +103,9 @@ partial or done, the window asks first and offers Resume instead. Tick
 ### The address sweep (campaign A, stage `sweep`)
 
 So that picosim never has to guess what the Pico does at an address, the
-sweep measures all 4 GB and writes a `coverage` table into
+sweep covers the whole 4 GB address space (sampled, then searched to the
+word at every boundary, as below; flash and XIP_AUX are left out on
+purpose) and writes a `coverage` table into
 `memory_map.json`: contiguous ranges from 0x00000000 to 0xFFFFFFFF, each
 with what the debugger read there and what an 8-, 16- and 32-bit core load
 did (it works, it faults, it hangs), and how it was measured.
