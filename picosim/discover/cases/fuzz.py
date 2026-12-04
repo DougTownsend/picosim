@@ -440,7 +440,7 @@ def run(ctx):
         found['next_round'] = k
         with open(log_path, 'w') as f:
             json.dump(found, f, indent=1)
-    fs = [FX.fact('fuzz.blocks', found['blocks']), FX.fact('fuzz.differences', len(found['differences']))]
+    fs = [FX.fact('fuzz.blocks', found['blocks']), FX.fact('fuzz.differences', len(found['differences']), compared_with='picosim')]
     if found.get('address_edges'):
         fs.append(FX.fact('fuzz.address_edges.cases', found['address_edges']['cases']))
     prov = ctx.provenance(state, campaign='E')

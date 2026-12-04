@@ -1,0 +1,1695 @@
+{
+ "schema": 1,
+ "kind": "dual-core",
+ "provenance": {
+  "chip": {
+   "chip_id": "0x20002927",
+   "cpuid": "0x410CC601",
+   "rom_version": 3
+  },
+  "date": "2026-12-03 14:13:37",
+  "openocd": "Open On-Chip Debugger 0.12.0",
+  "swd_khz": 5000,
+  "picosim": {
+   "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
+   "dirty": true,
+   "diff_sha256": "3546d2601f93bec6e65d9bcfe6edb97bdef3f9dc0cc1a778e046d1e2ce102628",
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
+  },
+  "agent": null,
+  "campaign": "I (part 1)",
+  "run_id": null,
+  "runs": 1,
+  "agreed": null,
+  "target": "openocd",
+  "chip_label": "chip1"
+ },
+ "facts": [
+  {
+   "id": "dual_core.launch",
+   "value": {
+    "end": "done",
+    "handshake": [
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000001",
+      "echo": "0x00000001",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20030000",
+      "echo": "0x20030000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20032000",
+      "echo": "0x20032000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20031001",
+      "echo": "0x20031001",
+      "cycles": 29
+     }
+    ],
+    "first_word": "0xC1C1C1C1",
+    "last_write_to_first_word": 47
+   },
+   "source": "measured",
+   "note": "core 0 cycles: each word from just before its FIFO write to seeing core 1's echo (VLD); last_write_to_first_word: from the last launch word's write to seeing core 1's first word. Includes core 0's poll loop (ldr, lsls, beq: about 4 cycles per turn on SIO)."
+  },
+  {
+   "id": "dual_core.fifo_wake",
+   "value": {
+    "end": "done",
+    "handshake": [
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000001",
+      "echo": "0x00000001",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20030000",
+      "echo": "0x20030000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20032000",
+      "echo": "0x20032000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20031001",
+      "echo": "0x20031001",
+      "cycles": 29
+     }
+    ],
+    "first_word": "0xC1C1C1C1",
+    "last_write_to_first_word": 46,
+    "polls_left": 0,
+    "fifo_write_woke_core1": false,
+    "after_sev": "0x00000055"
+   },
+   "source": "measured",
+   "note": "core 1 asleep in WFE with its event cleared; core 0 writes the FIFO with no SEV and polls VLD 3000 times (about 12000 cycles); polls_left 0 = the write alone did not wake core 1. after_sev: core 1's word after core 0's SEV (it echoes 0x55: proof it was alive)"
+  },
+  {
+   "id": "dual_core.fifo_rt",
+   "value": {
+    "end": "done",
+    "handshake": [
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000001",
+      "echo": "0x00000001",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20030000",
+      "echo": "0x20030000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20032000",
+      "echo": "0x20032000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20031001",
+      "echo": "0x20031001",
+      "cycles": 29
+     }
+    ],
+    "first_word": "0xC1C1C1C1",
+    "last_write_to_first_word": 46,
+    "cycles": [
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14
+    ],
+    "echo": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ],
+    "min": 14,
+    "max": 14
+   },
+   "source": "measured",
+   "note": "core 0 cycles from its FIFO write to seeing the echo (VLD), core 1 in a tight read-echo loop"
+  },
+  {
+   "id": "dual_core.wfe_sev",
+   "value": {
+    "end": "done",
+    "handshake": [
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000001",
+      "echo": "0x00000001",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20030000",
+      "echo": "0x20030000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20032000",
+      "echo": "0x20032000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20031001",
+      "echo": "0x20031001",
+      "cycles": 29
+     }
+    ],
+    "first_word": "0xC1C1C1C1",
+    "last_write_to_first_word": 46,
+    "cycles": [
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14,
+     14
+    ],
+    "echo": [
+     2,
+     4,
+     6,
+     8,
+     10,
+     12,
+     14,
+     16,
+     18,
+     20,
+     22,
+     24,
+     26,
+     28,
+     30,
+     32
+    ],
+    "min": 14,
+    "max": 14
+   },
+   "source": "measured",
+   "note": "core 0 cycles from SEV to seeing core 1's FIFO word; core 1 sleeps in WFE, wakes, increments and writes"
+  },
+  {
+   "id": "dual_core.fifo_depth",
+   "value": {
+    "end": "done",
+    "handshake": [
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000000",
+      "echo": "0x00000000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x00000001",
+      "echo": "0x00000001",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20030000",
+      "echo": "0x20030000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20032000",
+      "echo": "0x20032000",
+      "cycles": 29
+     },
+     {
+      "sent": "0x20031001",
+      "echo": "0x20031001",
+      "cycles": 29
+     }
+    ],
+    "first_word": "0xC1C1C1C1",
+    "last_write_to_first_word": 47,
+    "fifo_st_before": "0x2",
+    "fifo_st_after_write": [
+     "0x2",
+     "0x2",
+     "0x2",
+     "0x2",
+     "0x2",
+     "0x2",
+     "0x2",
+     "0x0",
+     "0x4",
+     "0x4"
+    ],
+    "empty_read": "0x00000000",
+    "fifo_st_after_empty_read": "0xC",
+    "fifo_st_after_clear": "0x0"
+   },
+   "source": "measured",
+   "note": "FIFO_ST bits: 0 VLD, 1 RDY, 2 WOF, 3 ROE; core 1 never reads"
+  },
+  {
+   "id": "dual_core.wfe_latch_sram",
+   "value": {
+    "end": "done",
+    "passes_before_sev": 0,
+    "passes_after_1_sev": 2,
+    "passes_after_2_sevs": 4
+   },
+   "source": "measured",
+   "note": "core 1 counts its passes through WFE (in SRAM; 'fifo' also writes each count to the FIFO); core 0 sends one SEV, waits ~10000 cycles, reads the count, then a second SEV"
+  },
+  {
+   "id": "dual_core.wfe_latch_fifo",
+   "value": {
+    "end": "done",
+    "passes_before_sev": 0,
+    "passes_after_1_sev": 2,
+    "passes_after_2_sevs": 4
+   },
+   "source": "measured",
+   "note": "core 1 counts its passes through WFE (in SRAM; 'fifo' also writes each count to the FIFO); core 0 sends one SEV, waits ~10000 cycles, reads the count, then a second SEV"
+  },
+  {
+   "id": "dual_core.spinlock",
+   "value": {
+    "end": "done",
+    "core1_claim": "0x80000000",
+    "core0_claim_while_held": "0x00000000",
+    "st_while_held": "0x80000003",
+    "core1_said": "0x00000077",
+    "st_after_release": "0x00000003",
+    "core0_claim_after": "0x80000000",
+    "st_core0_holds": "0x80000003",
+    "st_end": "0x00000003"
+   },
+   "source": "measured",
+   "note": "SPINLOCK31: a read claims (non-zero) or returns 0 when held; any write releases; SPINLOCK_ST bit 31"
+  },
+  {
+   "id": "dual_core.contention",
+   "value": {
+    "sram_alone": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "sleep",
+     "core1_address": "0x20020000",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "sram_same_word": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020000",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "sram_same_bank": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "sram_other_bank": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "sram_same_bank_core1_stores": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "store",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "sram_other_bank_core1_stores": {
+     "end": "done",
+     "core0_address": "0x20020000",
+     "core1": "store",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "rom_alone": {
+     "end": "done",
+     "core0_address": "0x00000100",
+     "core1": "sleep",
+     "core1_address": "0x00000100",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "rom_both": {
+     "end": "done",
+     "core0_address": "0x00000100",
+     "core1": "load",
+     "core1_address": "0x00000104",
+     "cycles_64_loads": [
+      154,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "apb_alone": {
+     "end": "done",
+     "core0_address": "0x40000000",
+     "core1": "sleep",
+     "core1_address": "0x40000000",
+     "cycles_64_loads": [
+      281,
+      281,
+      281,
+      281,
+      281,
+      281,
+      281,
+      281
+     ]
+    },
+    "apb_both": {
+     "end": "done",
+     "core0_address": "0x40000000",
+     "core1": "load",
+     "core1_address": "0x40000000",
+     "cycles_64_loads": [
+      394,
+      394,
+      394,
+      393,
+      394,
+      394,
+      394,
+      394
+     ]
+    },
+    "sio_alone": {
+     "end": "done",
+     "core0_address": "0xD0000000",
+     "core1": "sleep",
+     "core1_address": "0xD0000000",
+     "cycles_64_loads": [
+      89,
+      89,
+      89,
+      89,
+      89,
+      89,
+      89,
+      89
+     ]
+    },
+    "sio_both": {
+     "end": "done",
+     "core0_address": "0xD0000000",
+     "core1": "load",
+     "core1_address": "0xD0000000",
+     "cycles_64_loads": [
+      89,
+      89,
+      89,
+      89,
+      89,
+      89,
+      89,
+      89
+     ]
+    }
+   },
+   "source": "measured",
+   "note": "core 0 cycles for 64 loads from core0_address (8 repeats), its code in SCRATCH_Y; core 1 in SCRATCH_X sleeping or loading/storing core1_address in an 8x unrolled loop; BUS_PRIORITY at its reset value (equal)"
+  },
+  {
+   "id": "dual_core.contention_2",
+   "value": {
+    "bus_priority_before": "0x00000000",
+    "equal.gap0_alone": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "sleep",
+     "core1_address": "0x20020000",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "equal.gap0_same_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      218,
+      218,
+      219,
+      219,
+      218,
+      219,
+      218,
+      219
+     ]
+    },
+    "equal.gap0_other_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "equal.gap1_same_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      195,
+      206,
+      205,
+      205,
+      205,
+      206,
+      205,
+      205
+     ]
+    },
+    "equal.gap1_other_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "equal.apb_both": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x40000000",
+     "core1": "load",
+     "core1_address": "0x40000000",
+     "cycles_64_loads": [
+      394,
+      394,
+      394,
+      393,
+      394,
+      394,
+      394,
+      394
+     ]
+    },
+    "core0_high.gap0_alone": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "sleep",
+     "core1_address": "0x20020000",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "core0_high.gap0_same_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "core0_high.gap0_other_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "core0_high.gap1_same_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "core0_high.gap1_other_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "core0_high.apb_both": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x40000000",
+     "core1": "load",
+     "core1_address": "0x40000000",
+     "cycles_64_loads": [
+      394,
+      394,
+      394,
+      393,
+      394,
+      394,
+      394,
+      394
+     ]
+    },
+    "core1_high.gap0_alone": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "sleep",
+     "core1_address": "0x20020000",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "core1_high.gap0_same_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      260,
+      261,
+      260,
+      260,
+      261,
+      259,
+      261,
+      260
+     ]
+    },
+    "core1_high.gap0_other_bank": {
+     "end": "done",
+     "core0": "gap",
+     "core0_address": "0x20020000",
+     "core1": "load",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217,
+      217
+     ]
+    },
+    "core1_high.gap1_same_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020010",
+     "cycles_64_loads": [
+      208,
+      209,
+      208,
+      209,
+      209,
+      209,
+      208,
+      209
+     ]
+    },
+    "core1_high.gap1_other_bank": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x20020000",
+     "core1": "load_gap",
+     "core1_address": "0x20020004",
+     "cycles_64_loads": [
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153,
+      153
+     ]
+    },
+    "core1_high.apb_both": {
+     "end": "done",
+     "core0": "plain",
+     "core0_address": "0x40000000",
+     "core1": "load",
+     "core1_address": "0x40000000",
+     "cycles_64_loads": [
+      409,
+      397,
+      397,
+      397,
+      397,
+      397,
+      397,
+      397
+     ]
+    },
+    "bus_priority_after": "0x00000000"
+   },
+   "source": "measured",
+   "note": "as contention, with a NOP between one side's loads (gap0: core 0, gap1: core 1) so clashes recur, at BUS_PRIORITY equal / PROC0 high / PROC1 high (put back after)"
+  }
+ ],
+ "results": {
+  "launch": {
+   "end": "done",
+   "handshake": [
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000001",
+     "echo": "0x00000001",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20030000",
+     "echo": "0x20030000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20032000",
+     "echo": "0x20032000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20031001",
+     "echo": "0x20031001",
+     "cycles": 29
+    }
+   ],
+   "first_word": "0xC1C1C1C1",
+   "last_write_to_first_word": 47
+  },
+  "fifo_wake": {
+   "end": "done",
+   "handshake": [
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000001",
+     "echo": "0x00000001",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20030000",
+     "echo": "0x20030000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20032000",
+     "echo": "0x20032000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20031001",
+     "echo": "0x20031001",
+     "cycles": 29
+    }
+   ],
+   "first_word": "0xC1C1C1C1",
+   "last_write_to_first_word": 46,
+   "polls_left": 0,
+   "fifo_write_woke_core1": false,
+   "after_sev": "0x00000055"
+  },
+  "fifo_rt": {
+   "end": "done",
+   "handshake": [
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000001",
+     "echo": "0x00000001",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20030000",
+     "echo": "0x20030000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20032000",
+     "echo": "0x20032000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20031001",
+     "echo": "0x20031001",
+     "cycles": 29
+    }
+   ],
+   "first_word": "0xC1C1C1C1",
+   "last_write_to_first_word": 46,
+   "cycles": [
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14
+   ],
+   "echo": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "min": 14,
+   "max": 14
+  },
+  "wfe_sev": {
+   "end": "done",
+   "handshake": [
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000001",
+     "echo": "0x00000001",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20030000",
+     "echo": "0x20030000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20032000",
+     "echo": "0x20032000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20031001",
+     "echo": "0x20031001",
+     "cycles": 29
+    }
+   ],
+   "first_word": "0xC1C1C1C1",
+   "last_write_to_first_word": 46,
+   "cycles": [
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14,
+    14
+   ],
+   "echo": [
+    2,
+    4,
+    6,
+    8,
+    10,
+    12,
+    14,
+    16,
+    18,
+    20,
+    22,
+    24,
+    26,
+    28,
+    30,
+    32
+   ],
+   "min": 14,
+   "max": 14
+  },
+  "fifo_depth": {
+   "end": "done",
+   "handshake": [
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000000",
+     "echo": "0x00000000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x00000001",
+     "echo": "0x00000001",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20030000",
+     "echo": "0x20030000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20032000",
+     "echo": "0x20032000",
+     "cycles": 29
+    },
+    {
+     "sent": "0x20031001",
+     "echo": "0x20031001",
+     "cycles": 29
+    }
+   ],
+   "first_word": "0xC1C1C1C1",
+   "last_write_to_first_word": 47,
+   "fifo_st_before": "0x2",
+   "fifo_st_after_write": [
+    "0x2",
+    "0x2",
+    "0x2",
+    "0x2",
+    "0x2",
+    "0x2",
+    "0x2",
+    "0x0",
+    "0x4",
+    "0x4"
+   ],
+   "empty_read": "0x00000000",
+   "fifo_st_after_empty_read": "0xC",
+   "fifo_st_after_clear": "0x0"
+  },
+  "wfe_latch_sram": {
+   "end": "done",
+   "passes_before_sev": 0,
+   "passes_after_1_sev": 2,
+   "passes_after_2_sevs": 4
+  },
+  "wfe_latch_fifo": {
+   "end": "done",
+   "passes_before_sev": 0,
+   "passes_after_1_sev": 2,
+   "passes_after_2_sevs": 4
+  },
+  "spinlock": {
+   "end": "done",
+   "core1_claim": "0x80000000",
+   "core0_claim_while_held": "0x00000000",
+   "st_while_held": "0x80000003",
+   "core1_said": "0x00000077",
+   "st_after_release": "0x00000003",
+   "core0_claim_after": "0x80000000",
+   "st_core0_holds": "0x80000003",
+   "st_end": "0x00000003"
+  },
+  "contention": {
+   "sram_alone": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "sleep",
+    "core1_address": "0x20020000",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "sram_same_word": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020000",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "sram_same_bank": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "sram_other_bank": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "sram_same_bank_core1_stores": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "store",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "sram_other_bank_core1_stores": {
+    "end": "done",
+    "core0_address": "0x20020000",
+    "core1": "store",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "rom_alone": {
+    "end": "done",
+    "core0_address": "0x00000100",
+    "core1": "sleep",
+    "core1_address": "0x00000100",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "rom_both": {
+    "end": "done",
+    "core0_address": "0x00000100",
+    "core1": "load",
+    "core1_address": "0x00000104",
+    "cycles_64_loads": [
+     154,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "apb_alone": {
+    "end": "done",
+    "core0_address": "0x40000000",
+    "core1": "sleep",
+    "core1_address": "0x40000000",
+    "cycles_64_loads": [
+     281,
+     281,
+     281,
+     281,
+     281,
+     281,
+     281,
+     281
+    ]
+   },
+   "apb_both": {
+    "end": "done",
+    "core0_address": "0x40000000",
+    "core1": "load",
+    "core1_address": "0x40000000",
+    "cycles_64_loads": [
+     394,
+     394,
+     394,
+     393,
+     394,
+     394,
+     394,
+     394
+    ]
+   },
+   "sio_alone": {
+    "end": "done",
+    "core0_address": "0xD0000000",
+    "core1": "sleep",
+    "core1_address": "0xD0000000",
+    "cycles_64_loads": [
+     89,
+     89,
+     89,
+     89,
+     89,
+     89,
+     89,
+     89
+    ]
+   },
+   "sio_both": {
+    "end": "done",
+    "core0_address": "0xD0000000",
+    "core1": "load",
+    "core1_address": "0xD0000000",
+    "cycles_64_loads": [
+     89,
+     89,
+     89,
+     89,
+     89,
+     89,
+     89,
+     89
+    ]
+   }
+  },
+  "contention_2": {
+   "bus_priority_before": "0x00000000",
+   "equal.gap0_alone": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "sleep",
+    "core1_address": "0x20020000",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "equal.gap0_same_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     218,
+     218,
+     219,
+     219,
+     218,
+     219,
+     218,
+     219
+    ]
+   },
+   "equal.gap0_other_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "equal.gap1_same_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     195,
+     206,
+     205,
+     205,
+     205,
+     206,
+     205,
+     205
+    ]
+   },
+   "equal.gap1_other_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "equal.apb_both": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x40000000",
+    "core1": "load",
+    "core1_address": "0x40000000",
+    "cycles_64_loads": [
+     394,
+     394,
+     394,
+     393,
+     394,
+     394,
+     394,
+     394
+    ]
+   },
+   "core0_high.gap0_alone": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "sleep",
+    "core1_address": "0x20020000",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "core0_high.gap0_same_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "core0_high.gap0_other_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "core0_high.gap1_same_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "core0_high.gap1_other_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "core0_high.apb_both": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x40000000",
+    "core1": "load",
+    "core1_address": "0x40000000",
+    "cycles_64_loads": [
+     394,
+     394,
+     394,
+     393,
+     394,
+     394,
+     394,
+     394
+    ]
+   },
+   "core1_high.gap0_alone": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "sleep",
+    "core1_address": "0x20020000",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "core1_high.gap0_same_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     260,
+     261,
+     260,
+     260,
+     261,
+     259,
+     261,
+     260
+    ]
+   },
+   "core1_high.gap0_other_bank": {
+    "end": "done",
+    "core0": "gap",
+    "core0_address": "0x20020000",
+    "core1": "load",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217,
+     217
+    ]
+   },
+   "core1_high.gap1_same_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020010",
+    "cycles_64_loads": [
+     208,
+     209,
+     208,
+     209,
+     209,
+     209,
+     208,
+     209
+    ]
+   },
+   "core1_high.gap1_other_bank": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x20020000",
+    "core1": "load_gap",
+    "core1_address": "0x20020004",
+    "cycles_64_loads": [
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153,
+     153
+    ]
+   },
+   "core1_high.apb_both": {
+    "end": "done",
+    "core0": "plain",
+    "core0_address": "0x40000000",
+    "core1": "load",
+    "core1_address": "0x40000000",
+    "cycles_64_loads": [
+     409,
+     397,
+     397,
+     397,
+     397,
+     397,
+     397,
+     397
+    ]
+   },
+   "bus_priority_after": "0x00000000"
+  }
+ }
+}

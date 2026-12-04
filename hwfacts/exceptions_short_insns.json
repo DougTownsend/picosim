@@ -1,0 +1,1800 @@
+{
+ "schema": 1,
+ "kind": "exceptions",
+ "provenance": {
+  "chip": {
+   "chip_id": "0x20002927",
+   "cpuid": "0x410CC601",
+   "rom_version": 3
+  },
+  "date": "2026-12-03 15:07:45",
+  "openocd": "Open On-Chip Debugger 0.12.0",
+  "swd_khz": 5000,
+  "picosim": {
+   "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
+   "dirty": true,
+   "diff_sha256": "25ac0aa9978d106df7064d6ad637451284c3ac1dc30b35f76913a7767912fca6",
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
+  },
+  "agent": "b6c7a134ff4178bbcd4a20b58373555ce3cde451",
+  "campaign": "D",
+  "run_id": "20261203-150741",
+  "runs": 1,
+  "agreed": null,
+  "target": "openocd",
+  "runs_per_case": 5,
+  "chip_label": "chip1"
+ },
+ "facts": [
+  {
+   "id": "exceptions.interrupted.b_taken",
+   "value": {
+    "-2": "completed",
+    "-1": "later (+1 NOPs)",
+    "0": "later (+2 NOPs)",
+    "1": "later (+3 NOPs)",
+    "2": "later (+4 NOPs)",
+    "3": "later (+5 NOPs)",
+    "4": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.b_taken.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  },
+  {
+   "id": "exceptions.interrupted.beq_taken",
+   "value": {
+    "-2": "completed",
+    "-1": "later (+1 NOPs)",
+    "0": "later (+2 NOPs)",
+    "1": "later (+3 NOPs)",
+    "2": "later (+4 NOPs)",
+    "3": "later (+5 NOPs)",
+    "4": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.beq_taken.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  },
+  {
+   "id": "exceptions.interrupted.bl",
+   "value": {
+    "-2": "not started",
+    "-1": "completed",
+    "0": "later (+1 NOPs)",
+    "1": "later (+2 NOPs)",
+    "2": "later (+3 NOPs)",
+    "3": "later (+4 NOPs)",
+    "4": "later (+5 NOPs)",
+    "5": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.bl.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  },
+  {
+   "id": "exceptions.interrupted.ldr_r1_r0_sram",
+   "value": {
+    "-2": "completed",
+    "-1": "later (+1 NOPs)",
+    "0": "later (+2 NOPs)",
+    "1": "later (+3 NOPs)",
+    "2": "later (+4 NOPs)",
+    "3": "later (+5 NOPs)",
+    "4": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.ldr_r1_r0_sram.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  },
+  {
+   "id": "exceptions.interrupted.str_r1_r0_sram",
+   "value": {
+    "-2": "completed",
+    "-1": "later (+1 NOPs)",
+    "0": "later (+2 NOPs)",
+    "1": "later (+3 NOPs)",
+    "2": "later (+4 NOPs)",
+    "3": "later (+5 NOPs)",
+    "4": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.str_r1_r0_sram.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  },
+  {
+   "id": "exceptions.interrupted.ldr_r1_r0_apb",
+   "value": {
+    "-2": "completed",
+    "-1": "later (+1 NOPs)",
+    "0": "later (+1 NOPs)",
+    "1": "later (+1 NOPs)",
+    "2": "later (+2 NOPs)",
+    "3": "later (+3 NOPs)",
+    "4": "later (+4 NOPs)",
+    "5": "later (+5 NOPs)",
+    "6": "later (+6 NOPs)"
+   },
+   "source": "measured",
+   "note": "SysTick fired k cycles into the instruction (Table 81 model of the cycles since the SysTick clear); k <= 0 fires before it"
+  },
+  {
+   "id": "exceptions.interrupted.ldr_r1_r0_apb.verdict",
+   "value": "abandoned and restarted when interrupted part-way",
+   "source": "derived",
+   "prediction": {
+    "value": "abandoned and restarted when interrupted part-way",
+    "from": "Arm Cortex-M0+ TRM"
+   },
+   "note": "what every k shows together"
+  }
+ ],
+ "scenarios": [
+  {
+   "scenario": "interrupted B (taken) k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted B (taken) k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BEQ (taken) k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "not started",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "not started",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "not started",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "not started",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    },
+    {
+     "outcome": "not started",
+     "taken": 15,
+     "effects": 0,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted BL k=5",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] SRAM k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted STR r1,[r0] SRAM k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=-2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "completed",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=-1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=0",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=1",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+1 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=2",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+2 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=3",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+3 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=4",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+4 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=5",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+5 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  },
+  {
+   "scenario": "interrupted LDR r1,[r0] APB k=6",
+   "type": "interrupted",
+   "runs": [
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    },
+    {
+     "outcome": "later (+6 NOPs)",
+     "taken": 15,
+     "effects": 1,
+     "writeback": 0
+    }
+   ]
+  }
+ ],
+ "note": "Campaign D4 'interrupted' for short instructions (B, BEQ, BL, LDR/STR SRAM, LDR APB), measured 2026-12-03 on its own (timing.INTERRUPTED_2; the full D4 set run together faulted the agent, see docs/internal/interrupt-timing-plan.md). The other D4 facts are in exceptions.json."
+}

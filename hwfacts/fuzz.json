@@ -7,17 +7,18 @@
    "cpuid": "0x410CC601",
    "rom_version": 3
   },
-  "date": "2026-11-21 12:48:28",
+  "date": "2026-12-03 15:05:33",
   "openocd": "Open On-Chip Debugger 0.12.0",
   "swd_khz": 5000,
   "picosim": {
-   "commit": "2a7b32f80d11ad6479c841140be015f3df451358",
+   "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
    "dirty": true,
-   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
+   "diff_sha256": "4fe7500a1b2d3e5b1c2bac74626abffab813f1c52ecaaa29857ad8336bbdf970",
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
   },
   "agent": "ddc1370363c94c44fa27ca70211ce320015137ad",
   "campaign": "E",
-  "run_id": "20261121-124822",
+  "run_id": "20261203-150526",
   "runs": 1,
   "agreed": null,
   "target": "openocd",
@@ -26,7 +27,7 @@
  "facts": [
   {
    "id": "fuzz.blocks",
-   "value": 96000,
+   "value": 426000,
    "source": "measured"
   },
   {
@@ -37,14 +38,14 @@
   },
   {
    "id": "fuzz.address_edges.cases",
-   "value": 640,
+   "value": 21760,
    "source": "measured"
   }
  ],
  "differences": [],
- "rounds": 96,
+ "rounds": 426,
  "address_edges": {
-  "cases": 640,
+  "cases": 21760,
   "differences": 0
  }
 }
