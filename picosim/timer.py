@@ -15,7 +15,9 @@ What a Pico showed (Level 5, hwfacts/peripherals/timer.json):
   * reading TIMELR latches the high word for the next TIMEHR read;
   * the timer stops while the debugger halts the cores (DBGPAUSE = 7 after
     reset); picosim's time also stands still between steps;
-  * an alarm interrupt reaches the handler a few cycles after its tick.
+  * an alarm interrupt reaches the handler a few cycles after its tick:
+    INTR sets at the tick, but the IRQ line reaches the NVIC TIMER_IRQ_DELAY
+    cycles later (below).
   * The SDK starts the timer before main(); picosim's starts at 0 when the
     program does (on a Pico it has already counted the start-up time).
 
@@ -32,6 +34,10 @@ from .memory import MemoryBlock
 TIMER_BASE = 0x40054000
 CLK_PER_US = 125                # clk_sys cycles per 1 us tick
 RESETS_TIMER = 1 << 21          # RESETS bit
+TIMER_IRQ_DELAY = 7             # alarm tick -> IRQ line at the NVIC.  Measured 2026-12-03: the chip's
+                                # alarm-to-handler routine (timer.json alarm_to_irq, WFI: 7-13) gave 0-6
+                                # in picosim without it; fitted on the WFI case, where picosim takes the
+                                # interrupt on its exact cycle (probably the tick's crossing from clk_ref)
 NEVER = (1 << 64) - 1
 M32, M64 = 0xFFFFFFFF, (1 << 64) - 1
 
@@ -61,6 +67,7 @@ class Timer(MemoryBlock):
         self._hw_write = 0                   # TIMEHW, waiting for TIMELW
         self._hr = 0                         # the high word TIMELR latched
         self.alarms = [0, 0, 0, 0]
+        self._line_at = [0, 0, 0, 0]         # alarm n's IRQ line is up from this cycle (tick + delay)
         self._armed = 0
         self._intr = 0
         self._inte = 0
@@ -73,6 +80,7 @@ class Timer(MemoryBlock):
         for k in self._STATE:
             setattr(self, k, getattr(other, k))
         self.alarms = list(other.alarms)
+        self._line_at = list(getattr(other, '_line_at', [0, 0, 0, 0]))
 
     def handles(self, addr):
         return TIMER_BASE <= addr < TIMER_BASE + 0x4000
@@ -117,6 +125,7 @@ class Timer(MemoryBlock):
                 if t is not None and t <= now:
                     self._armed &= ~(1 << n)
                     self._intr |= 1 << n
+                    self._line_at[n] = t + TIMER_IRQ_DELAY
 
     def next_event(self, now):
         best = NEVER
@@ -125,14 +134,46 @@ class Timer(MemoryBlock):
                 t = self._fire_time(n)
                 if t is not None:
                     best = min(best, max(t, now))
+        for n in range(4):                           # a fired alarm whose line is still on its way
+            if self._intr >> n & 1 and self._line_at[n] > now:
+                best = min(best, self._line_at[n])
         return best
+
+    def irq_rise(self, now):
+        """Read-only (interrupt-timing-plan step 2b): (the first cycle after
+        `now` at which an enabled alarm's IRQ line rises, a mask of those IRQ
+        lines); (NEVER, 0) if none.  Changes nothing."""
+        best, mask = NEVER, 0
+        for n in range(4):
+            if not self._inte >> n & 1:
+                continue
+            if self._intr >> n & 1:
+                t = self._line_at[n]
+            elif self._armed >> n & 1:
+                f = self._fire_time(n)
+                t = None if f is None else f + TIMER_IRQ_DELAY
+            else:
+                continue
+            if t is None or t <= now:
+                continue
+            if t < best:
+                best, mask = t, 1 << n
+            elif t == best:
+                mask |= 1 << n
+        return best, mask
 
     def ints(self):
         return (self._intr | self._intf) & self._inte & 0xF
 
     def irq_lines(self):
-        """TIMER_IRQ_0-3 are IRQ 0-3."""
-        return self.ints()
+        """TIMER_IRQ_0-3 are IRQ 0-3.  An alarm's line rises TIMER_IRQ_DELAY
+        cycles after INTR sets; INTF forces it at once."""
+        now = self.clock()
+        up = self._intr
+        for n in range(4):
+            if up >> n & 1 and self._line_at[n] > now:
+                up &= ~(1 << n)
+        return (up | self._intf) & self._inte & 0xF
 
     # ── registers ───────────────────────────────────────────────────────────
 

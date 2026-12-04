@@ -13,7 +13,8 @@ import weakref
 from dataclasses import dataclass, field
 
 from .cpu import CPU, SimulatorError
-from .memmap import (Image, MAIN_PTR, OS_BASE, OS_END, STACK_TOP, VECTOR_TABLE, VECTORS, span, fmt)
+from .memmap import (Image, MAIN_PTR, OS_BASE, OS_END, STACK_TOP, VECTOR_TABLE, VECTORS, CORE1_BOOT,
+                     PROGRAM_VECTORS, span, fmt)
 
 
 class LoadError(Exception):
@@ -120,6 +121,22 @@ def build_os_elf(verbose=False):
         if not ok:
             raise LoadError(f"OS build failed:\n{msg}")
     return os_elf
+
+
+def build_core1_rom_elf(verbose=False):
+    """Compile core1_rom.s (core 1's wait loop, in ROM at CORE1_BOOT) if not
+    built yet; like build_os_elf."""
+    from .sim import assemble
+    sd = _script_dir()
+    src, ld = os.path.join(sd, 'core1_rom.s'), os.path.join(sd, 'core1_rom.ld')
+    elf = os.path.join(build_dir('os'), f'core1_rom-{_digest(src, ld)}.elf')
+    if not os.path.exists(elf):
+        if verbose:
+            print("Compiling core 1's ROM loop...", file=sys.stderr, flush=True)
+        ok, msg = assemble(src, elf, ld)
+        if not ok:
+            raise LoadError(f"core 1 ROM build failed:\n{msg}")
+    return elf
 
 
 def _has_lines(elf_path):
@@ -235,6 +252,16 @@ def load_program(path, trace=False, verbose=False, include_dir=None):
     notes = build_vector_table(memory, os_entry, os_names.get('isr_unhandled', os_entry) | 1,
                                elf_isr_symbols(input_file))
 
+    # Core 1's wait loop, in ROM after the vector table (Stage 5 T2)
+    try:
+        c1_memory, _, c1_asm, c1_syms = load_elf(build_core1_rom_elf(verbose))
+    except (SimulatorError, FileNotFoundError) as e:
+        raise LoadError(f"loading core 1's ROM loop: {e}")
+    c1_bytes = bytes(c1_memory.rom[CORE1_BOOT:CORE1_BOOT + 0x100])
+    memory.write(CORE1_BOOT, c1_bytes)
+
+    # core 1's ROM lines stay out of the program's listing (decision E2: core 1
+    # is not shown until a program uses it); kept for the core 1 view (T6)
     asm_map = {**os_asm,  **user_asm}
     sym_map = {**os_syms, **user_syms}
 
@@ -244,6 +271,7 @@ def load_program(path, trace=False, verbose=False, include_dir=None):
 
     image = memory
     cpu = _build_cpu(memory, os_entry, asm_map, sym_map, trace)
+    cpu.core1_rom_asm, cpu.core1_rom_syms = c1_asm, c1_syms     # for the core 1 view (T6)
 
     names = {**os_names, **elf_names(input_file)}
 
@@ -291,7 +319,8 @@ def build_vector_table(memory, os_entry, unhandled, isrs):
                          f"(nor does picosim): put .global {name} before it.")
             continue
         table[n] = value
-    memory.write(VECTOR_TABLE, struct.pack(f'<{VECTORS}I', *table))
+    memory.write(VECTOR_TABLE, struct.pack(f'<{VECTORS}I', *table))       # the boot ROM's (reset)
+    memory.write(PROGRAM_VECTORS, struct.pack(f'<{VECTORS}I', *table))    # the program's: VTOR at main
     return notes
 
 
@@ -308,10 +337,21 @@ def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
         c.unhandled_vector = getattr(memory, 'unhandled_vector', 0)
     gpio = GPIO()
     core = cpu._core
+    # CPUID, the inter-core FIFOs and spinlocks (Stage 5 T2): before GPIO, so
+    # it answers SIO offset 0 (CPUID); each access asks which core is running
+    from .sio import SIO
+    bref = weakref.ref(cpu.bus)
+    cpu.sio = SIO(core_id=lambda: (bref().active_core if bref() is not None else 0))
+    cpu.add_peripheral(cpu.sio)
+    cpu_ref = weakref.ref(cpu)
+    cpu.sio.on_write = lambda: (cpu_ref() and cpu_ref().core1_wake())
     ref = weakref.ref(core)                # weak: the core must not keep itself alive (A1)
 
-    def clock():                           # pulls and the synchroniser run on RP2040 time
-        c = ref()
+    cores_ref = [weakref.ref(c) for c in cpu.cores]
+
+    def clock():                           # pulls and the synchroniser run on RP2040 time:
+        b = bref()                         # the time of the core accessing them (Stage 5)
+        c = cores_ref[b.active_core]() if b is not None and len(cores_ref) > 1 else ref()
         return c.m0_cycles if c is not None else 0
     gpio.clock = clock
     cpu.add_peripheral(gpio)
@@ -339,4 +379,5 @@ def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
     cpu.uart = Uart(clock, in_reset=lambda: bool(gpio._resets & RESETS_UART0),
                     tx_pin_ok=lambda: gpio.funcsel(0) == FUNC_UART, out=uart_out)
     cpu.add_peripheral(cpu.uart)
+    cpu.core1_prelude()                    # core 1 from reset to its sleep in the boot ROM loop
     return cpu

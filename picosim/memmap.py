@@ -1,8 +1,10 @@
 """
 picosim's memory map: the RP2040's, at the RP2040's addresses.
 
-    0x00000000  ROM    16 KB   the Pico's boot ROM; in picosim it holds only the
-                               vector table (48 words, built by the loader)
+    0x00000000  ROM    16 KB   the Pico's boot ROM; in picosim it holds the vector
+                               table (48 words, built by the loader), core 1's
+                               wait loop at 0x100 (core1_rom.s), and the program's
+                               vector table at 0x200 (VTOR when main starts)
     0x10000000  flash   2 MB   picosim's OS (os.s: _start, putchar, getchar, ...) in
                                its first 256 bytes, then the program's code and
                                constants (.text, .rodata) from 0x10000100
@@ -48,6 +50,12 @@ DATA_BASE = SRAM_BASE                       # .data, then .bss (link.ld)
 STACK_TOP = SRAM_END                        # the initial SP
 VECTOR_TABLE = ROM_BASE                     # VTOR's reset value: the loader's table is here
 VECTORS = 48                                # 16 system exceptions + IRQ0-31
+CORE1_BOOT = ROM_BASE + 0x100               # core 1's wait loop (core1_rom.s): its reset PC
+PROGRAM_VECTORS = ROM_BASE + 0x200          # the program's vector table, VTOR when main starts: as the
+                                            # SDK's start-up points VTOR at the program's own table (on a
+                                            # Pico 0x10000100) before main.  Never 0: core 1's boot ROM
+                                            # takes a 0 VTOR as 'start the launch again' (campaign I)
+CORE1_STACK = 0x20041000                    # launch_core1's default SP: the top of SCRATCH_X, as the SDK
 ERASED = 0xFF                               # flash the program does not fill
 
 REGIONS = (                                 # (name, base, end, what is there)

@@ -163,8 +163,10 @@ class CoreZeroUnchangedTest(unittest.TestCase):
                     core.run(200000)
                 self.assertTrue(a.cpu._core.halted, name)
                 self.assertEqual(self._snapshot(a.cpu._core), self._snapshot(twin))
+                # core 1 ran only its boot ROM prelude (to its WFE), then parked
                 self.assertTrue(a.cpu.cores[1].parked)
-                self.assertEqual(a.cpu.cores[1].steps, 0)
+                self.assertTrue(a.cpu.cores[1].sleeping)
+                self.assertEqual(a.cpu.cores[1].steps, b.cpu.cores[1].steps)
 
     def test_cpu_svc_goes_to_the_core_that_ran_it(self):
         prog = load_program(os.path.join(EXAMPLES, '02_add.s'))
@@ -212,7 +214,10 @@ class ServerCoreArgTest(unittest.TestCase):
         replies = [m for m in out if m['type'] == 'core_state']
         self.assertEqual(len(replies), 1)
         m = replies[0]
-        self.assertEqual((m['type'], m['core'], m['parked'], m['steps']), ('core_state', 1, True, 0))
+        # parked asleep in its boot ROM loop after the prelude (Stage 5 T3)
+        self.assertEqual((m['type'], m['core'], m['parked']), ('core_state', 1, True))
+        self.assertEqual(m['steps'], self.srv.prog.cpu.cores[1].steps)
+        self.assertGreater(m['steps'], 0)
         st = self.cmd(cmd='state')[-1]
         self.assertEqual(st['type'], 'state')
         self.assertEqual([c['parked'] for c in st['cores']], [False, True])

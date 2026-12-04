@@ -179,7 +179,12 @@ static inline int32_t sign_extend(uint32_t v, int bits) {
 // (the peripherals, through Python callbacks).  Bus contention is not
 // modelled yet (Stage 5, T5).
 
+class CPUCore;
+
 struct Bus {
+    // The cores on this bus (each core sets its own slot): a WFE
+    // may sleep while the other core runs, since its SEV can wake it.
+    CPUCore* core_ptr[2] = {nullptr, nullptr};
     uint8_t  rom[ROM_SIZE];      // the OS (read-only to the program)
     uint8_t  sram[SRAM_SIZE];    // data and the stack
     std::vector<uint8_t> flash;  // the program, as loaded; the rest of flash reads FLASH_ERASED
@@ -201,6 +206,21 @@ struct Bus {
     // It brings the peripherals up to date and sets irq_lines.
     std::function<uint64_t(uint64_t)> event_cb;
     uint64_t next_event = UINT64_MAX;
+    // SEV signals every core (ARMv6-M): each SEV counts here, and a core whose
+    // sev_seen is older sets its event register when it next looks (WFE, or
+    // asleep in WFE).  A FIFO write sends no event: measured, campaign I.
+    uint64_t sev_count = 0;
+    // Decision E4 for instructions with several data accesses (LDM/STM/PUSH/
+    // POP): before each access after the first, access_hook(core, cycle) lets
+    // the scheduler run the other core up to that cycle.  Only while
+    // `interleave` (both cores running); never nested (hook_busy).
+    std::function<void(int, uint64_t)> access_hook;
+    bool interleave = false;
+    bool hook_busy = false;
+    // Read-only look ahead (interrupt-timing-plan step 2b): irq_rise_cb(now)
+    // -> (the first cycle after now at which a peripheral IRQ line rises,
+    // the lines rising then).  Changes nothing in the peripherals.
+    std::function<std::pair<uint64_t, uint32_t>(uint64_t)> irq_rise_cb;
 
     Bus() {
         std::memset(rom, 0, sizeof(rom));
@@ -357,6 +377,7 @@ public:
     bool     sleeping = false;
     std::string sleep_why;
     bool     event_reg = false;       // the WFE/SEV event register
+    uint64_t sev_seen = 0;            // the bus's sev_count when this core last looked
     uint64_t exc_entries = 0;         // exceptions taken (each one a step)
     uint64_t sleep_cycles = 0;        // RP2040 cycles spent asleep (counted in m0_cycles)
     // The exception sequence in progress (step_cycle): its number, or 0
@@ -376,10 +397,12 @@ public:
 
     CPUCore() : CPUCore(std::make_shared<Bus>(), 0) {}
 
+    ~CPUCore() { if (bus && bus->core_ptr[core_id] == this) bus->core_ptr[core_id] = nullptr; }
     CPUCore(std::shared_ptr<Bus> b, int id) : bus_ref(std::move(b)), core_id(id) {
         if (!bus_ref) throw std::invalid_argument("CPUCore: no bus");
         if (id != 0 && id != 1) throw std::invalid_argument("CPUCore: core_id must be 0 or 1");
         bus = bus_ref.get();
+        bus->core_ptr[id] = this;                // the other core's WFE can see it (peer_running)
         std::memset(regs, 0, sizeof(regs));
         N = Z = C = V = 0;
         halted = false;
@@ -899,6 +922,8 @@ public:
             int n = exc_service();
             if (n) { take_exception(n); return; }
         }
+        if (abandon_near()) { if (int n = abandon_check()) { take_exception(n); return; } }
+        insn_t0 = m0_cycles; macc = 0;
         invstate_stop();
         steps++;
         _insn_addr = regs[15];
@@ -913,7 +938,7 @@ public:
             if (strict && !is_v6m32(hw1, hw2)) { regs[15] = _insn_addr; throw HardwareFault(undefined_msg(word, true)); }
             cycles += insn_cycle_count(hw1, hw2);
             count_data = true;
-            try { exec32(_insn_addr, word); } catch (...) { count_data = false; regs[15] = _insn_addr; throw; }
+            try { exec32(_insn_addr, word); } catch (...) { on_fault(); throw; }
             count_data = false;
             finish_rec(hw1, hw2, true);
         } else {
@@ -922,10 +947,56 @@ public:
             try {
                 exec16(_insn_addr, hw1);
                 if (exc_return_pending) run_return_inline();
-            } catch (...) { count_data = false; exc_return_pending = false; regs[15] = _insn_addr; throw; }
+            }
+            catch (...) { on_fault(); throw; }
             count_data = false;
             finish_rec(hw1, 0, false);
         }
+    }
+
+    // S9 (2026-12-03): a fault in step() ends where the cycle-by-cycle machine
+    // ends.  step() charged the whole instruction's textbook cycles up front
+    // (PUSH/POP now change SP only after every access worked); so put the count back and
+    // run the instruction again with step_cycle(), which stops at the cycle
+    // the fault happens in and raises the same fault (it does not return).
+    // Loads before the faulting access run twice: only an I/O read with a
+    // side effect inside a faulting LDM would show it.
+    // The fault path, out of step()'s way (it keeps the hot loop small): a
+    // fault (the core's, picosim's own stop, or a peripheral's Python error)
+    // is replayed by refault(); anything else (SystemExit, Ctrl+C, a fault
+    // inside an exception return) just leaves the instruction undone.
+    // The instruction's textbook cycles come from IR/IR2 (set before it ran),
+    // not a step() local: keeping one live across exec cost ~4 % run speed.
+    __attribute__((noinline, cold)) void on_fault() {
+        const uint32_t cc = is_32bit_thumb(IR) ? insn_cycle_count(IR, IR2) : insn_cycle_count(IR, 0);
+        bool replay = !exc_return_pending;
+        try { throw; }
+        catch (HardwareFault&) {}
+        catch (TeachingStop&) {}
+        catch (py::error_already_set& e) { replay = replay && replayable(e); }
+        catch (...) { replay = false; }
+        count_data = false;
+        exc_return_pending = false;
+        regs[15] = _insn_addr;
+        if (replay) refault(cc);                 // throws the replayed fault
+    }
+
+    [[noreturn]] void refault(uint32_t cc) {
+        count_data = false;
+        exc_return_pending = false;
+        regs[15] = _insn_addr;
+        cycles -= cc;
+        steps--;                                 // step_cycle() counts it again at its fetch
+        in_insn = false;
+        for (int guard = 0; guard < 64; ++guard) step_cycle();
+        throw HardwareFault("internal: the cycle-by-cycle replay of a faulting instruction did not fault");
+    }
+    // A Python error from a peripheral (picosim's SimulatorError: an address it
+    // does not simulate) is a fault; SystemExit (the program's exit) and
+    // KeyboardInterrupt (Ctrl+C) are not, and must not run twice.
+    static bool replayable(py::error_already_set& e) {
+        py::gil_scoped_acquire gil;             // run() releases the GIL around step()
+        return !e.matches(PyExc_SystemExit) && !e.matches(PyExc_KeyboardInterrupt);
     }
 
     void check_halt() {
@@ -1250,11 +1321,14 @@ public:
                 write32(regs[13], regs[14]);
                 return;
             }
-            // push highest register first
-            if (lr_bit) { regs[13] -= 4; write32(regs[13], regs[14]); }
+            // push highest register first; SP changes only once every store
+            // worked (a faulting PUSH leaves SP as it was, as step_cycle(): S9)
+            uint32_t sp = regs[13];
+            if (lr_bit) { sp -= 4; multi_access(); write32(sp, regs[14]); }
             for (int i = 7; i >= 0; --i) {
-                if (rlist & (1 << i)) { regs[13] -= 4; write32(regs[13], regs[i]); }
+                if (rlist & (1 << i)) { sp -= 4; multi_access(); write32(sp, regs[i]); }
             }
+            regs[13] = sp;
             return;
         }
 
@@ -1262,13 +1336,18 @@ public:
         if (top8 == 0b10111101) {  // POP {rlist, PC}
             int pc_bit = (hw >> 8) & 1;
             int rlist  =  hw       & 0xFF;
+            uint32_t sp = regs[13];              // SP changes only once every load worked (S9)
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(regs[13])); regs[13] += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(sp)); sp += 4; }
             }
             if (pc_bit) {
-                uint32_t target = read32(regs[13]);
+                multi_access();
+                uint32_t target = read32(sp);
+                regs[13] = sp;
                 bx_write_pc(target, "POP {PC}", true, true);
                 regs[13] += 4;
+            } else {
+                regs[13] = sp;
             }
             return;
         }
@@ -1278,9 +1357,11 @@ public:
                 bx_write_pc(read32(regs[13]), "POP {} (an empty register list, UNPREDICTABLE)");
                 return;
             }
+            uint32_t sp = regs[13];              // SP changes only once every load worked (S9)
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(regs[13])); regs[13] += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(sp)); sp += 4; }
             }
+            regs[13] = sp;
             return;
         }
 
@@ -1298,7 +1379,7 @@ public:
             int op = (hw >> 4) & 0xF;
             if (op == 2) do_wait(true);
             else if (op == 3) do_wait(false);
-            else if (op == 4) event_reg = true;
+            else if (op == 4) { event_reg = true; sev_seen = ++bus->sev_count; }   // SEV: every core
             return;
         }
 
@@ -1318,7 +1399,7 @@ public:
             }
             uint32_t addr2 = regs[rn];
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { write32(addr2, regs[i]); addr2 += 4; }
+                if (rlist & (1 << i)) { multi_access(); write32(addr2, regs[i]); addr2 += 4; }
             }
             regs[rn] = addr2;
             return;
@@ -1332,7 +1413,7 @@ public:
             }
             uint32_t addr2 = regs[rn];
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(addr2)); addr2 += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(addr2)); addr2 += 4; }
             }
             if (!(rlist & (1 << rn))) regs[rn] = addr2;  // writeback if Rn not in list
             return;
@@ -1424,12 +1505,12 @@ public:
             uint32_t addr2 = regs[rn];
             if (!l) {   // STM
                 for (int i = 0; i < 16; ++i) {
-                    if (rlist & (1 << i)) { write32(addr2, regs[i]); addr2 += 4; }
+                    if (rlist & (1 << i)) { multi_access(); write32(addr2, regs[i]); addr2 += 4; }
                 }
                 if (w) regs[rn] = addr2;
             } else {    // LDM
                 for (int i = 0; i < 16; ++i) {
-                    if (rlist & (1 << i)) { reg_write(i, read32(addr2)); addr2 += 4; }
+                    if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(addr2)); addr2 += 4; }
                 }
                 if (w && !(rlist & (1 << rn))) regs[rn] = addr2;
             }
@@ -2416,6 +2497,7 @@ public:
             if (!(list & (1u << i))) continue;
             if (load) {
                 add("FETCH_OPERANDS", "FETCH OPERANDS", [this](CycleInfo& c) {
+                    multi_access();
                     MDR = read32(MAR);
                     c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
                     c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR);
@@ -2446,6 +2528,7 @@ public:
                     c.desc = "MDR <- " + std::string(REGN[i]) + " = " + hex32(MDR);
                 });
                 add("STORE_RESULT", "STORE RESULT", [this](CycleInfo& c) {
+                    multi_access();
                     write32(MAR, MDR);
                     c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
                     c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + "; MAR <- MAR + 4";
@@ -2485,7 +2568,10 @@ public:
                 int n = exc_service();
                 if (n) begin_exception(n);
             }
-            if (!in_insn) { invstate_stop(); begin_fetch(); }
+            if (!in_insn) {
+                if (abandon_near()) { if (int n = abandon_check()) begin_exception(n); }
+            }
+            if (!in_insn) { insn_t0 = m0_cycles; macc = 0; invstate_stop(); begin_fetch(); }
         }
 
         uint32_t r0[16]; std::memcpy(r0, regs, sizeof r0);
@@ -2688,6 +2774,8 @@ public:
 
     // ── the boundary check ───────────────────────────────────────────────────
     inline bool exc_check_needed() const {
+        // (Python bringing bus->next_event forward, a TIMER ALARMn write, calls
+        // events_moved() on every core, which sets exc_dirty: one compare here.)
         return exc_dirty || m0_cycles >= next_check ||
                (bus->irq_lines & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0));
     }
@@ -2704,7 +2792,15 @@ public:
         }
         syst_update(t);
         uint32_t lines = bus->irq_lines & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0);
-        for (; lines; lines &= lines - 1) pend(EXC_IRQ0 + __builtin_ctz(lines), t);
+        uint64_t rise = t; uint32_t rise_mask = 0;
+        if (lines && bus->irq_rise_cb && insn_t0 < t) {        // when they really rose (step 2c)
+            std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(insn_t0);
+            if (r.first > insn_t0 && r.first <= t) { rise = r.first; rise_mask = r.second; }
+        }
+        for (; lines; lines &= lines - 1) {
+            int b = __builtin_ctz(lines);
+            pend(EXC_IRQ0 + b, (rise_mask >> b & 1) ? rise : t);
+        }
         int best = 0, bestp = 1 << 10;
         uint64_t next = NEVER;
         for (uint64_t p = exc_pending; p; p &= p - 1) {
@@ -2726,6 +2822,103 @@ public:
         return take;
     }
 
+    // ── fixed-latency entry (interrupt-timing-plan step 2a) ─────────────────
+    // On the chip an exception that becomes takeable part-way through LDM,
+    // STM, PUSH or POP is taken on time: the instruction is abandoned and
+    // runs again after the return (D4 exceptions.interrupted.*).  Measured
+    // windows: loads (LDM, POP) up to and including their last cycle,
+    // stores (STM, PUSH) before it.  Only exceptions the core itself knows
+    // the time of (SysTick, NVIC/SCB pends) and only when no peripheral
+    // event comes first, so a peripheral's time never runs backwards.
+    // Returns how many cycles from the start an exception at that offset
+    // abandons it (0: never).
+    uint64_t abandon_miss = 0;
+    // Step 2c: the cycle the current (last) instruction started, and how many
+    // cycles shorter this entry is because the exception became takeable
+    // while that instruction was finishing (the handler still starts 12
+    // cycles after the takeable time: fixed-latency entry).
+    uint64_t insn_t0 = 0;
+    int macc = 0;                     // data accesses so far in this instruction (multi_access)
+    inline void multi_access() {
+        if (macc++ && bus->interleave && !bus->hook_busy) interleave_at(insn_t0 + (uint64_t)macc);
+    }
+    __attribute__((noinline)) void interleave_at(uint64_t t) {
+        if (!bus->access_hook) return;
+        bus->hook_busy = true;
+        try { bus->access_hook(core_id, t); } catch (...) { bus->hook_busy = false; throw; }
+        bus->hook_busy = false;
+    }
+    int entry_shrink = 0;
+    int abandon_window(uint16_t hw) const {
+        int n;
+        if ((hw & 0xF000) == 0xC000) {                         // LDM / STM
+            n = __builtin_popcount(hw & 0xFF);
+            uint32_t base = regs[(hw >> 8) & 7];
+            if (mem_kind(base) == MK_IO) return 0;            // not measured
+            return (hw & 0x0800) ? 1 + n + 1 : 1 + n;          // LDM: <= last cycle; STM: < it
+        }
+        if ((hw & 0xFE00) == 0xB400) {                         // PUSH
+            n = __builtin_popcount(hw & 0xFF) + ((hw >> 8) & 1);
+            return 1 + n;
+        }
+        if ((hw & 0xFE00) == 0xBC00) {                         // POP
+            if (hw & 0x100) return 0;                          // POP {.., pc}: not measured
+            n = __builtin_popcount(hw & 0xFF);
+            return 1 + n + 1;
+        }
+        return 0;
+    }
+    // The first cycle after now at which a pending or coming exception the
+    // core knows of becomes takeable (NEVER: none).
+    uint64_t next_takeable_known() const {
+        uint64_t best = NEVER;
+        int ep = exec_priority();
+        for (uint64_t p = exc_pending; p; p &= p - 1) {
+            int n = __builtin_ctzll(p);
+            if (!exc_enabled(n) || exc_priority(n) >= ep) continue;
+            best = std::min(best, std::max(pend_at[n], hold_until));
+        }
+        if (exc_enabled(EXC_SYSTICK) && exc_priority(EXC_SYSTICK) < ep && !(exc_pending >> EXC_SYSTICK & 1))
+            best = std::min(best, std::max(syst_next_pend(), hold_until));
+        return best;
+    }
+    // Before an instruction starts: take an exception on time if it becomes
+    // takeable inside an abandonable instruction.  Returns the exception (0: none).
+    static const uint64_t ABANDON_MAX = 11;    // the longest window: POP {r0-r7} + 1, LDM 8 regs + 1
+    // The per-instruction test, inline: nothing the core or a peripheral has
+    // scheduled is near (next_check <= bus->next_event; a peripheral line rise
+    // is always a bus event), so nothing can land inside this instruction.
+    inline bool abandon_near() const { return next_check < m0_cycles + ABANDON_MAX; }
+    __attribute__((noinline)) int abandon_check() {
+        if (!m0_ready || hold_req) return 0;
+        uint32_t pc = regs[15];
+        if (mem_kind(pc) == MK_IO) return 0;
+        int lim = abandon_window((uint16_t)(mem_get(pc) | mem_get(pc + 1) << 8));
+        if (!lim) return 0;
+        uint64_t T = next_takeable_known();
+        // a peripheral line rising inside the window (only asked when an IRQ is enabled)
+        if (bus->irq_rise_cb && NVIC_ISER && T > m0_cycles + 1) {
+            std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(m0_cycles);
+            if (r.first > m0_cycles && r.first < m0_cycles + (uint64_t)lim) {
+                int ep = exec_priority();
+                for (uint32_t m = r.second; m; m &= m - 1) {
+                    int n = EXC_IRQ0 + __builtin_ctz(m);
+                    if (exc_enabled(n) && exc_priority(n) < ep && !((exc_pending | exc_active) >> n & 1)) {
+                        T = std::min(T, std::max(r.first, hold_until));
+                        break;
+                    }
+                }
+            }
+        }
+        if (T <= m0_cycles || T >= m0_cycles + (uint64_t)lim) return 0;
+        uint64_t t0 = m0_cycles;
+        m0_cycles = T;
+        exc_dirty = true;
+        int n = exc_service();            // brings the peripherals up to T, as at any boundary
+        if (!n) { m0_cycles = t0; abandon_miss++; }   // the look-ahead was wrong (tests: never)
+        return n;
+    }
+
     // Something pending and enabled (whatever its priority) wakes WFI/WFE.
     bool wake_pending() const {
         for (uint64_t p = exc_pending; p; p &= p - 1) {
@@ -2740,12 +2933,24 @@ public:
     // interrupt, no IRQ enabled in the NVIC, nothing pending) the core goes
     // straight on: the chip did so in Level 5's B1 cases, and on a Pico
     // running the SDK its own USB and timer interrupts wake it at once.
-    bool could_wake() const {
-        return ((SYST_CSR & 3) == 3 && SYST_RVR) || NVIC_ISER || exc_pending;
+    // Only an enabled exception counts: a Pico boots with SIO_IRQ_PROC0
+    // pending (core 1's ROM pushes a 0) but disabled, which wakes nothing.
+    // A WFE also sleeps while the other core runs (its SEV wakes it).
+    bool could_wake(bool wfe = false) const {
+        if (((SYST_CSR & 3) == 3 && SYST_RVR) || NVIC_ISER) return true;
+        for (uint64_t p = exc_pending; p; p &= p - 1)
+            if (exc_enabled(__builtin_ctzll(p))) return true;
+        return wfe && peer_running();
+    }
+    bool peer_running() const;
+    // Another core's SEV since this core last looked sets its event register.
+    void poll_sev() {
+        if (bus->sev_count != sev_seen) { sev_seen = bus->sev_count; event_reg = true; }
     }
     void do_wait(bool wfe) {
+        if (wfe) poll_sev();
         if (wfe && event_reg) { event_reg = false; return; }
-        if (!could_wake()) return;
+        if (!could_wake(wfe)) return;
         sleeping = true;
         sleep_why = wfe ? "WFE" : "WFI";
         exc_dirty = true;
@@ -2754,11 +2959,44 @@ public:
     // Asleep: time moves on to the next thing that can wake the core
     // (SysTick, a peripheral's time event).  false: nothing in picosim will
     // (it waits for the outside: a pin, a key) and the core stays asleep.
+    // Stage 5 T3: asleep, move time on to `limit` at most (the other core's
+    // time): true if something woke the core by then (it is awake, its time
+    // when it woke); false if it is still asleep (its time is `limit`).
+    bool sleep_to(uint64_t limit) {
+        if (!sleeping) return true;
+        for (int guard = 0; guard < 1000000; ++guard) {
+            exc_service();
+            if (sleep_why == "WFE") poll_sev();
+            if (wake_pending() || (sleep_why == "WFE" && event_reg)) {
+                sleeping = false;
+                exc_dirty = true;
+                return true;
+            }
+            uint64_t nxt = std::min(next_check, limit);
+            if (nxt <= m0_cycles) {
+                if (m0_cycles >= limit) return false;
+                nxt = m0_cycles + 1;
+            }
+            if (m0_ready) sleep_cycles += nxt - m0_cycles;
+            m0_cycles = nxt;
+            if (m0_cycles >= limit && next_check > limit) {
+                exc_service();                                   // anything due exactly at `limit`
+                if (sleep_why == "WFE") poll_sev();
+                if (wake_pending() || (sleep_why == "WFE" && event_reg)) { sleeping = false; exc_dirty = true; return true; }
+                return false;
+            }
+        }
+        return false;
+    }
+
     bool sleep_until_wake() {
         for (int guard = 0; guard < 1000000; ++guard) {
             exc_service();
+            if (sleep_why == "WFE") poll_sev();
             if (wake_pending() || (sleep_why == "WFE" && event_reg)) {
-                if (sleep_why == "WFE") event_reg = false;
+                // Woken by an event, the event register stays set: the next WFE
+                // goes straight on (measured, campaign I wfe_latch: one SEV gives
+                // two passes through a WFE loop)
                 sleeping = false;
                 exc_dirty = true;
                 return true;
@@ -2801,6 +3039,10 @@ public:
     }
 
     void begin_exception(int n) {
+        {   // step 2c: takeable part-way through the instruction that just ended
+            uint64_t T = std::max(pend_at[n], hold_until);
+            entry_shrink = (m0_ready && T > insn_t0 && T < m0_cycles) ? (int)(m0_cycles - T) : 0;
+        }
         uops.clear(); upc = 0; in_insn = true; exc_seq = n; insn_total = 21;
         ex_n = n;
         add("EXCEPTION_CHECK", "EXCEPTION", [this, n](CycleInfo& c) {
@@ -3075,7 +3317,8 @@ public:
     void finish_exception() {
         exc_seq = 0;
         exc_entries++;
-        if (m0_ready) m0_cycles += EXC_ENTRY_CYCLES;
+        if (m0_ready) m0_cycles += EXC_ENTRY_CYCLES - entry_shrink;
+        entry_shrink = 0;
         log_exc(ex_n, 0, ex_ret, regs[15], ex_frame, regs[14]);
         last_exc = exc_label(ex_n);
     }
@@ -3158,6 +3401,11 @@ public:
             return;
         case 0xE000E014u: syst_update(t); SYST_RVR = v & 0xFFFFFFu; exc_dirty = true; return;
         case 0xE000E018u:
+            // An instruction's store writes in its data phase, one cycle after
+            // m0_cycles (the instruction's start).  Measured 2026-12-03: with it,
+            // D4's interrupted LDM/STM/PUSH/POP tables match the chip on every
+            // row (docs/internal/interrupt-timing-plan.md).
+            if (core) t += 1;
             syst_update(t);
             syst_cvr = 0; syst_countflag = false; syst_tick = syst_ticks_at(t);
             exc_dirty = true;
@@ -3226,10 +3474,16 @@ public:
         hold_until = o.hold_until; hold_req = o.hold_req;
         svc_host_lo = o.svc_host_lo; svc_host_hi = o.svc_host_hi; unhandled_vector = o.unhandled_vector;
         sleeping = o.sleeping; sleep_why = o.sleep_why; event_reg = o.event_reg;
+        sev_seen = bus->sev_count;          // this core's own bus: nothing new from it
         m0_cycles = o.m0_cycles;
         exc_dirty = true;
     }
 };
+
+inline bool CPUCore::peer_running() const {
+    const CPUCore* o = bus->core_ptr[1 - core_id];
+    return o && !o->parked && !o->halted;
+}
 
 // ── System ───────────────────────────────────────────────────────────────────
 // The RP2040: two cores on one bus.  Core 1 starts parked, as it sleeps in
@@ -3282,7 +3536,13 @@ PYBIND11_MODULE(_picosim_core, m) {
         }, py::arg("n"), py::arg("level"))
         .def_readwrite("event_cb", &Bus::event_cb,
              "event_cb(now) -> next event time: the peripherals' time events (RP2040 cycles)")
-        .def_readwrite("next_event", &Bus::next_event);
+        .def_readwrite("next_event", &Bus::next_event)
+        .def_readwrite("access_hook", &Bus::access_hook,
+             "access_hook(core, cycle): before an LDM/STM/PUSH/POP's 2nd and later accesses (E4)")
+        .def_readwrite("interleave", &Bus::interleave, "Call access_hook (both cores running)")
+        .def_readonly("sev_count", &Bus::sev_count, "SEVs so far (any core): each core's event register sees a new one")
+        .def_readwrite("irq_rise_cb", &Bus::irq_rise_cb,
+             "irq_rise_cb(now) -> (cycle, IRQ mask): when a peripheral line next rises (read-only)");
 
     py::class_<CPUCore, std::shared_ptr<CPUCore>>(m, "CPUCore")
         .def(py::init<>(), "A core with a bus of its own")
@@ -3405,6 +3665,12 @@ PYBIND11_MODULE(_picosim_core, m) {
              "The OS's default handler (Thumb address): an exception vectored there stops, naming the missing isr_ name")
         .def_static("exc_label", [](int n) { return exc_label(n); })
         .def_static("isr_name", [](int n) { return isr_name(n); })
+        .def_readonly("abandon_miss", &CPUCore::abandon_miss)
+        .def_readonly("next_check", &CPUCore::next_check, "the next time the core looks at its exceptions and the peripherals' events")
+        .def("sleep_to", [](CPUCore& c, uint64_t limit) { py::gil_scoped_release r; return c.sleep_to(limit); },
+             "asleep: let time pass up to `limit` (the other core's time); true if the core woke")
+        .def("events_moved", [](CPUCore& c) { c.exc_dirty = true; },
+             "the bus's next_event came forward (a peripheral write): look again at the next boundary")
         .def_readwrite("svc_host_lo", &CPUCore::svc_host_lo)
         .def_readwrite("svc_host_hi", &CPUCore::svc_host_hi,
              "SVCs from addresses svc_host_lo..svc_host_hi call svc_handler (picosim's OS); others are SVCall exceptions")

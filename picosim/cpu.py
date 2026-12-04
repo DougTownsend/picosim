@@ -23,7 +23,7 @@ from .uart import UartInReset
 from .memmap import (STACK_TOP, SRAM_BASE, SRAM_END, FLASH_BASE, FLASH_END, ROM_END, fmt,
                      span)
 
-SIMULATED_IO = ("SIO GPIO registers (0xD0000000), IO_BANK0 (0x40014000), "
+SIMULATED_IO = ("SIO GPIO registers, CPUID, the inter-core FIFOs and spinlocks (0xD0000000), IO_BANK0 (0x40014000), "
                 "PADS_BANK0 (0x4001C000), RESETS (0x4000C000), TIMER (0x40054000), UART0 (0x40034000) "
                 "and the Cortex-M0+'s SysTick, NVIC and SCB (0xE000E000)")
 
@@ -79,8 +79,7 @@ PICO_HAS = (
     (0x50200000, 0x50300000, "PIO0's registers (and their repeats, measured on a Pico)"),
     (0x50300000, 0x50400000, "PIO1's registers (and their repeats, measured on a Pico)"),
     (0x50400000, 0x50500000, "the XIP stream FIFO (XIP_AUX) and its repeats"),
-    (0xD0000000, 0xD0001000, "an SIO register picosim does not have (CPUID, the FIFOs, spinlocks, "
-                             "the divider, the interpolators)"),
+    (0xD0000000, 0xD0001000, "an SIO register picosim does not have (the divider, the interpolators)"),
     (0xD0001000, 0xE0000000, "the SIO's registers again: they repeat through 0xDFFFFFFF (measured on a Pico)"),
     (0xE0000000, 0xE0100000, "one of the Cortex-M0+'s own registers (the PPB) that picosim does not "
                              "simulate: the debug registers (DHCSR, DEMCR, the breakpoint and watchpoint "
@@ -313,6 +312,32 @@ def _weak(obj, name):
 
 # ── CPU ────────────────────────────────────────────────────────────────────────
 
+
+def _data_phase(hw):
+    """1 when a 16-bit Thumb instruction reads or writes memory (its first
+    data access is one cycle after it starts: LDR/STR, LDM/STM, PUSH/POP),
+    else 0."""
+    top = hw >> 12
+    if top in (0x5, 0x6, 0x7, 0x8, 0x9, 0xC) or (hw & 0xF800) == 0x4800:
+        return 1
+    return 1 if (hw & 0xF600) == 0xB400 else 0     # PUSH 0xB4/B5, POP 0xBC/BD
+
+
+def _order_key(c):
+    """When core `c`'s next instruction touches the shared bus (decision E4:
+    each access at the cycle it happens): its start, plus one for a load or
+    store, whose data phase is its second cycle.  The core with the smaller
+    key goes next (a tie goes to core 0).  An LDM/STM/PUSH/POP with several
+    accesses still runs whole: only its first access is placed."""
+    t = c.m0_cycles
+    if c.sleeping or c.in_insn:
+        return t
+    try:
+        hw = c.read16(c.pc)
+    except Exception:                                   # noqa: BLE001 - not memory: it faults when run
+        return t
+    return t + _data_phase(hw)
+
 class CPU:
     """The RP2040's two cores on one bus.  Everything here (registers, flags,
     step) is core 0's, as before Stage 5; core 1 is cores[1], parked until
@@ -345,6 +370,16 @@ class CPU:
         self._core.set_reg(13, STACK_TOP)    # SP
         self._core.set_reg(14, 0xFFFFFFFF)   # LR sentinel
         self._core.pc = entry
+        # Core 1, as after reset: in ROM, at its wait loop (core1_rom.s), with
+        # the SDK's core 1 stack; parked (asleep) until it is launched (Stage 5)
+        from .memmap import CORE1_BOOT, CORE1_STACK
+        if len(self.cores) > 1:
+            self.cores[1].pc = CORE1_BOOT
+            self.cores[1].set_reg(13, CORE1_STACK)
+        # VTOR at main: the program's own table, as the SDK's start-up sets it
+        # (memmap.PROGRAM_VECTORS; core 1's is set when it is launched)
+        from .memmap import PROGRAM_VECTORS
+        self._core.write32(0xE000ED08, PROGRAM_VECTORS)
 
         # Copy the program's ROM, flash and SRAM into the C++ core
         memory.image.load_into(self._core)
@@ -355,6 +390,17 @@ class CPU:
         self.bus.peripheral_read  = _weak(self, '_periph_read')
         self.bus.peripheral_write = _weak(self, '_periph_write')
         self.bus.event_cb         = _weak(self, '_event')
+        if hasattr(self.bus, 'irq_rise_cb'):         # cores built before step 2b lack it
+            self.bus.irq_rise_cb  = _weak(self, '_irq_rise')
+        if hasattr(self.bus, 'access_hook'):
+            self.bus.access_hook  = _weak(self, '_interleave')   # E4: LDM/STM/PUSH/POP's later accesses
+        self._held_fault = None
+        # The server's "is a key waiting?" (None: always, as the CLI's stdin
+        # and Step back's replay).  A core about to call getchar with no key
+        # does not run; the run stops with waiting_key set (as core 0's
+        # getchar has always stopped the GUI's Run).
+        self.key_waiting = None
+        self.waiting_key = False
         ref = weakref.ref(self)
         for i, c in enumerate(self.cores):
             c.svc_handler = (lambda num, i=i: ref()._svc_dispatch(num, ref().cores[i]))
@@ -398,6 +444,8 @@ class CPU:
             self._irq_update()
             bus = self.bus
             bus.next_event = min(bus.next_event, self._next_event(self._now()))
+            for c in self.cores:                     # each core looks again (its next_check is older)
+                c.events_moved()
 
     # ── interrupt lines and time events (Stage 4) ─────────────────────────────
     # A peripheral with irq = True has irq_lines() (a mask of IRQ0-31) and
@@ -422,6 +470,21 @@ class CPU:
                 nxt = min(nxt, f(now))
         return nxt
 
+    def _irq_rise(self, now):
+        """Read-only: (when the next peripheral IRQ line rises after `now`,
+        the lines rising then), for the core's on-time exception entry
+        (interrupt-timing-plan step 2b)."""
+        best, mask = (1 << 64) - 1, 0
+        for b in self._irq_blocks:
+            f = getattr(b, 'irq_rise', None)
+            if f:
+                t, m = f(now)
+                if t < best:
+                    best, mask = t, m
+                elif t == best:
+                    mask |= m
+        return best, mask
+
     def _event(self, now):
         for b in self._irq_blocks:
             f = getattr(b, 'advance', None)
@@ -430,12 +493,200 @@ class CPU:
         self._irq_update()
         return self._next_event(now)
 
+    # ── two cores (Stage 5 T3) ────────────────────────────────────────────────
+    # Core 1 runs its boot ROM loop from reset (core1_rom.s): it empties its
+    # FIFO, pushes a 0 to core 0 and sleeps in WFE, as on a Pico (whose NVIC
+    # shows SIO_IRQ_PROC0 pending after boot, D4's ISPR).  picosim runs that
+    # at the start and then parks core 1 while it sleeps there, so a program
+    # that never uses core 1 runs core 0 alone at full speed.  Core 0's first
+    # FIFO write (sio.on_write) un-parks it; from then on run_cores() steps
+    # the core that is behind in RP2040 cycles (decision E4).
+
+    def core1_prelude(self):
+        """Core 1 from reset to its first sleep in the boot ROM loop."""
+        c1 = self.cores[1] if len(self.cores) > 1 else None
+        if c1 is None:
+            return
+        c1.parked = False
+        for _ in range(64):
+            c1.step()
+            if c1.sleeping or c1.halted:
+                break
+        c1.parked = True
+        self._core1_waiting = True                  # parked asleep in the ROM loop, not halted
+
+    def core1_wake(self):
+        """Core 0 wrote the FIFO: core 1 (asleep in its ROM loop, or in its
+        own WFE) goes back on the shared clock."""
+        c1 = self.cores[1] if len(self.cores) > 1 else None
+        if c1 is not None and c1.parked and getattr(self, '_core1_waiting', False):
+            c1.parked = False
+            if getattr(self, '_fast_run', False):
+                # core 0 is in its own fast run(): stop it right after this
+                # write (its loop ends on `parked`, no extra test per
+                # instruction); run_cores() un-parks it and shares the clock
+                self._core.parked = True
+
+    def core1_running(self):
+        c1 = self.cores[1] if len(self.cores) > 1 else None
+        return c1 is not None and not c1.parked and not c1.halted
+
+    def run_cores(self, max_steps, stops=None, core0_steps=None):
+        """Run until core 0 halts (its main returned: the program ends, core 1
+        stays where it is, decision E6), `max_steps` instructions (both cores),
+        core 0 has run `core0_steps` instructions in all (its `steps`), a
+        breakpoint in `stops` on core 0 (after at least one instruction), or
+        core 0 about to call getchar (SVC #3), as CPUCore.run_until.
+        With core 1 parked or halted: core 0's own run()/run_until().
+
+        One order everywhere (Run, Step, Step back's replay): core 1 goes
+        whenever it is behind core 0's clock (a tie goes to core 0), and a
+        run that stops leaves core 1 caught up, so a core-0 position names
+        one state of both cores."""
+        c0 = self._core
+        c1 = self.cores[1] if len(self.cores) > 1 else None
+        stopset = set(stops or ())
+        n = 0
+        self.waiting_key = False
+        while n < max_steps and not c0.halted:
+            if core0_steps is not None and c0.steps >= core0_steps:
+                break
+            if not self.core1_running():
+                # core 0 alone, at full speed, until it ends, stops, or wakes core 1
+                left = max_steps - n
+                if core0_steps is not None:
+                    left = min(left, core0_steps - c0.steps)
+                self._fast_run = True
+                self.bus.interleave = False                 # core 1 not running: no one to interleave
+                try:
+                    n += c0.run_until(left, sorted(stopset)) if stops is not None else c0.run(left)
+                finally:
+                    self._fast_run = False
+                woke = c0.parked                            # core1_wake() stopped it
+                c0.parked = False
+                if not woke or c0.halted:
+                    break                                   # ended, a stop, getchar, or asleep for good
+                continue
+            self.bus.interleave = True
+            a, b = (c0, c1) if _order_key(c0) <= _order_key(c1) else (c1, c0)
+            if a.sleeping and not a.sleep_to(b.m0_cycles):
+                # a sleeps at least until b's time
+                if b.sleeping:
+                    if not b.sleep_to(a.m0_cycles):
+                        # both asleep at the same time: on to the earlier one's next event
+                        t = min(a.next_check, b.next_check)
+                        if t >= (1 << 64) - 1:
+                            break                           # nothing in picosim will wake either
+                        t = max(t, max(a.m0_cycles, b.m0_cycles) + 1)   # always move on
+                        a.sleep_to(t)
+                        b.sleep_to(t)
+                    continue
+                a = b                                       # b is awake: it goes next (a tie
+                                                            # with a sleeping core would spin)
+            if a is c0 and stops is not None:
+                if n and c0.pc in stopset:
+                    break
+                if self._at_getchar(c0):
+                    break
+            if self._blocked(a):
+                self.waiting_key = True                     # a getchar with no key: wait for one
+                return n
+            self._step_core(a)
+            n += 1
+        if not c0.halted:
+            n += self.catch_up()
+        return n
+
+    def _step_core(self, c):
+        try:
+            c.step()
+            c.check_halt()
+            if self._held_fault is not None:                # the other core faulted inside c's
+                c, e = self._held_fault                     # LDM/STM/PUSH/POP (_interleave)
+                self._held_fault = None
+                raise e
+        except Exception as e:                              # a fault: say which core
+            if c is not self._core and e.args and isinstance(e.args[0], str) \
+                    and not e.args[0].startswith('Core 1'):
+                e.args = (f"Core 1: {e.args[0]}",) + e.args[1:]
+            raise
+
+    def raise_held(self):
+        """After a step_cycle() called directly (the server's Step cycle):
+        raise a fault the other core hit inside this core's instruction."""
+        if self._held_fault is not None:
+            c, e = self._held_fault
+            self._held_fault = None
+            if c is not self._core and e.args and isinstance(e.args[0], str) \
+                    and not e.args[0].startswith('Core 1'):
+                e.args = (f"Core 1: {e.args[0]}",) + e.args[1:]
+            raise e
+
+    def _interleave(self, core_id, t):
+        """Core `core_id` is inside an LDM/STM/PUSH/POP and its next data
+        access is at cycle `t` (decision E4): the other core first runs every
+        instruction whose own bus access comes before that (a tie goes to
+        core 0), whole.  A fault there is held until the interrupted
+        instruction ends (_step_core raises it)."""
+        if self._held_fault is not None:
+            return
+        y = self.cores[1 - core_id]
+        if y.parked or y.halted or self._core.halted:
+            return
+        try:
+            while not y.halted and not y.parked:
+                if y.sleeping:
+                    if not y.sleep_to(t):
+                        break                               # asleep past t
+                    continue
+                k = _order_key(y)
+                if k > t or (k == t and core_id == 0) or self._blocked(y):
+                    break
+                y.step()
+                y.check_halt()
+        except Exception as e:                              # noqa: BLE001 - raised by _step_core
+            self._held_fault = (y, e)
+
+    def catch_up(self):
+        """Core 1 runs (whole instructions, or asleep) until it is no longer
+        behind core 0's clock: after a Step on core 0 (decision E5: the other
+        core moves when the shared clock passes it).  Returns its instructions."""
+        c0 = self._core
+        c1 = self.cores[1] if len(self.cores) > 1 else None
+        n = 0
+        self.bus.interleave = self.core1_running()
+        while self.core1_running() and _order_key(c1) < _order_key(c0):   # run_cores' own rule
+            if c1.sleeping:
+                if not c1.sleep_to(c0.m0_cycles):
+                    break                                   # still asleep at core 0's time: core 0 goes
+                continue
+            if self._blocked(c1):
+                break                                       # waits for a key (the next run says so)
+            self._step_core(c1)
+            n += 1
+        return n
+
+    def _blocked(self, c):
+        """Core `c` is about to call getchar and no key is waiting."""
+        if self.key_waiting is None or c.in_insn or c.sleeping or not self._at_getchar(c):
+            return False
+        return not self.key_waiting()
+
+    def _at_getchar(self, c):
+        pc = c.pc
+        try:
+            return (c.read8(pc) | c.read8(pc + 1) << 8) == 0xDF03
+        except Exception:                                   # noqa: BLE001 - not memory: not getchar
+            return False
+
     def outside_change(self):
         """Something outside the program changed (a pin clicked, a key typed):
         update the interrupt lines and wake a sleeping core that can now go on."""
         self._irq_update()
         bus = self.bus
         bus.next_event = min(bus.next_event, self._next_event(self._now()))
+        for c in self.cores:
+            c.events_moved()
         for c in self.cores:
             if c.sleeping:
                 c.wake()

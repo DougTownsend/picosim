@@ -224,7 +224,7 @@ const STATES := {
 		"rtl": "MAR ← VTOR + 4n",
 		"signals": "GateVEC  LD.MAR",
 		"uses": [["exception entry and tail-chaining", "SysTick: 15 × 4 = 0x3C; IRQ k: (16 + k) × 4"]],
-		"note": "picosim's vector table is in ROM at 0x00000000 (VTOR's reset value). The loader fills it with the program's handlers, named as the Pico SDK names them: isr_systick, isr_pendsv, isr_svcall, isr_irq0 … isr_irq31.",
+		"note": "VTOR is 0x00000200 when main starts: the program's own vector table, in ROM (the Pico SDK's start-up points VTOR at the program's table the same way; the boot ROM's own table stays at 0x00000000). The loader fills it with the program's handlers, named as the Pico SDK names them: isr_systick, isr_pendsv, isr_svcall, isr_irq0 … isr_irq31.",
 	},
 	"VECTOR_READ": {
 		"phase": "EXCEPTION",

@@ -110,11 +110,21 @@ class TraceJsonTest(_Cli):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(lines[-1]['stop'], 'fault')
         self.assertIn('0x20000001', lines[-1]['error'])
+        # A student's own SVC is the SVCall exception, as on the chip (only
+        # picosim's OS calls are host calls; decided 2026-12-03): with no
+        # isr_svcall it stops the trace and says what to define.
         ex = os.path.join(self.tmp, 'ex.s')
         with open(ex, 'w') as f:
             f.write('.syntax unified\n.thumb\n.global main\nmain:\n movs r0, #3\n svc #1\n')
         r, lines = self.trace(ex)
-        self.assertEqual((r.returncode, lines[-1]['stop'], lines[-1]['exit_code']), (3, 'exit', 3))
+        self.assertEqual((r.returncode, lines[-1]['stop'], lines[-1]['exit_code']), (1, 'fault', None))
+        self.assertIn('isr_svcall', lines[-1]['error'])
+        # returning from main ends the trace normally
+        ok = os.path.join(self.tmp, 'ok.s')
+        with open(ok, 'w') as f:
+            f.write('.syntax unified\n.thumb\n.global main\nmain:\n movs r0, #3\n bx lr\n')
+        r, lines = self.trace(ok)
+        self.assertEqual((r.returncode, lines[-1]['stop']), (0, 'halt'))
 
 
 class CycleTableTest(unittest.TestCase):
@@ -175,7 +185,7 @@ class ProvenanceTest(unittest.TestCase):
     def test_report_counts_calibration_apart(self):
         with open(os.path.join(HW, 'report.md')) as f:
             text = f.read()
-        self.assertIn('97238 match, 90 timing calibration', text)
+        self.assertIn('97239 match, 90 timing calibration', text)
         self.assertIn('Checked with picosim commit:', text)
         self.assertIn('| Recorded with picosim |', text)
 

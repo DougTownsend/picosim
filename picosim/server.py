@@ -49,7 +49,7 @@ from . import challenge as challenges
 from . import heat
 from . import explain
 from . import teaching
-from .cpu import SimulatorError, svc_write_data
+from .cpu import SimulatorError, svc_write_data, _order_key
 from .pipeline import Pipeline
 from ._picosim_core import CPUCore
 from . import memmap
@@ -75,6 +75,7 @@ CONSOLE_RESEND = 64 * 1024    # characters of earlier output a Step back puts ba
 RUN_SLICE = 0.01              # seconds a full-speed Run runs between looks at the GUI's commands
 RUN_CHUNK = 200_000           # most instructions per run_until call (the size adapts, from 2,000)
 JUMP_SYNC_STEPS = 300_000     # a Step back / Go here that replays more than this runs in slices
+RUN_SHARED_MAX = 10_000_000  # both cores' instructions for one core-0 step (core 0 asleep, core 1 busy)
 JUMP_CHUNK = 50_000           # instructions replayed between looks (I/O-heavy code runs ~1 M/s)
 JUMP_SLICE = 0.05             # seconds of replay between looks
 GOTO_AHEAD = 10_000           # Go here may go this far past the furthest step run (the walkthrough lists 500)
@@ -787,14 +788,15 @@ class Server:
 
     # ── SVC handling for the GUI console ─────────────────────────────────────
 
-    def _svc(self, num):
-        c = self.core
+    def _svc(self, num, c=None):
+        """An OS call from core `c` (either core: one console, decision E7)."""
+        c = c if c is not None else self.prog.cpu.cores[0]
         if num == 0:
             text = svc_write_data(c).decode('latin-1')
             self._printed(text)
         elif num == 1:
             self.exit_code = c.get_reg(0)
-            c.halted = True
+            self.prog.cpu.cores[0].halted = True      # exit() on either core ends the program (E6)
             self.console(f"\n[program exited with code {self.exit_code}]\n", 'system')
         elif num == 2:
             self._printed(chr(c.get_reg(0) & 0xFF))
@@ -805,6 +807,11 @@ class Server:
             c.set_reg(0, ch)
         else:
             raise SimulatorError(f"Unknown SVC #{num}")
+
+    def _wire_svc(self):
+        for core in self.prog.cpu.cores:
+            core.svc_handler = (lambda num, c=core: self._svc(num, c))
+        self.prog.cpu.key_waiting = lambda: bool(self.inp)
 
     def _wire_uart(self, prog):
         """UART0's TX into the console (and the printed text); its RX from
@@ -968,20 +975,65 @@ class Server:
         if c.in_insn and self.needs_input():
             self.waiting_input = True
             return False
+        if not c.in_insn and self._two_cores(c) and self._core1_waits_for_key(c):
+            self.waiting_input = True      # core 1's getchar comes first: wait for a key
+            return False
         self.waiting_input = False
         if not c.in_insn:              # the machine as this instruction begins (Inside views)
             self.insn_snap = explain.snap(c)
         try:
             info = c.step_cycle()
+            self.prog.cpu.raise_held()     # core 1 faulted inside this LDM/STM/PUSH/POP (E4)
         except (RuntimeError, SimulatorError) as e:
             self._fault(e)
             return False
         if info['state'] == 'SLEEP':
+            if self._two_cores(c):         # asleep: core 1 may wake it (SEV); run on to
+                return self._core0_insn(c) # core 0's next whole instruction, as the replay does
             return False                   # asleep: wait for a pin or a key
         self._record(info)
         if info['last']:
             c.check_halt()
+            if self._two_cores(c) and not self._catch_up():
+                return False
         return True
+
+    # ── two cores (Stage 5 T3): core 1 follows core 0's steps ──────────────
+    # cpu.run_cores' order: core 1 runs whenever it is behind core 0's clock
+    # and a stop leaves it caught up, so Step, Run and Step back's replay all
+    # give the same state at a core-0 position.
+
+    def _two_cores(self, c):
+        cpu = self.prog.cpu
+        return c is cpu.cores[0] and cpu.core1_running()
+
+    def _core1_waits_for_key(self, c):
+        cpu = self.prog.cpu
+        c1 = cpu.cores[1]
+        return cpu._blocked(c1) and _order_key(c1) < _order_key(c)
+
+    def _catch_up(self):
+        try:
+            self.prog.cpu.catch_up()
+        except (RuntimeError, SimulatorError) as e:
+            self._fault(e)
+            return False
+        return True
+
+    def _core0_insn(self, c):
+        """Core 0's next instruction on the shared clock (core 1 runs while
+        it is behind, and while core 0 sleeps).  False if nothing moved."""
+        steps = c.steps
+        cpu = self.prog.cpu
+        try:
+            cpu.run_cores(RUN_SHARED_MAX, core0_steps=steps + 1)
+        except (RuntimeError, SimulatorError) as e:
+            self._fault(e)
+            return False
+        self.history = []
+        if cpu.waiting_key and c.steps == steps:
+            self.waiting_input = True              # core 1's getchar (or core 0's): wait for a key
+        return c.steps != steps
 
     def one_insn(self, record=True):
         """Finish the current instruction (or run the next one)."""
@@ -993,6 +1045,8 @@ class Server:
                 self.waiting_input = True
                 return False
             self.waiting_input = False
+            if self._two_cores(c):
+                return self._core0_insn(c)
             steps = c.steps
             try:
                 c.step()
@@ -1001,6 +1055,8 @@ class Server:
                 return False
             c.check_halt()
             self.history = []
+            if self._two_cores(c) and not self._catch_up():  # this instruction launched core 1
+                return False
             return not (c.sleeping and c.steps == steps)     # asleep: wait for a pin or a key
         while True:
             if not self.one_cycle():
@@ -1101,7 +1157,7 @@ class Server:
             while done < want:
                 self.waiting_input = False
                 try:
-                    n = c.run_until(want - done, stops)
+                    n = self.prog.cpu.run_cores(want - done, stops)   # both cores once core 1 runs (T3)
                 except (RuntimeError, SimulatorError) as e:
                     self.history = []
                     self._fault(e)
@@ -1188,7 +1244,7 @@ class Server:
         prog.cpu._core.itrace_enable(heat.TRACE_CAP)   # the heat map's timeline
         self.heat_overview = heat.Overview()
         self.prog, self.path = prog, path
-        self.core.svc_handler = self._svc
+        self._wire_svc()
         self._wire_uart(prog)
         self.running = False
         self.waiting_input = False
@@ -1346,7 +1402,9 @@ class Server:
     # completed, cycles into the next one).
 
     def _pos(self, c=None):
-        c = c or self.core
+        # a position on the replay timeline, which follows core 0 (an edit to
+        # core 1 is journaled at core 0's position too)
+        c = c or (self.prog.cpu.cores[0] if self.prog else self.core)
         if c.in_insn:
             return (c.steps - 1, c.cycle_index)
         return (c.steps, 0)
@@ -1394,21 +1452,22 @@ class Server:
         def next_key():
             return ahead.pop() if ahead else next(keys, 0xFFFFFFFF)
 
-        def svc(num):
+        def svc(num, c):
             if num == 0:
-                out.append(svc_write_data(nc).decode('latin-1'))
+                out.append(svc_write_data(c).decode('latin-1'))
             elif num == 1:
-                nc.halted = True
+                nc.halted = True                 # exit() on either core ends the program (E6)
             elif num == 2:
-                out.append(chr(nc.get_reg(0) & 0xFF))
+                out.append(chr(c.get_reg(0) & 0xFF))
             elif num == 3:
                 ch = next_key()
                 if ch != 0xFFFFFFFF:
                     used.append(ch)
-                nc.set_reg(0, ch)
+                c.set_reg(0, ch)
             else:                                # as the live run (_svc) does (review A4)
                 raise SimulatorError(f"Unknown SVC #{num}")
-        nc.svc_handler = svc
+        for core in new.cpu.cores:
+            core.svc_handler = (lambda num, c=core: svc(num, c))
 
         def uart_rx(peek=False):
             ch = next_key()
@@ -1424,20 +1483,29 @@ class Server:
         if self.skip_boot:
             new.run_to_main()
 
+        ncpu = new.cpu
+
         def advance(pos):
+            # the live machine's order (run_cores; core 1 catches up after
+            # each core-0 instruction), so both cores come out as they were
             done, k = pos
             if nc.in_insn:                       # finish a partial instruction first
                 while nc.in_insn:
                     nc.step_cycle()
                 nc.check_halt()
+                if not nc.halted:
+                    ncpu.catch_up()
             while done > nc.steps and not nc.halted:
-                if not nc.run(min(done - nc.steps, JUMP_CHUNK)):
+                if not ncpu.run_cores(RUN_SHARED_MAX, core0_steps=min(done, nc.steps + JUMP_CHUNK)):
                     break
                 yield nc.steps
             for _ in range(k):
                 info = nc.step_cycle()
+                ncpu.raise_held()
                 if info['last']:
                     nc.check_halt()
+                    if not nc.halted:
+                        ncpu.catch_up()
 
         for pos, kind, data in self.journal:
             if pos > target:
@@ -1488,7 +1556,16 @@ class Server:
         target = self._back_target()
         if target is None:
             return self.error("Already at the start of the program: there is nothing to step back to.")
-        if self._jump(target, 'back'):
+        before = self._pos()
+        for _ in range(8):
+            done = self._jump(target, 'back')
+            if done is not True or self._pos() < before or target[0] == 0:
+                break
+            # two cores: core 0 ran this instruction inside one of core 1's
+            # LDM/STM/PUSH/POP (E4), so the replay reached the same point:
+            # one more instruction back
+            target = (target[0] - 1, 0)
+        if done:
             self.send_state()
 
     def _jump(self, target, kind, then=None):
@@ -1572,7 +1649,7 @@ class Server:
         nc_cycles = new.cpu._core.cycles
         self.heat_overview.snaps = [x for x in self.heat_overview.snaps if x[0] <= nc_cycles]
         self.prog = new
-        self.core.svc_handler = self._svc
+        self._wire_svc()
         self._wire_uart(new)
         self.fault = None
         self.exit_code = None

@@ -9,7 +9,7 @@ import unittest
 
 from picosim.cpu import SimulatorError
 from picosim.loader import load_program
-from picosim.timer import Timer, CLK_PER_US
+from picosim.timer import Timer, CLK_PER_US, TIMER_IRQ_DELAY
 from picosim.uart import Uart
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -71,7 +71,10 @@ class TimerTest(unittest.TestCase):
         clk.t = 40 * 125
         t.advance()
         self.assertEqual(t.read32(TIMER + 0x20), 0)             # disarmed when it fires
-        self.assertEqual(t.read32(TIMER + 0x34), 0b0100)        # INTR
+        self.assertEqual(t.read32(TIMER + 0x34), 0b0100)        # INTR sets at the tick ...
+        self.assertEqual(t.irq_lines(), 0)                      # ... the line reaches the NVIC later
+        self.assertEqual(t.next_event(clk.t), 40 * 125 + TIMER_IRQ_DELAY)
+        clk.t = 40 * 125 + TIMER_IRQ_DELAY
         self.assertEqual(t.irq_lines(), 0b0100)                 # TIMER_IRQ_2 = IRQ 2
         t.write32(TIMER + 0x34, 0b0100)                         # write 1 to clear
         self.assertEqual(t.irq_lines(), 0)
@@ -144,6 +147,40 @@ main:
         entry = [e for e in c.exceptions(8) if e['kind'] == 'entry'][0]
         self.assertEqual(entry['n'], 16)
         self.assertGreaterEqual(entry['time'], 30 * 125)
+
+    def test_alarm_interrupts_a_busy_loop(self):
+        # 2026-12-03: an ALARM0 write brought bus.next_event forward but the
+        # core kept its old next_check, so a busy loop (no WFI) never took it.
+        prog = build(""".global isr_irq0
+.thumb_func
+isr_irq0:
+    ldr r0, =0x40054034
+    movs r1, #1
+    str r1, [r0]
+    adds r7, #1
+    bx lr
+.global main
+.thumb_func
+main:
+    movs r7, #0
+    ldr r0, =0x40054038
+    movs r1, #1
+    str r1, [r0]
+    ldr r0, =0xE000E100
+    str r1, [r0]
+    ldr r0, =0x40054010
+    ldr r1, =30
+    str r1, [r0]
+1:  cmp r7, #1
+    blt 1b
+    bx lr""")
+        c = prog.cpu._core
+        c.run(100000)
+        self.assertTrue(c.halted)
+        self.assertEqual(c.get_reg(7), 1)
+        entry = [e for e in c.exceptions(8) if e['kind'] == 'entry'][0]
+        self.assertEqual(entry['n'], 16)
+        self.assertLess(entry['time'], 30 * 125 + 30)      # taken on time, not late
 
     def test_in_reset_stops(self):
         prog = build(""".global main
@@ -308,3 +345,126 @@ class Pico2GuardTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ChipLatencyTest(unittest.TestCase):
+    """The chip's own measuring routines, run in picosim, give the chip's
+    numbers (2026-12-03; docs/internal/interrupt-timing-plan.md), asleep in
+    WFI and spinning (the spin case needs step 2c: the handler starts 12
+    cycles after the takeable time even when a branch had to finish)."""
+
+    def _alarm(self, k, wait='wfi'):
+        nops = "\n".join(["    nop"] * k)
+        prog = build(f""".global isr_irq0
+.thumb_func
+isr_irq0:
+    ldr r5, [r1]
+    movs r7, #1
+    str r7, [r0, #0x34]
+    bx lr
+.global main
+.thumb_func
+main:
+    push {{r4-r7, lr}}
+    ldr r2, =0xE000E010
+    ldr r3, =0xFFFFFF
+    str r3, [r2, #4]
+    movs r3, #0
+    str r3, [r2, #8]
+    movs r3, #5
+    str r3, [r2]
+    ldr r0, =0x40054000
+    ldr r1, =0xE000E018
+    movs r3, #1
+    str r3, [r0, #0x34]
+    str r3, [r0, #0x38]
+    ldr r2, =0xE000E100
+    str r3, [r2]
+{nops}
+    movs r7, #0
+    ldr r3, [r0, #0x28]
+1:  ldr r4, [r0, #0x28]
+    cmp r4, r3
+    beq 1b
+    ldr r6, [r1]
+    adds r4, #2
+    str r4, [r0, #0x10]
+2:  {wait}
+    cmp r7, #1
+    bne 2b
+    subs r0, r6, r5
+    pop {{r4-r7, pc}}""")
+        c = prog.cpu._core
+        c.run(200000)
+        return round((c.get_reg(0) & 0xFFFFFF) - 2 * 125.001)
+
+    def test_alarm_to_handler_from_wfi(self):
+        # timer.json alarm_to_irq (WFI): 7-13, every value (the poll loop's 7 phases)
+        self.assertEqual({self._alarm(k) for k in range(14)}, set(range(7, 14)))
+
+    def test_alarm_to_handler_spinning(self):
+        # timer.json alarm_to_irq (spin): 7-13, every value
+        self.assertEqual({self._alarm(k, '') for k in range(14)}, set(range(7, 14)))
+
+    def _gpio(self, bypass, wait='wfi'):
+        prog = build(f""".global isr_irq13
+.thumb_func
+isr_irq13:
+    ldr r5, [r1]
+    movs r7, #1
+    str r4, [r2]
+    bx lr
+.global main
+.thumb_func
+main:
+    push {{r4-r7, lr}}
+    ldr r2, =0xE000E010
+    ldr r3, =0xFFFFFF
+    str r3, [r2, #4]
+    movs r3, #0
+    str r3, [r2, #8]
+    movs r3, #5
+    str r3, [r2]
+    ldr r2, =0x40014014
+    movs r3, #5
+    str r3, [r2]
+    ldr r2, =0x4000400C
+    ldr r3, ={4 if bypass else 0}
+    str r3, [r2]
+    ldr r2, =0x40014100
+    ldr r3, =0x800
+    str r3, [r2]
+    ldr r2, =0xE000E100
+    ldr r3, =0x2000
+    str r3, [r2]
+    ldr r0, =0xD0000000
+    ldr r1, =0xE000E018
+    ldr r2, =0x400140F0
+    ldr r3, =4
+    ldr r4, =0xC00
+    movs r7, #0
+    str r3, [r0, #0x18]
+    str r3, [r0, #0x24]
+    ldr r6, =300
+1:  subs r6, #1
+    bne 1b
+    str r4, [r2]
+    ldr r6, [r1]
+    str r3, [r0, #0x14]
+2:  {wait}
+    cmp r7, #1
+    bne 2b
+    str r3, [r0, #0x18]
+    str r3, [r0, #0x28]
+    subs r0, r6, r5
+    pop {{r4-r7, pc}}""")
+        c = prog.cpu._core
+        c.run(100000)
+        return c.get_reg(0) & 0xFFFFFF
+
+    def test_gpio_edge_to_handler_from_wfi(self):
+        # peripherals/gpio_irq.json: 20 cycles, synchroniser on or bypassed
+        self.assertEqual((self._gpio(False), self._gpio(True)), (20, 20))
+
+    def test_gpio_edge_to_handler_spinning(self):
+        self.assertEqual((self._gpio(False, ''), self._gpio(True, '')), (20, 20))

@@ -897,7 +897,7 @@ def _batch(cpu, count=None, trace=False):
                 n += 1
             else:
                 left = RUN_CHUNK if count is None else min(RUN_CHUNK, count - n)
-                n += cpu._core.run(left)
+                n += cpu.run_cores(left)
         return n, 'halt' if cpu.halted else 'count'
     finally:
         signal.signal(signal.SIGINT, old)

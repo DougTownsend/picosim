@@ -91,6 +91,13 @@ SYNC_CYCLES = 2              # the synchroniser's own delay, as the datasheet sa
                              # --pins 2; 10 repeats per delay, run 20261201-153411): 2 cycles on both the
                              # rise and the fall.  Campaign F's pull sweep (3 rise, 2 fall) could not
                              # resolve it, because the slow analog pulls left D unsteady on both edges.
+GPIO_IRQ_DELAY = 6           # a pin's change (the SIO store's cycle) -> IO_IRQ_BANK0 at the NVIC.
+                             # Measured 2026-12-03 (discover gpioirq --pins 2, peripherals/gpio_irq.json):
+                             # SIO store to the handler's first load is 20 cycles, spinning or in WFI,
+                             # with or without PROC_IN_SYNC_BYPASS (which only bypasses the SIO GPIO_IN
+                             # path); picosim gave 17 from WFI, the line held only by the 2-cycle
+                             # STORE_PEND_DELAY.  Fitted on the WFI case.  INTR itself still latches at
+                             # the change.
 
 # IO_BANK0 GPIOn_STATUS bits
 ST_OUTFROMPERI, ST_OUTTOPAD = 1 << 8, 1 << 9
@@ -140,7 +147,7 @@ class GPIO(MemoryBlock):
 
     # State a copy of the machine needs (explain.py's forecast): copy_from().
     _STATE = ('_oe', '_out', '_resets', '_resets_done', '_pads_written')
-    _LISTS = ('_ext', '_ctrl', '_pads', '_base', '_irq_in', '_edges', '_syscfg')
+    _LISTS = ('_ext', '_ctrl', '_pads', '_base', '_irq_in', '_edges', '_syscfg', '_line_at')
 
     def __init__(self):
         super().__init__()                  # no single base/size; handles() overrides
@@ -170,6 +177,7 @@ class GPIO(MemoryBlock):
         self._gin = 0                       # GPIO_IN while nothing moves (set by _update)
         self._irq_in = [False] * NUM_PINS   # the level INTR follows (IRQOVER applied)
         self._edges = [0] * NUM_PINS        # latched EDGE_LOW / EDGE_HIGH bits
+        self._line_at = [0] * NUM_PINS      # the pin's INTS reaches IO_IRQ_BANK0 from this cycle
         self._int = {g: [[0] * 4, [0] * 4] for g in _INT_GROUPS.values()}   # INTE, INTF
         self._syscfg = [_SYSCFG[o][0] for o in sorted(_SYSCFG)]
         # RESETS: as the Pico SDK leaves them before main() runs, IO_BANK0
@@ -379,6 +387,11 @@ class GPIO(MemoryBlock):
         if irq != self._irq_in[i]:
             self._edges[i] |= EDGE_HIGH if irq else EDGE_LOW
             self._irq_in[i] = irq
+            # when the pin changed: its latest change at or before now (older
+            # ones are folded, and any time that old is already past the delay)
+            when = [w for w, _ in self._hist[i] if w <= now]
+            edge = when[-1] if when else now - SYNC_CYCLES - 1
+            self._line_at[i] = max(self._line_at[i], edge + GPIO_IRQ_DELAY)
 
     def _update(self, pins=None):
         """After any change: where each pin is going, and the edges INTR latches.
@@ -598,14 +611,46 @@ class GPIO(MemoryBlock):
         inte, intf = self._int['proc0']
         if not any(inte):
             return 0
-        self._advance(self.clock())
+        now = self.clock()
+        self._advance(now)
         for i in range(NUM_PINS):
             if self._ints('proc0', i):
-                return 1 << 13
+                sh = 4 * (i % 8)
+                forced = intf[i // 8] >> sh & inte[i // 8] >> sh & 0xF     # INTF: at once
+                if forced or now >= self._line_at[i]:                    # INTR: GPIO_IRQ_DELAY after the edge
+                    return 1 << 13
         return 0
 
     def advance(self, now):
         self._advance(now)
+
+    def irq_rise(self, now):
+        """Read-only (interrupt-timing-plan step 2b): (the first cycle after
+        `now` at which IO_IRQ_BANK0 rises for a change that is latched or
+        still in a pin's history, 1 << 13); (NEVER, 0) if none.  Changes
+        nothing."""
+        inte, intf = self._int['proc0']
+        if not any(inte):
+            return (1 << 64) - 1, 0
+        best = (1 << 64) - 1
+        for i in range(NUM_PINS):
+            en = inte[i // 8] >> 4 * (i % 8) & 0xF
+            if not en:
+                continue
+            if self._line_at[i] > now and self._ints('proc0', i):
+                best = min(best, self._line_at[i])
+            level = self._irq_in[i]
+            for when, _ in self._hist[i]:              # changes not latched yet, in order
+                irq = _override(self._ctrl[i] >> 28, self._in_from_pad(i, when))
+                if irq == level:
+                    continue
+                level = irq
+                hit = en & ((LEVEL_HIGH | EDGE_HIGH) if irq else (LEVEL_LOW | EDGE_LOW))
+                t_line = when + GPIO_IRQ_DELAY
+                if hit and t_line > now:
+                    best = min(best, t_line)
+                    break
+        return (best, 1 << 13) if best != (1 << 64) - 1 else (best, 0)
 
     def next_event(self, now):
         """When a pin still on its way (a pull) next changes: its INTR edge
@@ -616,6 +661,10 @@ class GPIO(MemoryBlock):
                 if when > now:
                     nxt = min(nxt, when)
                     break
+        if any(self._int['proc0'][0]):
+            for i in range(NUM_PINS):                # a latched edge still on its way to the NVIC
+                if self._line_at[i] > now and self._ints('proc0', i):
+                    nxt = min(nxt, self._line_at[i])
         return nxt
 
     def funcsel(self, pin):

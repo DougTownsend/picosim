@@ -80,7 +80,7 @@ def run_case(prog, checks, sets=(), input_bytes=b'', step_limit=STEP_LIMIT):
             return out
         n = 0
         while not cpu.halted and n < step_limit:
-            n += cpu._core.run(min(_CHUNK, step_limit - n))
+            n += cpu.run_cores(min(_CHUNK, step_limit - n))
     except (SimulatorError, RuntimeError) as e:
         out.update(stopped='fault', detail=str(e).splitlines()[0] if str(e) else type(e).__name__)
     except SystemExit as e:

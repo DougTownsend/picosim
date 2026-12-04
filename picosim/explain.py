@@ -529,7 +529,7 @@ class Explainer:
         g = sp.cpu.gpio
         if g is not None and gpio is not None:
             g.copy_from(gpio)
-        for name in ('timer', 'uart'):        # the same time, alarms and FIFOs
+        for name in ('timer', 'uart', 'sio'):  # the same time, alarms, FIFOs and spinlocks
             mine, theirs = getattr(sp.cpu, name, None), getattr(others, name, None)
             if mine is not None and theirs is not None:
                 mine.copy_from(theirs)
@@ -563,6 +563,8 @@ class Explainer:
         try:
             while True:
                 info = c.step_cycle()
+                if info.get('state') == 'SLEEP':
+                    break                        # asleep (a WFE waiting for core 1's SEV): no more to show
                 cycles.append({'info': info, 'post': snap(c)})
                 if info['last']:
                     c.check_halt()
@@ -571,8 +573,8 @@ class Explainer:
             if whole_os_calls and call is not None and in_os(call[1]) and not c.halted:
                 whole = self.label(call[1]) or h32(call[1])
                 for _ in range(10000):
-                    if c.halted or (c.pc == call[0] and c.sp >= pre['regs'][13]):
-                        break
+                    if c.halted or c.sleeping or (c.pc == call[0] and c.sp >= pre['regs'][13]):
+                        break                    # (asleep: the call waits, e.g. launch_core1 for core 1)
                     if c.read16(c.pc) == 0xDF03 and not keys:
                         waits = True             # getchar: nothing typed yet
                         break

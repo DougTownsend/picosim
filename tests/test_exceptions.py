@@ -21,7 +21,7 @@ from picosim._picosim_core import (CPUCore, EXC_ENTRY_CYCLES, EXC_RETURN_CYCLES,
                                    HardwareFault)
 from picosim.cpu import SimulatorError
 from picosim.loader import load_program
-from picosim.memmap import SRAM_END, STACK_TOP, VECTOR_TABLE
+from picosim.memmap import SRAM_END, STACK_TOP, VECTOR_TABLE, PROGRAM_VECTORS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEADER = ".syntax unified\n.cpu cortex-m0plus\n.thumb\n"
@@ -495,7 +495,8 @@ class FaultsTest(unittest.TestCase):
         c = prog.cpu._core
         self.assertEqual(c.read32(VECTOR_TABLE), STACK_TOP)
         self.assertEqual(c.read32(VECTOR_TABLE + 4 * 15), prog.names['isr_systick'] | 1)
-        self.assertEqual(c.read32(0xE000ED08), VECTOR_TABLE)
+        self.assertEqual(c.read32(0xE000ED08), PROGRAM_VECTORS)         # the program's table, as the SDK sets it
+        self.assertEqual(c.read32(PROGRAM_VECTORS + 4 * 15), prog.names['isr_systick'] | 1)
 
 
 class SleepTest(unittest.TestCase):
