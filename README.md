@@ -170,9 +170,15 @@ explanation wherever a real Pico would crash with a HardFault:
   variables after `.data` or `.bss`, which go in SRAM.
 
 picosim says when a stop is its own limit rather than the chip's. An access
-to a part of the Pico that picosim does not simulate (TIMER, UART,
-SysTick/NVIC, DMA, PIO, the XIP cache's other views of flash) stops with
-"Not simulated: … a limit of picosim, not a mistake in the program". A store
+to a part of the Pico that picosim does not simulate (DMA, PIO, the XIP
+cache's other views of flash) stops with
+"Not simulated: … a limit of picosim, not a mistake in the program". So does
+a byte or halfword access to the GPIO, IO_BANK0, PADS, RESETS or SIO
+registers (not measured on the chip), and setting SCR.SLEEPONEXIT.
+Exceptions, SysTick, NVIC, SCB, TIMER, UART0 and both cores are simulated.
+Only picosim's own OS calls (putchar/getchar) and BKPT are untimed host
+calls; a student `svc #0` or `svc #1` is an SVCall exception, as on the
+chip. Not simulated, so not timed: DMA, PIO, and XIP cache contention. A store
 into ROM or flash is a teaching stop: the Pico ignores it. Every stop
 carries one of these reasons (`picosim.cpu.stop_reason()`): `hardware-fault`
 (a HardFault on the Pico too), `model-limit` (works on the Pico) or
@@ -186,13 +192,35 @@ RP2040 ran them when they were measured (`hwfacts/`; the encodings in
 campaign B1 and a 5 % sample of B5, replayed by `discover check`; see
 `docs/METHODS.md` E5).
 
+### Two cores
+
+picosim runs both of the RP2040's cores on one clock, with shared memory,
+peripherals and pins. Core 1 sleeps in the boot ROM until core 0 starts it:
+
+```asm
+        ldr     r0, =core1_main     @ the function core 1 runs
+        movs    r1, #0              @ its stack top (0: 0x20041000, the top of SCRATCH_X)
+        bl      launch_core1        @ the boot ROM's FIFO handshake, as the Pico SDK does it
+```
+
+The program ends when core 0's `main` returns; core 1 stops where it is.
+Each core reads its own number from `CPUID` (`0xD0000000`). The SIO FIFOs
+(`FIFO_ST`/`FIFO_WR`/`FIFO_RD` at `0xD0000050`/`54`/`58`), the 32 spinlocks
+(`0xD0000100`-`0xD000017C`), WFE/SEV and bus contention follow what was
+measured on an RP2040 (`hwfacts/dual_core.json`): for example a FIFO write
+alone does not wake a core asleep in WFE (only SEV does), and only the same
+SRAM bank or the APB bridge makes a core wait. picosim moves the core that
+is behind, so a race gives the same result on every run; on a Pico it can
+change from run to run. Instruction-fetch (XIP) contention and the DMA are
+not modelled. See [docs/cycles.md](docs/cycles.md) and examples 15-20.
+
 ### Memory map
 
 picosim uses the RP2040's own addresses (`picosim/memmap.py`):
 
 | Addresses | What is there |
 | --- | --- |
-| `0x00000000`–`0x00003FFF` | ROM: the Pico's boot ROM (empty in picosim) |
+| `0x00000000`–`0x00003FFF` | ROM: in place of the Pico's boot ROM, picosim's reset vector table (`0x00000000`), core 1's wait loop for the `launch_core1` handshake (`0x00000100`) and the program's vector table (`0x00000200`); nothing else |
 | `0x10000000`–`0x100000FF` | flash: picosim's built-in OS (`_start`, `putchar`, `getchar`) |
 | `0x10000100` upward | flash: the program's code and constants (`.text`, `.rodata`), read-only |
 | `0x20000000`–`0x20041FFF` | SRAM: the program's variables (`.data`, `.bss`) from the bottom, the stack from the top (SP starts at `0x20042000`) |
@@ -286,34 +314,40 @@ This needs Godot 4 (4.7 is tested; `godot` on your PATH, or set
 because the Godot project is read from this folder. The Godot project lives in [gui/](gui/) and talks to a Python backend
 ([picosim/server.py](picosim/server.py)) over a local TCP socket.
 
-That connection is private to the GUI picosim started. The launcher makes a
-new secret for each run and hands it to the GUI in the environment
-(`PICOSIM_TOKEN`), never on a command line other users can read. The
-backend serves nothing until a connection sends it, then stops listening.
-It accepts only its own list of commands, with their argument types checked,
-grouped into simulator, file and hardware commands, and it drops a GUI that
-stops reading. Running the project from the Godot editor works the same way:
-the GUI starts the backend and makes the secret itself.
+The connection is private to the GUI picosim started; see
+[docs/METHODS.md](docs/METHODS.md) section 4 (Security of the GUI connection).
 
 ### For beginners: levels and examples
 
 With no program loaded, picosim opens on a welcome page listing the example
 programs in [examples/](examples/). One click opens one, starting with
 `01_hello.s`. Each example begins with comments that say what it does and
-what to watch, and an `@ Chapter: 10 (also 6, 7)` line naming the textbook
-chapter it goes with (and the others it touches). The welcome page and the
-toolbar's **Examples** menu show the chapter, and the guide's examples page
-lists them in the book's order:
+what to watch, and an `@ Topics: Flags and branches; Instructions` line
+naming the pages of picosim's own guide that explain it. The welcome page
+shows each topic as a link that opens its guide page, the toolbar's
+**Examples** menu shows the first one, and the guide's examples pages list
+them all:
 
-| Ch. | Example | Level |
+| Example | Level | Guide pages |
 |---|---|---|
-| 2 | `09_watch_alu.s`: carry vs overflow in the flags | 1 |
-| 5 | `01_hello.s`, `02_add.s` | 1 |
-| 7 | `13_datapath_tour.s`: one of each kind of instruction, cycle by cycle on the datapath | 3 |
-| 8 | `04_memory.s`; `10_bytes_words.s`: little-endian bytes, LDRB/LDRSB/LDRH, alignment | 2 |
-| 10 | `03_count_loop.s` (Level 1), `06_echo.s` | 2 |
-| 11 | `07_function.s` | 2 |
-| 12 | `05_blink_led.s`, `08_button_led.s` (Level 2); `14_fast_blink.s`: APB vs SIO stores and unrolling, in Pico cycles | 4 |
+| `01_hello.s`, `02_add.s` | 1 | Instructions, Serial console, Registers, Hex, binary and ASCII |
+| `03_count_loop.s` | 1 | Flags and branches, Instructions |
+| `09_watch_alu.s`: carry vs overflow in the flags | 1 | Hex, binary and ASCII, Flags and branches, Building blocks |
+| `04_memory.s`; `10_bytes_words.s`: little-endian bytes, LDRB/LDRSB/LDRH, alignment | 2 | Loads and stores, Memory and addresses |
+| `05_blink_led.s`, `08_button_led.s` | 2 | GPIO: controlling pins |
+| `06_echo.s` | 2 | Serial console, Flags and branches |
+| `07_function.s` | 2 | The stack and functions |
+| `11_systick.s`, `12_timer_blink.s` | 3 | Interrupts, timers and UART |
+| `13_datapath_tour.s`: one of each kind of instruction, cycle by cycle on the datapath | 3 | Cycle by cycle, Datapath diagram, Other instructions |
+| `14_fast_blink.s`: APB vs SIO stores and unrolling, in Pico cycles | 4 | Performance formulas, GPIO: controlling pins |
+| `15_two_cores_hello.s`: each core prints its CPUID | 3 | Two cores, Starting core 1 |
+| `16_race.s`, `17_race_fixed.s`: a shared counter without and with a spinlock | 3 | Spinlocks and races, Two cores |
+| `18_fifo_pingpong.s`, `19_producer_consumer.s`: words passed through the SIO FIFOs | 3 | FIFOs, Two cores |
+| `20_bank_conflict.s`: the same loads timed alone and against the other core | 4 | When cores share memory, Two cores |
+
+`examples/c/` holds C versions of `03_count_loop`, `04_memory` and
+`07_function`. `picosim --c-listing FILE.c` prints each C line beside the
+assembly it became. The assembly is the program picosim runs.
 
 Clicking an example's title runs it as it is, with no editor. Its **Edit my
 copy** button saves the student's own copy in `Documents/picosim` (only the
@@ -334,7 +368,7 @@ goes on:
 | Level | Shows |
 |---|---|
 | 1 · Basics | Step instruction, Run, the registers and flags (in decimal at Level 1 and hex from Level 2, or signed; SP, LR and PC always in hex), the disassembly, Explain this step and the serial console |
-| 2 · Memory & I/O | + the Memory tab (a map of memory, the bytes coloured by what they are, the stack as boxes, and what each step read or wrote), the Pico board, Pico (USB serial) mode |
+| 2 · Memory & I/O | + the Memory tab (a map of memory, the bytes colored by what they are, the stack as boxes, and what each step read or wrote), the Pico board, Pico (USB serial) mode |
 | 3 · Inside the CPU | + Step cycle, the CPU diagram and cycle inspector, MAR/MDR/IR, and the walkthrough beside the diagram (every step of the program, the current one marked, Go here to jump to any step, breakpoints) |
 | 4 · Pipeline & performance | + the 2-stage pipeline and the Performance window (the whole app) |
 
@@ -376,7 +410,7 @@ cycles. While Run is on the panel is not rebuilt.
 
 The guide (F1) lists only the topics for the current level. Pass
 `--level=N` after Godot's `--` to override the level for one run, e.g. for
-classroom demos or screenshots. It is written as the course's reference for
+classroom demos or screenshots. It is written as a self-contained reference for
 students who start from nothing: each level has a reading path on its
 *Start here* page, lessons with values taken from the bundled examples, and
 a glossary that grows with the level. Every page opens with a short version
@@ -461,11 +495,12 @@ Pico running Raspberry Pi's debugprobe firmware wired to the target's SWD
 pins. Step-by-step tests compare every register, flag and memory write
 after every instruction; timing tests compare clock cycles measured with
 SysTick against picosim's RP2040 model. The suite is in
-[hwtests/](hwtests/); a stand-in emulator lets you try it without hardware.
+[hwtests/](hwtests/); a stand-in emulator lets you try it without hardware. The dual-core
+Testing has so far been checked only against the stand-in, not on the chip.
 See [docs/hardware-testing.md](docs/hardware-testing.md).
 
-Every instruction takes several clock cycles, as described in the course
-text's datapath chapter. See [docs/cycles.md](docs/cycles.md) for the count
+On the multi-cycle teaching datapath (Level 3) every instruction takes
+several clock cycles. See [docs/cycles.md](docs/cycles.md) for the count
 and state sequence of each instruction.
 
 Run the tests with `python3 -m unittest discover tests`.

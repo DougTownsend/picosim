@@ -252,13 +252,38 @@ and what it covers (the command line under each benchmark, the report's
 - **Scope**: a region runs from the return from `bench_start` up to, not
   including, the `bl bench_stop`; a stretch from the start of main or the
   return from a call up to and including the next call or main's return.
-- **Multi-cycle teaching machine** (region details only): the course's
+- **Multi-cycle teaching datapath** (region details only): picosim's teaching
   datapath, not the RP2040's timing.
 
 The lab [Timing and accuracy](lab-timing-accuracy.md) walks through all of
 these with a loop and the branch benchmark.
 
 ---
+
+### Two cores
+
+A program that starts core 1 (it calls `launch_core1`, or has an
+`@ Cores: 2` line) cannot be compared step by step. The debugger cannot
+stop both cores after every instruction, and stopping one core changes
+what the other sees. So Testing runs it once at full speed on each
+machine and compares the end. That is when core 0's `main` returns, and
+core 1 stops wherever it is then. It compares both cores' registers and
+flags, the program's memory (the top 16 KiB of SRAM holds both stacks),
+what each core printed, and GPIO_OUT / GPIO_OE.
+
+On the chip, the debugger reaches both cores (OpenOCD without `USE_CORE`,
+on two GDB ports in a row). Before the program is loaded, core 1 is put
+back in the boot ROM. `launch_core1` is real code in the chip's OS, so the
+boot ROM's own handshake starts core 1, as in a real program. VTOR is set
+to picosim's value first: the boot ROM takes a VTOR of 0 for the start of
+the handshake and begins again. A `putchar` or `getchar` stops only the core
+that called it, and the other keeps running.
+
+If core 1's function has returned on both machines, it is asleep in the
+boot ROM. picosim's ROM code is not the chip's, so its registers are shown
+there but not compared. A program whose result depends on timing (a race,
+a SysTick count) can come out differently on a chip from run to run. That
+is a real difference, not a fault in the test.
 
 ## What you need
 
@@ -402,9 +427,13 @@ Everything is also available without the window:
   picosim's **Flash** button runs from flash through the XIP cache, which
   adds wait states on a cache miss (mostly on the first pass through a
   loop).
-- **Interrupts, exceptions other than HardFault, the second core, and
-  peripherals other than RESETS, IO_BANK0, PADS_BANK0 and the SIO's GPIO
-  registers.** picosim does not model them.
+- **Interrupts.** picosim models them (SysTick, the NVIC, TIMER, GPIO
+  edges), but Testing refuses a program with `isr_` handlers: an
+  interrupt arrives at a time that single-stepping changes. Run such a
+  program on the board with **Flash** instead.
+- **Two cores, step by step.** A program that starts core 1 is compared
+  once, at the end (see Two cores above), not after every instruction.
+  It has no Timing test yet.
 
 ## Results from a real RP2040 (2026-10-29)
 

@@ -47,14 +47,14 @@ has them. They are not yet archived anywhere public (review item H3).
 | T6 | DMB, DSB, ISB, MRS and MSR take 3 cycles. CPSID, CPSIE, NOP, YIELD and SEV take 1. SEV then WFE takes 3 | `hwfacts/timing.json`: `timing.D3.*` (19 forms) | Code in striped SRAM, word and halfword aligned (each form repeated 16 times) | 5 runs |
 | T7 | OpenOCD's polling does not change the timing | `hwfacts/timing.json`: `timing.D5.changed_by_polling` = 0 of 13 forms | | 13 forms |
 | T8 | Instruction fetch from SRAM is 1 cycle per fetch in every bank, word or halfword aligned | `hwfacts/memory_map.json` `timing` (`fetch` rows) | | see `raw` |
-| T9 | Exceptions: from SVC to the handler's first instruction 13 cycles; PendSV and IRQ26–31 12 cycles from the end of the trigger; return (`BX LR` with EXC_RETURN) 13 cycles. picosim does not model exceptions and does not time SVC or BKPT | `hwfacts/exceptions.json`: `exceptions.entry.latency_*`, `exceptions.exit.latency_*` | Campaign D4, 2026-11-10. The Arm TRM gives 15 cycles from the interrupt signal; this interval starts later, so the two are not the same measurement | 5 runs per case (`runs_per_case`) |
+| T9 | Exceptions: from SVC to the handler's first instruction 13 cycles; PendSV and IRQ26–31 12 cycles from the end of the trigger; return (`BX LR` with EXC_RETURN) 13 cycles. picosim models these (Stage 4); the offsets still to fix are in section 4 | `hwfacts/exceptions.json`: `exceptions.entry.latency_*`, `exceptions.exit.latency_*` | Campaign D4, 2026-11-10. The Arm TRM gives 15 cycles from the interrupt signal; this interval starts later, so the two are not the same measurement | 5 runs per case (`runs_per_case`) |
 | T10 | The multiplier takes 1 cycle (MULS) | `hwfacts/timing.json`: `timing.D1.muls_r0_r1_r0.*` | as T2 | as T2 |
 
 ### 2.2 Instructions: what they do
 
 | # | Claim | Source | Conditions | N |
 |---|---|---|---|---|
-| E1 | Of the recorded chip cases that `check` replays, 97,238 match picosim, 1 differs (a known difference, E3), and 97,239 were compared in all | `hwfacts/report.md` | 97,623 cases: all of B1 (every 16-bit encoding), a seeded 5 % of B2–B5, and all of D1–D3. Not compared: 36 pending the exception model, 1 pending Stage 2, 1 that loaded memory the agent never set, and 256 skipped. Another 90 are timing calibration (an empty body that sets the baseline), with nothing to compare. 12,293 cases were compared in part (see the report). `tests/test_hwfacts.py` replays them on every test run | 97,239 compared |
+| E1 | Of the recorded chip cases that `check` replays, 97,238 match picosim, 1 differs (a known difference, E3), and 97,239 were compared in all | `hwfacts/report.md` | 97,623 cases: all of B1 (every 16-bit encoding), a seeded 5 % of B2–B5, and all of D1–D3. Not compared: 36 exception cases (recorded before the exception model was built and not yet re-compared), 1 pending Stage 2, 1 that loaded memory the agent never set, and 256 skipped. Another 90 are timing calibration (an empty body that sets the baseline), with nothing to compare. 12,293 cases were compared in part (see the report). `tests/test_hwfacts.py` replays them on every test run | 97,239 compared |
 | E2 | Older text gave this figure as "97,328 match". That figure counted the 90 calibration cases as matches. The correct figure is 97,238 | `docs/level5-discovery-plan.md` (the old figure); `hwfacts/report.md` (corrected 2026-11-30) | | |
 | E3 | Known differences: `MRS Rd, MSP` and `MSR MSP, Rn` while Thread mode runs on the PSP. The RP2040 uses MSP; picosim has one SP | `hwfacts/known_differences.json` | B5, 2026-11-12 | 20 and 3 cases in the full B5 run |
 | E4 | The full B runs had 751,202 cases (B1 59,386; B2 389,584; B3 109,568; B4 60,762; B5 131,902). When each was recorded, picosim differed on B1 40, B3 37, B4 284 and B5 528 cases. Only the 5 % sample of B2–B5 is replayed in the repository, so whether all of those differences have since been fixed has not been checked here | `hwfacts/encodings.json` `stages.*.check` | 2026-11-10 to 2026-11-12 | as listed |
@@ -86,9 +86,9 @@ has them. They are not yet archived anywhere public (review item H3).
 ### 2.5 The teaching datapath (not a claim about the chip)
 
 The multi-cycle counts (`docs/cycles.md`, the "Cycles" column, and every
-"datapath cycles" value) are the cycles of the course's teaching machine.
-They come from clocking its FSM (`picosim/cycles.py`) and are checked against
-Chapter 7 of the course text. They are not measurements of the RP2040 and
+"datapath cycles" value) are the cycles of picosim's teaching datapath.
+They come from clocking its FSM (`picosim/cycles.py`), and
+`tests/test_cycle_core.py` holds them to its summary table. They are not measurements of the RP2040 and
 should never be compared with Pico cycles as if they were.
 
 ## 3. Getting the data
@@ -130,11 +130,25 @@ should never be compared with Pico cycles as if they were.
   Pico-cycle total for code in flash is therefore a **lower bound**. Campaign D's
   exact agreement (T2) is for code in SRAM. The GUI labels flash totals as
   lower bounds (review item H4).
-* **One core.** No second core runs, so the bus never has another master
-  (and no DMA).
-* **No exceptions or interrupts.** picosim runs SVC calls directly, and gives
-  SVC and BKPT no Pico time. A run's total leaves them out and counts them
-  separately (`rp2040_untimed`). The chip's numbers are in T9.
+* **Two cores, no DMA or PIO.** Both cores run, with SIO FIFOs, spinlocks,
+  WFE/SEV and bus contention per SRAM bank as measured on the chip
+  (`picosim/arbiter.py`, `hwfacts/dual_core.json`). DMA, PIO and XIP cache
+  contention are not simulated (not measured). Dual-core Testing has been
+  checked only against the stand-in, not the chip.
+* **Exceptions and peripherals.** Exceptions, SysTick, NVIC, SCB, TIMER and
+  UART0 are simulated. Only picosim's own OS calls (putchar/getchar) and
+  BKPT are untimed host calls; a run's total leaves them out and counts them
+  separately (`rp2040_untimed`). Student `svc #0`/`#1` are SVCall exceptions.
+  Known measured offsets, not yet fixed: the TIMER alarm interrupt arrives
+  about 6-7 cycles early, a GPIO edge interrupt 2 early, and WFI wakes 1
+  cycle fast (`hwfacts/environment.json`).
+* **Narrow and unmeasured accesses.** A byte or halfword access to GPIO,
+  IO_BANK0, PADS, RESETS or SIO registers stops with "Not simulated"
+  (unmeasured on the chip). Narrow writes to TIMER, UART and BUSCTRL copy
+  the value into every byte lane (RP2040 datasheet 2.1.4). SCR.SLEEPONEXIT
+  stops with "Not simulated". WFI and WFE wake only on an exception that
+  would preempt (ARMv6-M). UART TX holds 1 character with LCR_H.FEN=0 and
+  32 with FEN=1 (32 measured). IRQ 13 and SIO_IRQ_PROCn are per core.
 * **APB waits are generalised.** They were measured at IO_BANK0, PADS_BANK0
   and RESETS and are applied to every APB peripheral.
 * **One chip and one board.** There is no chip-to-chip spread (campaign H
@@ -153,6 +167,9 @@ should never be compared with Pico cycles as if they were.
   clean commit and the board.
 * **Replay sample.** The repository replays all of B1 and D but only a 5 %
   sample of B2–B5 (E4).
+* **Security of the GUI connection.** That connection is private to the GUI picosim started. The launcher makes a new secret for each run and hands it to the GUI in the environment (`PICOSIM_TOKEN`), never on a command line other users can read. The backend serves nothing until a connection sends it, then stops listening. It accepts only its own list of commands, with their argument types checked, grouped into simulator, file and hardware commands, and it drops a GUI that stops reading. Running the project from the Godot editor works the same way: the GUI starts the backend and makes the secret itself.
 * **Facts about picosim inside `hwfacts/`** (the `picosim.*` facts) describe
-  picosim as it was when they were recorded. Some are out of date (e.g.
-  `picosim.gpio` says the synchroniser is not modelled; it now is).
+  picosim as it was when they were recorded. Some are out of date: the
+  `picosim.*` entries in `hwfacts/peripherals/gpio_flashed.json` say the
+  GPIO synchroniser and pull rise time are not modelled (they are now), and
+  those in `timer.json` and `uart.json` say "not modelled" (both are now).
