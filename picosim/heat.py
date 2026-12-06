@@ -554,6 +554,31 @@ class Overview:
 MAX_COLS = 4096               # timeline columns per request
 
 
+class CoreLayer:
+    """The heat map's core-1 or both-cores layer (Stage 5 T6): profile()
+    of core 1, or both cores' profiles added up by address.  Only the
+    totals and per-line views use it; the timeline is core 0's trace."""
+
+    def __init__(self, cores, layer):
+        self.cores = list(cores) if layer == 'both' else [cores[1]]
+
+    def profile(self):
+        if len(self.cores) == 1:
+            return self.cores[0].profile()
+        out = {}
+        for c in self.cores:
+            for rec in c.profile():
+                have = out.get(rec['addr'])
+                if have is None:
+                    out[rec['addr']] = dict(rec, reads=list(rec['reads']), writes=list(rec['writes']))
+                    continue
+                for k in ('execs', 'branched', 'taken'):
+                    have[k] += rec[k]
+                for k in ('reads', 'writes'):
+                    have[k] = [a + b for a, b in zip(have[k], rec[k])]
+        return [out[a] for a in sorted(out)]
+
+
 def _rows(model, with_split):
     return [r for r in table(model) if with_split or not r['id'].startswith('mem:')]
 

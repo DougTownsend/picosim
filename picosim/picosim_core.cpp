@@ -196,10 +196,17 @@ struct Bus {
     // callback, so a per-core register (SIO CPUID, the FIFOs) can answer.
     int active_core = 0;
     // Interrupt request lines IRQ0-31 from the peripherals (level, 1 =
-    // asserted), as the RP2040 wires each one to both cores' NVICs.  The
-    // peripherals in Python set them (set_irq_lines); each core latches a
-    // line that is high into its NVIC's pending bits.
-    uint32_t irq_lines = 0;
+    // asserted), one word per core: most lines reach both cores' NVICs, but
+    // IO_IRQ_BANK0 (IRQ 13) comes from each core's own PROCn_INTS and
+    // SIO_IRQ_PROCn reaches core n only.  The peripherals in Python set them
+    // (set_core_irq_lines); each core latches a line that is high into its
+    // NVIC's pending bits.
+    uint32_t irq_lines_c[2] = {0, 0};
+    // lines_cb(core) -> that core's lines at its own time (bus.active_core
+    // is set to it first).  With two cores one can move a peripheral's time
+    // past the other's; a core that sees a new line asks again at its time,
+    // so it does not take an interrupt before the line rose (review 12-06).
+    std::function<uint32_t(int)> lines_cb;
     // Time events of the peripherals (a TIMER alarm): event_cb(now) is
     // called at the first instruction boundary at or after next_event (RP2040
     // cycles, CPUCore::m0_cycles) and returns the next one (UINT64_MAX: none).
@@ -412,7 +419,7 @@ public:
         for (auto& t : pend_at) t = 0;
     }
 
-    // ── datapath state (cycle-level model, Chapter 7 teaching datapath) ──────
+    // ── datapath state (cycle-level model of the teaching datapath) ──────
     uint32_t MAR = 0, MDR = 0, IR = 0, IR2 = 0, ALU_A = 0, ALU_B = 0, TMP = 0;
     uint64_t cycles = 0;
     std::vector<MemWrite>* mem_log = nullptr;
@@ -618,9 +625,9 @@ public:
             }
         }
         bus->active_core = core_id;
-        uint32_t lines = bus->irq_lines;
+        uint32_t lines = bus->irq_lines_c[core_id];
         if (bus->peripheral_write) bus->peripheral_write(addr, val, n);
-        if (bus->irq_lines != lines && count_data) {   // the store raised (or dropped) an IRQ line
+        if (bus->irq_lines_c[core_id] != lines && count_data) {   // the store raised (or dropped) an IRQ line
             hold_req = std::max(hold_req, STORE_PEND_DELAY);
             exc_dirty = true;
         }
@@ -955,7 +962,7 @@ public:
     }
 
     // S9 (2026-12-03): a fault in step() ends where the cycle-by-cycle machine
-    // ends.  step() charged the whole instruction's textbook cycles up front
+    // ends.  step() charged the whole instruction's datapath cycles up front
     // (PUSH/POP now change SP only after every access worked); so put the count back and
     // run the instruction again with step_cycle(), which stops at the cycle
     // the fault happens in and raises the same fault (it does not return).
@@ -965,7 +972,7 @@ public:
     // fault (the core's, picosim's own stop, or a peripheral's Python error)
     // is replayed by refault(); anything else (SystemExit, Ctrl+C, a fault
     // inside an exception return) just leaves the instruction undone.
-    // The instruction's textbook cycles come from IR/IR2 (set before it ran),
+    // The instruction's datapath cycles come from IR/IR2 (set before it ran),
     // not a step() local: keeping one live across exec cost ~4 % run speed.
     __attribute__((noinline, cold)) void on_fault() {
         const uint32_t cc = is_32bit_thumb(IR) ? insn_cycle_count(IR, IR2) : insn_cycle_count(IR, 0);
@@ -1755,7 +1762,7 @@ public:
     //  Every instruction is a sequence of clocked FSM states.  All instructions
     //  share FETCH_ADDR → FETCH_MEMORY → FETCH_IR (plus FETCH2_* for 32-bit
     //  encodings), then DECODE appends the instruction-specific states.  The
-    //  sequences follow Chapter 7 of the course text; see docs/cycles.md.
+    //  sequences are picosim's teaching datapath; see docs/cycles.md.
     // ═════════════════════════════════════════════════════════════════════════
 
     enum Kind { K_ALU, K_ADR, K_LOAD, K_STORE, K_B, K_BCOND, K_BX, K_BLX,
@@ -1888,7 +1895,7 @@ public:
 
     // ── operand description for operate instructions ────────────────────────
 
-    // op is the ALUK value.  Chapter 7's ALUK names the ALU function, not
+    // op is the ALUK value.  The datapath's ALUK names the ALU function, not
     // the instruction: CMP is ALUK=SUB, CMN ADD and TST AND, with no LD.REG.
     // mn is the instruction's own name, for the text.
     struct AluInfo {
@@ -2280,7 +2287,7 @@ public:
                 if (a.rd == 15 && regs[15] != pc_before) c.branch = 1;
             }
             if (a.flags) {
-                // name only the flags this operation writes (Ch. 7: LD.CC
+                // name only the flags this operation writes (LD.CC
                 // captures the flags the instruction is defined to set)
                 c.signals.push_back("LD.CC");
                 std::string fw = flags_written(a, shift_b), fv;
@@ -2315,7 +2322,7 @@ public:
     void build_mem(CycleInfo& ci, MemInfo m) {
         std::string sz = m.width == 4 ? "word" : m.width == 2 ? "halfword" : "byte";
         std::string a1 = m.lit ? "Align(PC,4)" : m.rn == 13 ? "SP" : "SR1";
-        // as Ch. 7's DECODE: DR for a load, SR1 for the base register (SR2
+        // as the datapath's DECODE: DR for a load, SR1 for the base register (SR2
         // for an index register); a store's data register is read through
         // SR1 later, in FETCH_OPERANDS
         ci.signals = {};
@@ -2399,7 +2406,7 @@ public:
                 c.desc = "Target = PC(" + hex32(_insn_addr + 4) + ") + " + std::to_string(off) +
                          " = " + hex32(target) + "; branch taken, PC <- target";
             } else {
-                // Ch. 7: BranchTaken=0 selects the sequential PC and LD.PC still loads it.
+                // BranchTaken=0 selects the sequential PC and LD.PC still loads it.
                 // The incrementer adds 0 (PCINC=+0), so the PC reloads the value fetch gave it.
                 c.signals.insert(c.signals.end(), {"PCINC=+0", "PCMUX=INC", "LD.PC"});
                 c.desc = std::string("Condition ") + cn[c4] + " false (NZCV=" + std::to_string(N) +
@@ -2676,7 +2683,7 @@ public:
     //  At each instruction boundary the core checks for an exception to take
     //  (exc_service): pending, enabled, takeable by now (pend_at, hold_until)
     //  and of a higher priority than the execution priority.  Entry and
-    //  return are sequences of clocked states (textbook Chapter 13), run by
+    //  return are sequences of clocked states (as the datapath's other states), run by
     //  step_cycle(); step() runs the same states at once.  Entry is a step of
     //  its own (it is not an instruction); a return is part of the BX or POP
     //  that starts it.  RP2040 time (m0_cycles) uses the numbers measured on
@@ -2725,6 +2732,7 @@ public:
     }
     void pend(int n, uint64_t at) {
         uint64_t b = 1ull << n;
+        if (!(exc_pending & b) && (SCR & 0x10u)) event_reg = true;   // SEVONPEND: a wake-up event for WFE
         if (!(exc_pending & b) || at < pend_at[n]) pend_at[n] = at;
         exc_pending |= b;
         exc_dirty = true;
@@ -2777,7 +2785,7 @@ public:
         // (Python bringing bus->next_event forward, a TIMER ALARMn write, calls
         // events_moved() on every core, which sets exc_dirty: one compare here.)
         return exc_dirty || m0_cycles >= next_check ||
-               (bus->irq_lines & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0));
+               (bus->irq_lines_c[core_id] & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0));
     }
 
     // Brings SysTick, the peripherals' time events and the IRQ lines up to
@@ -2791,9 +2799,16 @@ public:
             bus->next_event = bus->event_cb(t);
         }
         syst_update(t);
-        uint32_t lines = bus->irq_lines & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0);
+        uint32_t mask_out = ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0);
+        uint32_t lines = bus->irq_lines_c[core_id] & mask_out;
+        if (lines && bus->lines_cb) {                          // a new line: as seen at this core's time
+            bus->active_core = core_id;
+            bus->irq_lines_c[core_id] = bus->lines_cb(core_id);
+            lines = bus->irq_lines_c[core_id] & mask_out;
+        }
         uint64_t rise = t; uint32_t rise_mask = 0;
         if (lines && bus->irq_rise_cb && insn_t0 < t) {        // when they really rose (step 2c)
+            bus->active_core = core_id;
             std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(insn_t0);
             if (r.first > insn_t0 && r.first <= t) { rise = r.first; rise_mask = r.second; }
         }
@@ -2839,6 +2854,17 @@ public:
     // cycles after the takeable time: fixed-latency entry).
     uint64_t insn_t0 = 0;
     int macc = 0;                     // data accesses so far in this instruction (multi_access)
+    // Stage 5 T5: cycles this core waited for a bus port the other core had
+    // (arbiter.py).  bus_wait(n) makes the current instruction (or, between
+    // instructions, the next one) n cycles later: its start, its later
+    // accesses and its end all move.
+    uint64_t bus_wait_cycles = 0;
+    void bus_wait(uint64_t n) {
+        if (!m0_ready || !n) return;
+        m0_cycles += n;
+        insn_t0 += n;
+        bus_wait_cycles += n;
+    }
     inline void multi_access() {
         if (macc++ && bus->interleave && !bus->hook_busy) interleave_at(insn_t0 + (uint64_t)macc);
     }
@@ -2898,6 +2924,7 @@ public:
         uint64_t T = next_takeable_known();
         // a peripheral line rising inside the window (only asked when an IRQ is enabled)
         if (bus->irq_rise_cb && NVIC_ISER && T > m0_cycles + 1) {
+            bus->active_core = core_id;
             std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(m0_cycles);
             if (r.first > m0_cycles && r.first < m0_cycles + (uint64_t)lim) {
                 int ep = exec_priority();
@@ -2919,11 +2946,15 @@ public:
         return n;
     }
 
-    // Something pending and enabled (whatever its priority) wakes WFI/WFE.
+    // WFI/WFE wake on a pending, enabled exception that would preempt what
+    // runs now if PRIMASK were clear (ARMv6-M ARM B1.5.19 / WFI): one of the
+    // same or lower priority than an active handler does not wake it.
     bool wake_pending() const {
+        int cur = 256;
+        for (uint64_t a = exc_active; a; a &= a - 1) cur = std::min(cur, exc_priority(__builtin_ctzll(a)));
         for (uint64_t p = exc_pending; p; p &= p - 1) {
             int n = __builtin_ctzll(p);
-            if (exc_enabled(n) && pend_at[n] <= m0_cycles) return true;
+            if (exc_enabled(n) && pend_at[n] <= m0_cycles && exc_priority(n) < cur) return true;
         }
         return false;
     }
@@ -3053,11 +3084,11 @@ public:
             uint32_t sp = regs[13];
             ex_frame = (sp - 32) & ~7u;
             ex_realign = ex_frame != sp - 32;
-            if (mem_kind(ex_frame) != MK_SRAM || !in_one_memory(ex_frame, 32))
+            if ((mem_kind(ex_frame) != MK_SRAM && mem_kind(ex_frame) != MK_SRAM_NS) || !in_one_memory(ex_frame, 32))
                 throw HardwareFault(
                     "Exception entry (" + exc_label(n) + ") at " + hexs(ex_ret) + ": the 8-word stack frame "
                     "would go at " + hex32(ex_frame) + " (SP = " + hex32(sp) + " - 32), outside SRAM. The Pico "
-                    "cannot save the registers there and locks up. Keep SP inside SRAM (0x20000000-0x20041FFF).");
+                    "cannot save the registers there and locks up. Keep SP inside SRAM (0x20000000-0x20041FFF, or its 0x21000000 view).");
             int ep = exec_priority();
             uint32_t va = VTOR + 4u * (uint32_t)n;
             if (unhandled_vector && in_one_memory(va, 4) && ram_get(va, 4) == unhandled_vector)
@@ -3214,7 +3245,7 @@ public:
     void add_unstack_states() {
         for (int i = 0; i < 8; ++i) {
             add((std::string("UNSTACK_") + stack_name(i)).c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
-                if (mem_kind(MAR) != MK_SRAM)
+                if (mem_kind(MAR) != MK_SRAM && mem_kind(MAR) != MK_SRAM_NS)
                     throw HardwareFault("Exception return: the frame at " + hex32(ex_frame) + " is outside SRAM; "
                                         "the Pico would lock up.");
                 MDR = ram_get(MAR, 4);
@@ -3368,7 +3399,7 @@ public:
         case 0xE000E01Cu: v = 0x0000270Fu; return true;   // SYST_CALIB (measured; the SVD says 0)
         case 0xE000E100u: case 0xE000E180u: v = NVIC_ISER; return true;
         case 0xE000E200u: case 0xE000E280u:
-            v = (uint32_t)(exc_pending >> EXC_IRQ0) | (bus->irq_lines & ~(uint32_t)(exc_active >> EXC_IRQ0));
+            v = (uint32_t)(exc_pending >> EXC_IRQ0) | (bus->irq_lines_c[core_id] & ~(uint32_t)(exc_active >> EXC_IRQ0));
             return true;
         case 0xE000ED00u: v = CPUID_VALUE; return true;
         case 0xE000ED04u: syst_update(t); v = icsr(); return true;
@@ -3433,7 +3464,13 @@ public:
                 throw TeachingStop("The program asked for a system reset (AIRCR.SYSRESETREQ, the instruction at " +
                                    hexs(_insn_addr) + "). The Pico would restart from the boot ROM; picosim stops here.");
             return;
-        case 0xE000ED10u: SCR = v & 0x16u; return;
+        case 0xE000ED10u:
+            if ((v & 2u) && core)
+                throw TeachingStop("Not simulated: the instruction at " + hexs(_insn_addr) + " sets SCR.SLEEPONEXIT "
+                                   "(bit 1 of 0xE000ED10). On the Pico the core would go back to sleep after each "
+                                   "handler returns to Thread mode; picosim does not simulate that. This stop is a "
+                                   "limit of picosim, not a mistake in the program.");
+            SCR = v & 0x16u; return;
         case 0xE000ED14u: return;
         case 0xE000ED1Cu: SHPR2 = v & 0xC0000000u; break;
         case 0xE000ED20u: SHPR3 = v & 0xC0C00000u; break;
@@ -3528,11 +3565,23 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def("get_memory", [](const Bus& b) {
             return py::bytes(reinterpret_cast<const char*>(b.sram), SRAM_SIZE);
         }, "All of SRAM (0x20000000-0x20041FFF).")
-        .def_readwrite("irq_lines", &Bus::irq_lines,
-             "IRQ0-31 request lines (bit n = IRQ n asserted); the peripherals set them")
+        .def_property("irq_lines",
+             [](const Bus& b) { return b.irq_lines_c[0]; },
+             [](Bus& b, uint32_t v) { b.irq_lines_c[0] = b.irq_lines_c[1] = v; },
+             "IRQ0-31 request lines (bit n = IRQ n asserted): reads core 0's, sets both cores'")
+        .def("core_irq_lines", [](const Bus& b, int c) {
+            if (c != 0 && c != 1) throw py::index_error("core must be 0 or 1");
+            return b.irq_lines_c[c];
+        }, py::arg("core"))
+        .def("set_core_irq_lines", [](Bus& b, int c, uint32_t v) {
+            if (c != 0 && c != 1) throw py::index_error("core must be 0 or 1");
+            b.irq_lines_c[c] = v;
+        }, py::arg("core"), py::arg("lines"))
+        .def_readwrite("lines_cb", &Bus::lines_cb,
+             "lines_cb(core) -> that core's IRQ lines at its own time (bus.active_core = core)")
         .def("set_irq", [](Bus& b, int n, bool level) {
             if (n < 0 || n > 31) throw py::index_error("IRQ number must be 0-31");
-            if (level) b.irq_lines |= 1u << n; else b.irq_lines &= ~(1u << n);
+            for (uint32_t& l : b.irq_lines_c) { if (level) l |= 1u << n; else l &= ~(1u << n); }
         }, py::arg("n"), py::arg("level"))
         .def_readwrite("event_cb", &Bus::event_cb,
              "event_cb(now) -> next event time: the peripherals' time events (RP2040 cycles)")
@@ -3704,7 +3753,7 @@ PYBIND11_MODULE(_picosim_core, m) {
             d["ipsr"] = s.IPSR; d["mode"] = s.IPSR ? "Handler" : "Thread";
             d["exception"] = s.IPSR ? py::object(py::str(exc_label((int)s.IPSR))) : py::object(py::none());
             d["pending"] = bits(s.exc_pending); d["active"] = bits(s.exc_active);
-            d["iser"] = s.NVIC_ISER; d["irq_lines"] = s.bus->irq_lines;
+            d["iser"] = s.NVIC_ISER; d["irq_lines"] = s.bus->irq_lines_c[s.core_id];
             d["priorities"] = std::vector<uint32_t>(s.NVIC_IPR, s.NVIC_IPR + 8);
             d["shpr2"] = s.SHPR2; d["shpr3"] = s.SHPR3; d["vtor"] = s.VTOR; d["scr"] = s.SCR;
             d["exec_priority"] = s.exec_priority();
@@ -3815,6 +3864,9 @@ PYBIND11_MODULE(_picosim_core, m) {
             s.m0_apb_load_extra = load_extra; s.m0_apb_store_extra = store_extra; s.m0_mul = mul;
             s.m0_ready = true;
         }, "Turn on the live RP2040 cycle count (timing.install calls this)")
+        .def("bus_wait", &CPUCore::bus_wait, py::arg("n"),
+             "Wait n cycles for a bus port (Stage 5 T5 contention): the current or next instruction moves later")
+        .def_readwrite("bus_wait_cycles", &CPUCore::bus_wait_cycles, "RP2040 cycles spent waiting for the bus")
         .def_readwrite("m0_cycles", &CPUCore::m0_cycles,
              "RP2040 (Cortex-M0+) cycles of the instructions completed so far (timing.py's m0plus rules)")
         .def_readwrite("m0_untimed", &CPUCore::m0_untimed,

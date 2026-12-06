@@ -180,7 +180,7 @@ const INFO := {
 		"title": "VECTOR ADDR",
 		"kind": "Constant source",
 		"what": "Provides the exception vector address for a supervisor call.",
-		"how": "On SVC entry it supplies the SVCall vector address, 0x0000002C (SVCall is exception number 11, and each vector-table entry is 4 bytes), and GateVEC puts it on the bus. A complete exception entry would read the handler's address from that vector and save a stack frame (Chapter 13). picosim simplifies this: it performs the call directly — for example putchar (SVC #2) and getchar (SVC #3) — and continues with the next instruction.",
+		"how": "On SVC entry it supplies the SVCall vector address, 0x0000002C (SVCall is exception number 11, and each vector-table entry is 4 bytes), and GateVEC puts it on the bus. A complete exception entry would read the handler's address from that vector and save a stack frame (see Interrupts, timers and UART in the guide). picosim simplifies this: it performs the call directly — for example putchar (SVC #2) and getchar (SVC #3) — and continues with the next instruction.",
 		"links": [["out", "gateVector", "GateVEC", "to the bus"]],
 		"when": "SVC_CALL (putchar, getchar).",
 	},
@@ -372,7 +372,7 @@ const INFO := {
 		"title": "ALU — Arithmetic Logic Unit",
 		"kind": "Combinational unit with input registers",
 		"what": "Does the arithmetic and logic: ADD, SUB, ADC, SBC, RSB, AND, ORR, EOR, BIC, MVN, shifts (LSL, LSR, ASR, ROR), MUL, extends (SXTB, UXTH…), byte reverses (REV…), compare (CMP, CMN, TST) and PASS.",
-		"how": "Its inputs are A (from SR1) and B (from SR2MUX); ALUK, the operation select, says what to do with them. In FETCH_OPERANDS the inputs are loaded into the ALU A / ALU B input registers at the clock edge (LD.ALUA, LD.ALUB); in the next cycle (EXECUTE_COMMIT) the ALU computes the ALUK function from them. GateALU puts the result on the bus for the register file (or MDR, or the PC); LD.CC loads the N Z C V flags from it. PASS just forwards a value onto the bus. Input A has a 2-to-1 select in front of it, decoded from ALUK and SR1 (it has no control signal of its own): for store data, PASS runs in the same cycle as the SR1 read and takes the SR1 read port directly; for BX it forwards the target already held in ALU A. CMP / CMN / TST set flags without writing a register: they run as ALUK=SUB, ADD and AND (Chapter 7 names the ALU function, not the instruction).",
+		"how": "Its inputs are A (from SR1) and B (from SR2MUX); ALUK, the operation select, says what to do with them. In FETCH_OPERANDS the inputs are loaded into the ALU A / ALU B input registers at the clock edge (LD.ALUA, LD.ALUB); in the next cycle (EXECUTE_COMMIT) the ALU computes the ALUK function from them. GateALU puts the result on the bus for the register file (or MDR, or the PC); LD.CC loads the N Z C V flags from it. PASS just forwards a value onto the bus. Input A has a 2-to-1 select in front of it, decoded from ALUK and SR1 (it has no control signal of its own): for store data, PASS runs in the same cycle as the SR1 read and takes the SR1 read port directly; for BX it forwards the target already held in ALU A. CMP / CMN / TST set flags without writing a register: they run as ALUK=SUB, ADD and AND (ALUK names the ALU function, not the instruction).",
 		"links": [
 			["in", "regfile", "SR1", "A input"],
 			["in", "sr2mux", "", "B input"],

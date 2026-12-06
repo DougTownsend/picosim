@@ -19,6 +19,7 @@ answer if the two ever disagree).  Here:
 import glob
 import os
 import random
+import tempfile
 import unittest
 
 from picosim import timing
@@ -128,13 +129,11 @@ class RulesTest(unittest.TestCase):
     """A few instructions by hand, against Table 81 and the APB measurement."""
 
     def run_body(self, body, steps):
-        src = os.path.join(ROOT, 'tests', '_live_cycles_tmp.s')
-        with open(src, 'w') as f:
-            f.write(".syntax unified\n.cpu cortex-m0plus\n.thumb\nmain:\n" + body + "\n")
-        try:
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'body.s')
+            with open(src, 'w') as f:
+                f.write(".syntax unified\n.cpu cortex-m0plus\n.thumb\nmain:\n" + body + "\n")
             h = Harness(src)
-        finally:
-            os.remove(src)
         core = h.core
         # run to main, then count only the body
         main = h.prog.label_map['main']

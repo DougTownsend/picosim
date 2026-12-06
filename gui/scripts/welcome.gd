@@ -4,8 +4,9 @@ extends CenterContainer
 ## the guide.  main.gd shows it and wires the signals.
 ##
 ## examples() reads examples/*.s next to the gui folder; each file starts with
-## "@ Title:", "@ About:", "@ Level:" and "@ Chapter:" lines (the textbook
-## chapter: "@ Chapter: 10 (also 6, 7)").  The toolbar's Examples menu
+## "@ Title:", "@ About:", "@ Level:" and "@ Topics:" lines (the guide
+## pages it goes with: "@ Topics: Flags and branches; Instructions"; each
+## opens its page when clicked).  The toolbar's Examples menu
 ## uses the same list.  Each example has two buttons: its title runs the
 ## example as it is (nothing to set up, no editor; the original is never
 ## changed), and Edit my copy saves the student's own copy in copies_dir()
@@ -17,6 +18,8 @@ extends CenterContainer
 
 signal open_file_requested
 signal guide_requested
+## A topic under an example: open the guide at that page (a guide.gd topic id).
+signal topic_requested(id: String)
 ## An example's button: run it as it is, or (edit) edit the student's copy.
 signal example_requested(example: Dictionary, edit: bool)
 
@@ -27,29 +30,38 @@ var _box: VBoxContainer
 var _first: Button                 # gets the keyboard focus when the page is shown
 
 
-## The textbook's chapters, as each chapter's own heading names it.  An
-## example's "@ Chapter: 10 (also 6, 7)" line points at these.
-const CHAPTERS := {
-	1: "Computers and Levels of Abstraction",
-	2: "Bits, Data Types, and Operations",
-	3: "Digital Logic Structures",
-	4: "The von Neumann Model and the Instruction Cycle",
-	5: "The ARMv6-M Instruction Set Architecture",
-	6: "Instruction Encoding",
-	7: "The Datapath and Control Unit",
-	8: "Memory in Practice",
-	9: "Assembly Language and the Assembler",
-	10: "Control Flow, Flags, and Loops",
-	11: "Subroutines and the Stack",
-	12: "Input and Output",
-	13: "Exceptions and Interrupts",
+## The guide pages an example's "@ Topics:" line may name: page title ->
+## guide.gd topic id.  Clicking a topic on the welcome page opens that page.
+## tests/gui/edu_flows.gd checks every title here against the guide.
+const TOPICS := {
+	"Writing programs": "programs",
+	"Hex, binary and ASCII": "numbers",
+	"Instructions": "instructions",
+	"Flags and branches": "branches",
+	"Memory and addresses": "memmap",
+	"Loads and stores": "loadstore",
+	"The stack and functions": "stack",
+	"GPIO: controlling pins": "gpio",
+	"Interrupts, timers and UART": "interrupts",
+	"Registers": "registers",
+	"Serial console": "serial",
+	"Building blocks": "blocks",
+	"Datapath diagram": "diagram",
+	"Cycle by cycle": "cycles",
+	"Other instructions": "kinds",
+	"Performance formulas": "perfmath",
+	"Two cores": "cores",
+	"Starting core 1": "launch",
+	"FIFOs": "fifos",
+	"Spinlocks and races": "spinlocks",
+	"When cores share memory": "sharing",
 }
 
 
-## [{path, title, about, level, chapter, also}] for every examples/*.s, in
-## file-name order.  chapter is the textbook chapter the example goes with
-## (0 when it has no "@ Chapter:" line); also lists the other chapters it
-## touches, from "@ Chapter: 10 (also 6, 7)".
+## [{path, title, about, level, topics}] for every examples/*.s, in
+## file-name order.  topics are the guide pages the example goes with, from
+## its "@ Topics: Flags and branches; Instructions" line (the titles of
+## guide.gd pages, separated by ";"); [] when it has none.
 static func examples() -> Array:
 	var dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
 	var out := []
@@ -57,59 +69,50 @@ static func examples() -> Array:
 	names.sort()
 	for f in names:
 		var path := dir.path_join(f)
-		var e := {"path": path, "title": f.get_basename(), "about": "", "level": 1, "chapter": 0, "also": []}
+		var e := {"path": path, "title": f.get_basename(), "about": "", "level": 1, "topics": []}
 		var fh := FileAccess.open(path, FileAccess.READ)
 		while fh and not fh.eof_reached():
 			var line := fh.get_line().strip_edges()
 			if not line.begins_with("@"):
 				break
-			for key in ["Title", "About", "Level", "Chapter"]:
+			for key in ["Title", "About", "Level", "Topics"]:
 				var tag := "@ %s:" % key
 				if line.begins_with(tag):
 					var val := line.substr(tag.length()).strip_edges()
-					if key == "Chapter":
-						var c := parse_chapter(val)
-						e["chapter"] = c[0]
-						e["also"] = c[1]
+					if key == "Topics":
+						e["topics"] = parse_topics(val)
 					else:
 						e[key.to_lower()] = int(val) if key == "Level" else val
 		out.append(e)
 	return out
 
 
-## "10 (also 6, 7)" -> [10, [6, 7]]; "11" -> [11, []].
-static func parse_chapter(text: String) -> Array:
-	var main := int(text.get_slice("(", 0).strip_edges())
-	var also := []
-	if text.contains("(") and text.contains("also"):
-		for part in text.get_slice("(", 1).replace("also", "").replace(")", "").split(","):
-			if part.strip_edges().is_valid_int():
-				also.append(int(part.strip_edges()))
-	return [main, also]
+## "Flags and branches; Instructions" -> ["Flags and branches", "Instructions"].
+static func parse_topics(text: String) -> Array:
+	var out := []
+	for part in text.split(";"):
+		if part.strip_edges() != "":
+			out.append(part.strip_edges())
+	return out
 
 
-## "Ch. 10" (with "also 6, 7" when wanted), or "" for no chapter.
-static func chapter_tag(e: Dictionary, with_also := false) -> String:
-	var c := int(e.get("chapter", 0))
-	if c <= 0:
+## The guide page id for a topic title ("Flags and branches" -> "branches"), or "".
+static func topic_id(title: String) -> String:
+	return str(TOPICS.get(title, ""))
+
+
+## The example's first topic: the guide page it mostly teaches, or "".
+static func topic_tag(e: Dictionary) -> String:
+	var t: Array = e.get("topics", [])
+	return "" if t.is_empty() else str(t[0])
+
+
+## "Guide pages: Flags and branches, Instructions", or "" for no topics.
+static func topic_tip(e: Dictionary) -> String:
+	var t: Array = e.get("topics", [])
+	if t.is_empty():
 		return ""
-	var also: Array = e.get("also", [])
-	if with_also and not also.is_empty():
-		return "Ch. %d (also %s)" % [c, ", ".join(PackedStringArray(also.map(func(n): return str(n))))]
-	return "Ch. %d" % c
-
-
-## "Textbook Chapter 10: Control Flow, Flags, and Loops; also Chapters 6 and 7."
-static func chapter_tip(e: Dictionary) -> String:
-	var c := int(e.get("chapter", 0))
-	if c <= 0:
-		return ""
-	var t := "Textbook Chapter %d: %s" % [c, CHAPTERS.get(c, "")]
-	var also: Array = e.get("also", [])
-	if not also.is_empty():
-		var names := also.map(func(n): return "%d (%s)" % [n, CHAPTERS.get(n, "")])
-		t += "\nAlso Chapter%s %s" % ["s" if also.size() > 1 else "", ", ".join(PackedStringArray(names))]
-	return t
+	return "Guide page%s: %s" % ["s" if t.size() > 1 else "", ", ".join(PackedStringArray(t))]
 
 
 ## The example with this file name, or {}.
@@ -287,7 +290,7 @@ func _build() -> void:
 
 	_box.add_child(HSeparator.new())
 	_box.add_child(_label("Start with an example", 19, "accent"))
-	_box.add_child(_label("Click an example to run it. To change it, use Edit my copy: picosim saves your own copy and opens it in a text editor. Each one names the textbook chapter (Ch.) it goes with.", 14, "muted", true))
+	_box.add_child(_label("Click an example to run it. To change it, use Edit my copy: picosim saves your own copy and opens it in a text editor. Under each one, Read: links to the guide pages that explain what it shows.", 14, "muted", true))
 	var list := GridContainer.new()
 	list.columns = 4
 	list.add_theme_constant_override("h_separation", 14)
@@ -306,7 +309,29 @@ func _build() -> void:
 		var about := _label(str(e["about"]), 14, "muted", true)
 		about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		about.custom_minimum_size.x = 360
-		list.add_child(about)
+		var cell := VBoxContainer.new()
+		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cell.add_theme_constant_override("separation", 0)
+		cell.add_child(about)
+		if not (e.get("topics", []) as Array).is_empty():   # the guide pages it goes with
+			var trow := HFlowContainer.new()
+			trow.add_theme_constant_override("h_separation", 4)
+			trow.add_child(_label("Read:", 13, "dim"))
+			for t in e["topics"]:
+				var id := topic_id(str(t))
+				if id == "":
+					trow.add_child(_label(str(t), 13, "dim"))
+					continue
+				var lk := LinkButton.new()
+				lk.text = str(t)
+				lk.tooltip_text = "Open the guide's page \"%s\"" % t
+				lk.focus_mode = Control.FOCUS_NONE   # Tab stays on the example buttons; the guide lists these too
+				lk.add_theme_font_size_override("font_size", 13)
+				lk.add_theme_color_override("font_color", Palette.c("accent"))
+				lk.pressed.connect(func(): topic_requested.emit(id))
+				trow.add_child(lk)
+			cell.add_child(trow)
+		list.add_child(cell)
 		var has_copy := FileAccess.file_exists(dir.path_join(file))
 		var ed := _button("Open my copy" if has_copy else "Edit my copy",
 			("Open your copy, %s, in picosim and in a text editor" if has_copy else
@@ -322,11 +347,6 @@ func _build() -> void:
 		tags.add_theme_constant_override("separation", 6)
 		tags.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		tags.add_child(tag)
-		if int(e.get("chapter", 0)) > 0:   # the textbook chapter it goes with
-			var ch := _label("· " + chapter_tag(e), 13, "dim")
-			ch.tooltip_text = chapter_tip(e)
-			ch.mouse_filter = Control.MOUSE_FILTER_PASS
-			tags.add_child(ch)
 		list.add_child(tags)
 	_box.add_child(_label("Your copies are saved in %s." % shown_dir(dir), 13, "dim", true))
 

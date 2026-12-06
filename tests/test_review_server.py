@@ -278,5 +278,53 @@ class PastSramTest(unittest.TestCase):
         self.assertIn("0x20041FFF", m)
 
 
+SETTING_SRC = ".equ SPEED, 1   @ <- %s\n"
+
+
+class Review1206Test(unittest.TestCase):
+    """Review 2026-12-06, items 8 and 13."""
+
+    def test_inside_on_core_1_says_so(self):
+        import json
+        s = server(os.path.join(EX, '02_add.s'))
+        for _ in range(3):
+            s.cmd_step_cycle({})
+        s.out.clear()
+        s.dispatch(json.dumps({'cmd': 'inside', 'block': 'alu', 'core': 1}))
+        m = [m for m in s.out if m.get('type') == 'inside'][-1]
+        self.assertFalse(m['ok'])
+        self.assertIn('Core 1 has no cycle-by-cycle view', m['why'])
+        s.out.clear()
+        s.dispatch(json.dumps({'cmd': 'inside', 'block': 'alu', 'core': 0}))
+        self.assertNotIn('Core 1', str([m for m in s.out if m.get('type') == 'inside'][-1].get('why')))
+
+    def test_walkthrough_limit_is_clamped(self):
+        from picosim.server import WALK_LIMIT_MAX
+        s = server(os.path.join(EX, '02_add.s'))
+        for asked, got in ((10 ** 9, WALK_LIMIT_MAX), (-5, 1), (0, 1)):
+            s.out.clear()
+            s.cmd_walkthrough({'compact': True, 'limit': asked})
+            self.assertEqual([m for m in s.out if m.get('type') == 'walkthrough'][-1]['limit'], got)
+
+    def test_stored_setting_not_among_choices_is_dropped(self):
+        from picosim import settings
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        path = os.path.join(d, 'p.s')
+        store = {}
+        old = settings._load_store, settings._save_store
+        settings._load_store = lambda: store
+        settings._save_store = lambda st: None
+        self.addCleanup(lambda: setattr(settings, '_load_store', old[0]) or
+                        setattr(settings, '_save_store', old[1]))
+        with open(path, 'w') as f:
+            f.write(SETTING_SRC % '1: slow; 2: fast')
+        store[os.path.abspath(path)] = {'SPEED': '2'}
+        self.assertEqual(settings.chosen(path), {'SPEED': '2'})
+        with open(path, 'w') as f:
+            f.write(SETTING_SRC % '1: slow; 3: faster')
+        self.assertEqual(settings.chosen(path), {})
+
+
 if __name__ == '__main__':
     unittest.main()

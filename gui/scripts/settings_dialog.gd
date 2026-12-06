@@ -32,11 +32,6 @@ func _ready() -> void:
 	Backend.settings_error.connect(_on_error)
 
 
-## True when the loaded program declares any settings.
-func has_settings() -> bool:
-	return not _settings.is_empty()
-
-
 ## True when any setting differs from the program's own default.
 func changed() -> bool:
 	for s in _settings:

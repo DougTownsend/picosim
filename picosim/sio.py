@@ -53,11 +53,15 @@ class SIO(MemoryBlock):
         self.fifo = (deque(), deque())       # fifo[c]: written by core c, read by the other
         self.err = [0, 0]                    # each core's sticky WOF / ROE
         self.locks = 0
+        # which core claimed each lock (picosim's own record for the views:
+        # the chip keeps none)
+        self.owner = [None] * NUM_LOCKS
 
     def copy_from(self, other):
         self.fifo = (deque(other.fifo[0]), deque(other.fifo[1]))
         self.err = list(other.err)
         self.locks = other.locks
+        self.owner = list(other.owner)
 
     def handles(self, addr):
         off = addr - SIO_BASE
@@ -89,6 +93,7 @@ class SIO(MemoryBlock):
             if self.locks & bit:
                 return 0
             self.locks |= bit
+            self.owner[(off - SPINLOCK0) >> 2] = c
             return bit
         return 0                                 # FIFO_WR reads as 0
 
@@ -105,26 +110,23 @@ class SIO(MemoryBlock):
             if c == 0 and self.on_write is not None:
                 self.on_write()
         elif SPINLOCK0 <= off < SPINLOCK0 + 4 * NUM_LOCKS:
-            self.locks &= ~(1 << ((off - SPINLOCK0) >> 2))
+            n = (off - SPINLOCK0) >> 2
+            self.locks &= ~(1 << n)
+            self.owner[n] = None
 
-    # SIO registers are word registers; a narrower access acts on the word
-    def read16(self, addr):
-        return (self.read32(addr & ~3) >> (8 * (addr & 2))) & 0xFFFF
-
-    def read8(self, addr):
-        return (self.read32(addr & ~3) >> (8 * (addr & 3))) & 0xFF
-
-    def write16(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFFFF) << (8 * (addr & 2)))
-
-    def write8(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFF) << (8 * (addr & 3)))
+    # SIO is on the core's single-cycle IOPORT, not the bus fabric, and its
+    # byte/halfword behaviour is not measured: MemoryBlock's narrow
+    # accesses stop with "Not simulated" (review 2026-12-06; check on the board).
 
     # ── SIO_IRQ_PROC0/1 ─────────────────────────────────────────────────────
 
-    def irq_lines(self):
+    irq_per_core = True              # SIO_IRQ_PROCn reaches core n's NVIC only
+
+    def irq_lines(self, core=None):
+        """SIO_IRQ_PROC0 (IRQ 15) to core 0, SIO_IRQ_PROC1 (IRQ 16) to core 1;
+        core=None: both (for the views and tests)."""
         lines = 0
-        for c in (0, 1):
+        for c in ((0, 1) if core is None else (core,)):
             if self.status(c) & (ST_VLD | ST_WOF | ST_ROE):
                 lines |= 1 << IRQ_PROC[c]
         return lines
@@ -132,4 +134,5 @@ class SIO(MemoryBlock):
     def state(self):
         """For the views."""
         return {'fifo0to1': list(self.fifo[0]), 'fifo1to0': list(self.fifo[1]),
-                'st': [self.status(0), self.status(1)], 'locks': self.locks}
+                'st': [self.status(0), self.status(1)], 'locks': self.locks,
+                'owners': [-1 if o is None else o for o in self.owner]}

@@ -22,6 +22,7 @@ const HelpButton := preload("res://scripts/help_button.gd")
 const ExplainPanel := preload("res://scripts/explain_panel.gd")
 const WalkPanel := preload("res://scripts/walk_panel.gd")
 const NoticeBar := preload("res://scripts/notice_bar.gd")
+const CoreTabs := preload("res://scripts/core_tabs.gd")
 const MACHINES := ["multicycle", "m0plus"]
 
 ## Clock-speed presets (cycles per second); 0 = as fast as possible.
@@ -67,6 +68,10 @@ var zoom_label: Button
 var diagram_area: Control
 var diagram_split: HSplitContainer   # the diagram, with the walkthrough beside it
 var walk_panel                       # every step of the program, and where you are (walk_panel.gd)
+var core_tabs                        # Stage 5 T6: "Core 0 ●  Core 1 ○" above the diagram (core_tabs.gd)
+var core_badge: Label                # Levels 1-2: "Core 1: asleep" in the toolbar, once core 1 is used
+var _c1_prev := {}                   # core 1's registers and flags at its last instruction (its "changed")
+var _c1_changed: Array = []
 var board_note: PanelContainer       # Pico mode: "the board is running", over the dimmed diagram
 var _board_dim := false
 var layout_root: VBoxContainer
@@ -113,7 +118,7 @@ var btn_flash: Button
 var hw_help: Button        # Pico mode's "?": Running on a real Pico
 var btn_diagram: Button
 var machine_select: OptionButton
-var view_menu: MenuButton          # View ▾: the colour scheme
+var view_menu: MenuButton          # View ▾: the color scheme
 var level_select: OptionButton
 var examples_menu: MenuButton
 var btn_perf: Button
@@ -129,6 +134,7 @@ var error_dialog: AcceptDialog
 var _screenshot_path := ""
 var _screenshot_frames := 0
 var _screenshot_wait := 40       # frames to let the UI settle before --screenshot
+var _demo_core := 0              # --demo-core=1: pick core 1's tab before the shot
 var _demo_cycles := 0
 var _demo_steps := 0              # --demo-steps N: press Step N times
 var _demo_back := 0               # --demo-back N: then Step back N times
@@ -196,6 +202,8 @@ func _ready() -> void:
 			_demo_machine = args[i].substr(10)
 		if args[i] == "--settings":
 			_demo_settings = true
+		if args[i].begins_with("--demo-core="):     # screenshots: show this core's tab
+			_demo_core = int(args[i].substr(12))
 		if args[i] == "--shot-frames" and i + 1 < args.size():
 			_screenshot_wait = int(args[i + 1])
 		if args[i] == "--heat-overlay":
@@ -259,6 +267,11 @@ func _process(_delta: float) -> void:
 			ev.global_position = at
 			Input.parse_input_event(ev)
 		_demo_click_gate = ""
+	if _demo_core > 0 and Backend.state.get("loaded", false) and _screenshot_frames == _screenshot_wait - 12:
+		core_tabs._btns[0].set_pressed_no_signal(false)
+		core_tabs._btns[_demo_core].set_pressed_no_signal(true)
+		core_tabs._pick(_demo_core)
+		_demo_core = 0
 	if _demo_component != "" and Backend.state.get("loaded", false) and _screenshot_frames == 10:
 		diagram.select_component(_demo_component)
 		_demo_component = ""
@@ -308,6 +321,7 @@ func _build_ui() -> void:
 	welcome.open_file_requested.connect(_open_dialog)
 	welcome.example_requested.connect(_launch_example)
 	welcome.guide_requested.connect(func(): if guide: guide.open("start"))
+	welcome.topic_requested.connect(func(t): if guide: guide.open(t))
 	root.add_child(welcome)
 
 	# left column
@@ -356,11 +370,20 @@ func _build_ui() -> void:
 	diagram_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	diagram_split.size_flags_stretch_ratio = 2.2
 	right_split.add_child(diagram_split)
+	# the core tabs (two cores, Levels 3-4) sit above the diagram
+	var diagram_col := VBoxContainer.new()
+	diagram_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	diagram_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	diagram_col.add_theme_constant_override("separation", 2)
+	diagram_split.add_child(diagram_col)
+	core_tabs = CoreTabs.new()
+	core_tabs.core_selected.connect(func(_n): _on_state(Backend.state))
+	diagram_col.add_child(core_tabs)
 	diagram_area = MarginContainer.new()   # stacks its children, full size
 	diagram_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	diagram_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diagram_area.custom_minimum_size = Vector2(500, 300)
-	diagram_split.add_child(diagram_area)
+	diagram_col.add_child(diagram_area)
 	walk_panel = WalkPanel.new()
 	diagram_split.add_child(walk_panel)
 	diagram = DiagramView.new()
@@ -552,11 +575,9 @@ func _build_toolbar() -> Control:
 	mode_select = OptionButton.new()
 	mode_select.add_item("Simulator", 0)
 	mode_select.add_item("Pico (USB serial)", 1)
-	mode_select.add_separator()
-	mode_select.add_item("Testing (vs. real RP2040)…", TESTING_ID)
 	mode_select.focus_mode = Control.FOCUS_NONE
 	mode_select.item_selected.connect(_on_mode)
-	mode_select.tooltip_text = "Simulator — run your program here on screen\nPico (USB serial) — talk to a real Raspberry Pi Pico plugged in by USB\nTesting — run tests on a real RP2040 through its debug port and compare it with picosim, step by step and cycle by cycle"
+	_fill_mode_menu()
 	bar.add_child(mode_select)
 	port_select = OptionButton.new()
 	port_select.custom_minimum_size.x = 180
@@ -577,6 +598,11 @@ func _build_toolbar() -> Control:
 	status_label.custom_minimum_size.x = 170
 	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	bar.add_child(status_label)
+	core_badge = Label.new()        # Levels 1-2, once the program uses core 1
+	core_badge.visible = false
+	core_badge.mouse_filter = Control.MOUSE_FILTER_PASS
+	core_badge.tooltip_text = "The RP2040 has two cores. Your program started core 1; it shares the memory and the pins.\nLevel 3 shows each core in the CPU diagram."
+	bar.add_child(core_badge)
 	var zoom_out := _button("−", "Zoom out. Key: %s+−" % _mod(), func(): _set_zoom(zoom - ZOOM_STEP))
 	zoom_label = _button("100%", "Fit to window. Key: %s+0" % _mod(), func(): _set_zoom(_default_zoom()))
 	zoom_label.custom_minimum_size.x = 52
@@ -601,7 +627,7 @@ func _build_toolbar() -> Control:
 	view_menu.text = "View"
 	view_menu.flat = false
 	view_menu.focus_mode = Control.FOCUS_NONE
-	view_menu.tooltip_text = "The colours (System follows your computer's light or dark setting), the tour again, and help pages"
+	view_menu.tooltip_text = "The colors (System follows your computer's light or dark setting), the tour again, and help pages"
 	view_menu.get_popup().id_pressed.connect(_on_view_menu)
 	bar.add_child(view_menu)
 	testing_window = load("res://scripts/testing_window.gd").new()
@@ -634,12 +660,12 @@ func _build_toolbar() -> Control:
 	return bar
 
 
-## The View menu: colours, the tour, the heat overlay (from Level 3, where
+## The View menu: colors, the tour, the heat overlay (from Level 3, where
 ## there is a CPU diagram for it to tint) and the help pages.
 func _fill_view_menu() -> void:
 	var vp := view_menu.get_popup()
 	vp.clear()
-	vp.add_separator("Colours")
+	vp.add_separator("Colors")
 	for i in Palette.ORDER.size():
 		vp.add_radio_check_item(Palette.TITLES[Palette.ORDER[i]], i)
 	vp.add_separator()
@@ -794,9 +820,9 @@ func _fill_examples() -> void:
 	for i in list.size():
 		var e: Dictionary = list[i]
 		var tag := "" if Level.at_least(int(e["level"])) else "   (Level %d)" % int(e["level"])
-		var ch := Welcome.chapter_tag(e)   # the textbook chapter: "Ch. 10"
+		var ch := Welcome.topic_tag(e)   # the guide page it mostly teaches
 		pop.add_item(str(e["title"]) + ("   · " + ch if ch != "" else "") + tag, i)
-		var tip := Welcome.chapter_tip(e)
+		var tip := Welcome.topic_tip(e)
 		pop.set_item_tooltip(i, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
 		pop.set_item_metadata(i, e["path"])
 	if list.is_empty():
@@ -818,7 +844,7 @@ func _fill_examples() -> void:
 		pop.set_item_tooltip(pop.get_item_index(COPIES_FOLDER_ID), "Your copies of the examples are in %s" % Welcome.copies_dir())
 	if guide:
 		pop.add_item("About the examples…", ABOUT_EXAMPLES_ID)
-		pop.set_item_tooltip(pop.get_item_index(ABOUT_EXAMPLES_ID), "What each example shows, something to try in it, and the textbook chapter it goes with (opens the guide)")
+		pop.set_item_tooltip(pop.get_item_index(ABOUT_EXAMPLES_ID), "What each example shows, something to try in it, and the guide pages it goes with (opens the guide)")
 
 
 func _on_example(id: int) -> void:
@@ -1004,6 +1030,7 @@ func _apply_level() -> void:
 	btn_perf.visible = lv >= 4 or research
 	mode_select.visible = lv >= 2
 	mode_sep.visible = lv >= 2
+	_fill_mode_menu()
 	pico_view.visible = lv >= 2
 	_fill_view_menu()
 	_on_speed(speed_slider.value)            # cycles per second from Level 3, instructions below
@@ -1169,7 +1196,7 @@ func _on_heat_overlay(d: Dictionary) -> void:
 		v.queue_redraw()
 
 
-## Tick the colour scheme in use in the View menu.
+## Tick the color scheme in use in the View menu.
 func _check_scheme() -> void:
 	var vp := view_menu.get_popup()
 	for i in Palette.ORDER.size():
@@ -1283,6 +1310,22 @@ func _on_speed(v: float) -> void:
 		Backend.send("set_speed", {"cps": cps})
 
 
+## The mode menu's Testing item is there from Level 3 on (the cycle-by-cycle
+## comparison needs the cycles Level 3 shows); _apply_level keeps it in step.
+func _fill_mode_menu() -> void:
+	var has := mode_select.get_item_index(TESTING_ID) >= 0
+	var want := Level.at_least(3)
+	if want and not has:
+		mode_select.add_separator()
+		mode_select.add_item("Testing (vs. real RP2040)…", TESTING_ID)
+	elif has and not want:
+		var i := mode_select.get_item_index(TESTING_ID)
+		mode_select.remove_item(i)
+		mode_select.remove_item(i - 1)   # its separator
+	mode_select.tooltip_text = "Simulator — run your program here on screen\nPico (USB serial) — talk to a real Raspberry Pi Pico plugged in by USB" + \
+		("\nTesting — run tests on a real RP2040 through its debug port and compare it with picosim, step by step and cycle by cycle" if want else "")
+
+
 func _on_mode(idx: int) -> void:
 	if mode_select.get_item_id(idx) == TESTING_ID:
 		# Testing has its own window; the toolbar stays in the mode it was in
@@ -1388,12 +1431,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if not pico_overlay.visible:
 				return
 			pico_view.set_fullscreen(false)
-		KEY_F11:
-			if sim and Level.at_least(3): _step_cycle()
+		KEY_F11:   # like the letter keys: only what the button would do now
+			if sim and Level.at_least(3) and not btn_cycle.disabled: _step_cycle()
 		KEY_F10:
-			if sim: _step_insn()
+			if sim and not btn_insn.disabled: _step_insn()
 		KEY_F5:
-			if sim: _toggle_run()
+			if sim and (not btn_run.disabled or Backend.state.get("running", false)): _toggle_run()
 		KEY_F2:
 			if Level.at_least(4) or research: perf_window.open()
 		KEY_O:
@@ -1437,17 +1480,24 @@ func _step_key(k: InputEventKey) -> bool:
 # ── backend events ──────────────────────────────────────────────────────────
 
 func _on_state(st: Dictionary) -> void:
-	regs_panel.update_state(st)
-	mem_panel.update_state(st)
+	core_tabs.update_state(st)
+	_show_core_badge(st)
+	var vst := _view_state(st)
+	regs_panel.update_state(vst)
+	var mst := st
+	if int(vst.get("view_core", 0)) == 1:
+		mst = st.duplicate()
+		mst["view_core"] = 1
+	mem_panel.update_state(mst)
 	if not _board_used and (not st.get("gpio_changed", []).is_empty() or st.get("gpio_source", "sim") == "board" \
 			or st.get("mem_access", []).any(func(a): return int(a["addr"]) >= 0x40000000)):
 		_board_used = true
 	pico_view.set_compact(not _board_used)
 	pico_view.update_state(st)
 	console_panel.update_state(st)
-	cycle_panel.update_state(st)
-	explain_panel.update_state(st)
-	diagram.update_state(st)
+	cycle_panel.update_state(vst)
+	explain_panel.update_state(mst)
+	diagram.update_state(vst)
 	var m := MACHINES.find(str(st.get("machine", "multicycle")))
 	if m >= 0 and m != machine_select.selected:
 		machine_select.select(m)
@@ -1520,6 +1570,56 @@ func _on_state(st: Dictionary) -> void:
 			status_label.tooltip_text = tip
 
 
+## Stage 5 T6: the state as the selected core tab sees it.  With two cores
+## at Levels 3-4 the Registers, the CPU diagram and the cycle inspector show
+## the selected core (decision E5): core 0's state as it is, or core 1's
+## registers, flags and datapath from the state's "dual" (core 1 moves by
+## whole instructions, so it has no cycle history to animate).  A
+## single-core program gets `st` unchanged.
+func _view_state(st: Dictionary) -> Dictionary:
+	var d = st.get("dual")
+	if not (d is Dictionary and d.get("cores") is Array and Level.at_least(3)):
+		_c1_prev = {}
+		if core_tabs.current != 0:
+			core_tabs.reset()
+		return st
+	var c1: Dictionary = d["cores"][1]
+	# what core 1's last instruction changed, for the Registers' highlight
+	if _c1_prev.get("steps") != c1.get("steps"):
+		if not _c1_prev.is_empty():
+			_c1_changed = []
+			for i in 16:
+				if int(_c1_prev["regs"][i]) != int(c1["regs"][i]):
+					_c1_changed.append(RegistersPanel.NAMES[i])
+			for f in ["N", "Z", "C", "V"]:
+				if int(_c1_prev["flags"][f]) != int(c1["flags"][f]):
+					_c1_changed.append(f)
+		_c1_prev = {"steps": c1.get("steps"), "regs": c1["regs"], "flags": c1["flags"]}
+	var v := st.duplicate()
+	v["view_core"] = core_tabs.current
+	if core_tabs.current == 0:
+		return v
+	for k in ["regs", "flags", "datapath", "pc", "insn_addr", "insn_text", "in_insn", "next_state",
+			"cycle_index", "insn_total", "steps", "cycles", "sleeping"]:
+		v[k] = c1[k]
+	v["history"] = []
+	v["changed"] = _c1_changed
+	v["changed_by"] = {}
+	v["exceptions"] = null
+	v["pipe"] = null
+	return v
+
+
+## Levels 1-2: "Core 1: asleep" / "Core 1: running" beside the status, once
+## the program has used core 1 (decision E2).
+func _show_core_badge(st: Dictionary) -> void:
+	var t: String = CoreTabs.badge_text(st) if not Level.at_least(3) else ""
+	core_badge.visible = t != ""
+	if t != "":
+		Backend.set_text(core_badge, t)
+		Backend.set_color(core_badge, "font_color", Palette.c("core1"))
+
+
 ## The newest save does not build: a strip that stays until it does, with
 ## the file, when it was saved and its first mistake, the build still on
 ## screen, and a way to see the mistake again or use the last build.
@@ -1570,6 +1670,9 @@ func _on_program(prog: Dictionary) -> void:
 				notice_bar.hide_notice()
 		# (else the example is still on its way: a reload of the program before it, say)
 	mem_panel.set_program(prog)
+	core_tabs.reset()            # a new build starts on core 0 (its tabs come with core 1)
+	_c1_prev = {}
+	_c1_changed = []
 	if str(prog["path"]) != _board_path:
 		_board_path = str(prog["path"])
 		_board_used = false

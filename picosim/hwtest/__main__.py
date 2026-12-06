@@ -124,6 +124,19 @@ def print_summary(r):
     prov = r.get('provenance') or provenance.unknown()
     side = provenance.side(prov)
     v = r['verdict']
+    if r['kind'] == 'dual':
+        print(f"  {LABEL.get(v, v.upper())}  {r.get('headline', '')}")
+        print(f"  {r.get('note', '')}")
+        print(f"  ran on: {prov['evidence_label']} ({prov['target'].get('description', 'unknown')})")
+        print(f"  ended: picosim {r['end']['sim']}, {side} {r['end']['hw']}; memory: "
+              f"{r['memory']['different_words']} words differ")
+        for c in r['final_cores']:
+            what = ', '.join(c['diffs']) or ('same' if c['compared'] else 'not compared (in ROM)')
+            print(f"    core {c['core']}: {what}")
+        for i, o in enumerate(r['output']['per_core']):
+            if o['sim'] != o['hw']:
+                print(f"    core {i} printed {o['hw']!r} on the {side}, {o['sim']!r} in picosim")
+        return
     if r['kind'] == 'trace':
         print(f"  {LABEL.get(v, v.upper())}  {r.get('headline', '')}")
         print(f"  {r.get('note', '')}")

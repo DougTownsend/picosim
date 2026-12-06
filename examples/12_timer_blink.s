@@ -1,7 +1,7 @@
 @ Title: Timer alarm blink
 @ About: Blinks an LED from the TIMER's alarm interrupt: the same code, at the same speed, on the simulator and the Pico.
 @ Level: 3
-@ Chapter: 13 (also 12)
+@ Topics: Interrupts, timers and UART; GPIO: controlling pins
 @ What to watch
 @   The TIMER counts microseconds. Writing ALARM0 arms an alarm: when the
 @   count's low 32 bits reach it, the alarm fires and, with INTE bit 0 set,

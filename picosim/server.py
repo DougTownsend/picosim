@@ -75,9 +75,11 @@ CONSOLE_RESEND = 64 * 1024    # characters of earlier output a Step back puts ba
 RUN_SLICE = 0.01              # seconds a full-speed Run runs between looks at the GUI's commands
 RUN_CHUNK = 200_000           # most instructions per run_until call (the size adapts, from 2,000)
 JUMP_SYNC_STEPS = 300_000     # a Step back / Go here that replays more than this runs in slices
+WALK_LIMIT_MAX = 5000         # most steps one walkthrough may run (the panel asks for 500)
 RUN_SHARED_MAX = 10_000_000  # both cores' instructions for one core-0 step (core 0 asleep, core 1 busy)
 JUMP_CHUNK = 50_000           # instructions replayed between looks (I/O-heavy code runs ~1 M/s)
 JUMP_SLICE = 0.05             # seconds of replay between looks
+C_LINE_LIMIT = 100_000         # most instructions one Step C line runs (a long loop on one line)
 GOTO_AHEAD = 10_000           # Go here may go this far past the furthest step run (the walkthrough lists 500)
 MAX_CPS = 1_000_000_000       # the fastest set speed (cycles a second) a command may ask for
 # Commands that only read: they may come in while a long Step back replays.
@@ -87,7 +89,8 @@ JUMP_KEEPS = frozenset({'state', 'view_mem', 'perf', 'heat', 'walkthrough', 'pip
 
 # ── the private connection (see the module docstring) ─────────────────────────
 TOKEN_ENV = 'PICOSIM_TOKEN'
-HELLO_TIMEOUT = 5.0      # seconds a new connection has to send its hello
+HELLO_TIMEOUT = 1.0      # seconds a new connection has to send its hello (the GUI sends it at
+                         # once; a silent connection holds off the GUI only this long)
 HELLO_MAX = 4096         # bytes a hello may take
 MAX_LINE = 1 << 20       # bytes in one command line (the largest real ones are a few KB)
 SEND_TIMEOUT = 30.0      # seconds a send may wait for the GUI to read
@@ -102,8 +105,10 @@ SIM_COMMANDS = frozenset({
     'clear_bp', 'toggle_bp', 'set_reg', 'set_flag', 'write_mem', 'view_mem', 'gpio_set',
     'console_input', 'state', 'perf', 'heat', 'heat_baseline', 'walkthrough', 'inside',
     'pipe_walkthrough', 'set_mode', 'hw_info', 'hw_discover_status', 'hw_discover_detail',
-    'hw_discover_open_case'})
+    'hw_discover_open_case', 'cores'})
+SIM_COMMANDS |= {'c_view', 'step_c_line', 'step_back_c_line'}   # the C view (cview.py)
 FILE_COMMANDS = frozenset({'load', 'set_settings', 'heat_export', 'hw_export'})
+FILE_COMMANDS |= {'set_c_opt'}                        # the C view: rebuild at another -O level
 HARDWARE_COMMANDS = frozenset({
     'serial_list', 'serial_open', 'serial_close', 'flash', 'hw_connect', 'hw_disconnect',
     'hw_run', 'hw_stop', 'hw_discover_run', 'hw_discover_stop', 'hw_discover_answer',
@@ -127,6 +132,9 @@ ARG_TYPES = {
     'hw_discover_flash': {'campaign': _TEXT, 'action': _TEXT, 'index': _NUM},
     'hw_discover_open_case': {'campaign': _TEXT, 'index': _NUM},
     'console_input': {'text': _TEXT},
+    'set_c_opt': {'level': _TEXT},
+    'step_c_line': {'limit': _NUM},
+    'heat': {'layer': _TEXT},
     'inside': {'block': _TEXT, 'bit': _NUM, 'cycle': _NUM, 'what_if': _NUM},
 }
 
@@ -134,8 +142,9 @@ ARG_TYPES = {
 # core's registers and flags, so they take an optional 'core' (0 or 1,
 # default 0).  Memory and the pins are shared by both cores, and running
 # steps core 0 only until both run on one clock (Stage 5, T3), so no other
-# command takes one.
-CORE_COMMANDS = frozenset({'state', 'set_reg', 'set_flag'})
+# command takes one.  The Inside view takes one too, to answer for the core
+# tab the student is looking at.
+CORE_COMMANDS = frozenset({'state', 'set_reg', 'set_flag', 'inside'})
 
 
 def _arg_problem(cmd, msg):
@@ -143,7 +152,7 @@ def _arg_problem(cmd, msg):
     if 'core' in msg:
         n = msg['core']
         if cmd not in CORE_COMMANDS:
-            return "takes no 'core' (only state, set_reg and set_flag do)"
+            return "takes no 'core' (only state, set_reg, set_flag and inside do)"
         if isinstance(n, bool) or not isinstance(n, int) or n not in (0, 1):
             return "'core' must be 0 or 1"
     for key, types in ARG_TYPES.get(cmd, {}).items():
@@ -321,7 +330,8 @@ class Server:
         if self._console_out:
             text = ''.join(self._console_out)
             self._console_out, self._console_n = [], 0
-            self.send({'type': 'console', 'text': text, 'source': 'sim'})
+            self.send({'type': 'console', 'text': text, 'source': 'sim',
+                       'core': getattr(self, '_print_core', None)})
 
     def send(self, obj):
         if not self.conn:
@@ -523,6 +533,45 @@ class Server:
         return [{'core': c.core_id, 'parked': c.parked, 'halted': c.halted, 'pc': c.pc}
                 for c in self.prog.cpu.cores]
 
+    def dual_view(self):
+        """Both cores for the dual-core views (Stage 5 T6): core tabs, two PC
+        arrows, the SIO panel and the console's core marks at Levels 3-4, the
+        "Core 1" badge at Levels 1-2.  None until the program launches core 1
+        (then kept for this build, so Step back keeps the tabs): a program
+        that never uses core 1 looks as before."""
+        cpu = self.prog.cpu
+        if len(cpu.cores) < 2:
+            return None
+        build = (self.prog.path, self.rev)
+        if cpu.cores[1].parked and getattr(self, '_dual_build', None) != build:
+            return None
+        self._dual_build = build
+        cores = []
+        rom_asm = getattr(cpu, 'core1_rom_asm', None) or {}   # core 1's boot ROM wait loop
+        for c in cpu.cores:
+            cur = c.insn_addr if c.in_insn else c.pc
+            cores.append({
+                'core': c.core_id, 'parked': c.parked, 'halted': c.halted, 'sleeping': c.sleeping,
+                # decision E6: core 1 stops when core 0's main returns
+                'stopped': c.core_id != 0 and cpu.cores[0].halted,
+                'running': not (c.parked or c.halted or c.sleeping or (c.core_id != 0 and cpu.cores[0].halted)),
+                'pc': c.pc, 'insn_addr': cur,
+                'insn_text': self.prog.asm_map.get(cur) or rom_asm.get(cur, '???'),
+                'in_insn': c.in_insn, 'regs': list(c.regs),
+                'flags': {'N': c.N, 'Z': c.Z, 'C': c.C, 'V': c.V},
+                'datapath': c.datapath, 'next_state': c.next_state(),
+                'cycle_index': c.cycle_index, 'insn_total': c.insn_total,
+                'steps': c.steps, 'cycles': c.cycles, 'm0_cycles': c.m0_cycles,
+                'bus_wait_cycles': getattr(c, 'bus_wait_cycles', None)})
+        sio = getattr(cpu, 'sio', None)
+        return {'cores': cores, 'sio': sio.state() if sio is not None else None}
+
+    def cmd_cores(self, msg):
+        """Both cores and the SIO now (dual_view), or cores: None."""
+        if self.prog is None:
+            return self.error("cores: no program is loaded")
+        self.send(dict(self.dual_view() or {'cores': None, 'sio': None}, type='cores'))
+
     def core_state(self, n):
         """One core's registers and flags: the reply to state with 'core'."""
         c = self.prog.cpu.cores[n]
@@ -598,6 +647,7 @@ class Server:
             'explain': self._explanation(),
             'exceptions': self.exception_view(),
             'sleeping': c.sleeping,
+            'dual': self.dual_view(),
         })
 
     def exception_view(self):
@@ -759,7 +809,7 @@ class Server:
                               **p.label_map}})
 
     def regions(self):
-        """Where things are in memory, for the Memory tab's map and colours:
+        """Where things are in memory, for the Memory tab's map and colors:
         the program's sections, the OS's code, and runs of instruction vs data
         bytes ([start, end, 'insn' | 'lit']) in the code."""
         p = self.prog
@@ -791,6 +841,7 @@ class Server:
     def _svc(self, num, c=None):
         """An OS call from core `c` (either core: one console, decision E7)."""
         c = c if c is not None else self.prog.cpu.cores[0]
+        self._note_print_core(c, num)
         if num == 0:
             text = svc_write_data(c).decode('latin-1')
             self._printed(text)
@@ -807,6 +858,15 @@ class Server:
             c.set_reg(0, ch)
         else:
             raise SimulatorError(f"Unknown SVC #{num}")
+
+    def _note_print_core(self, c, num):
+        """Stage 5 T6 (E7): the console marks which core printed each line,
+        so text from one core is sent apart from the other's."""
+        if num in (0, 2):
+            n = getattr(c, 'core_id', 0)
+            if n != getattr(self, '_print_core', None):
+                self.flush_console()
+                self._print_core = n
 
     def _wire_svc(self):
         for core in self.prog.cpu.cores:
@@ -981,6 +1041,8 @@ class Server:
         self.waiting_input = False
         if not c.in_insn:              # the machine as this instruction begins (Inside views)
             self.insn_snap = explain.snap(c)
+            if self._two_cores(c):
+                self.prog.cpu.before_insn(c)   # its first access may wait for the bus (T5)
         try:
             info = c.step_cycle()
             self.prog.cpu.raise_held()     # core 1 faulted inside this LDM/STM/PUSH/POP (E4)
@@ -1500,6 +1562,8 @@ class Server:
                     break
                 yield nc.steps
             for _ in range(k):
+                if not nc.in_insn and ncpu.core1_running():
+                    ncpu.before_insn(nc)         # as one_cycle (T5 contention)
                 info = nc.step_cycle()
                 ncpu.raise_held()
                 if info['last']:
@@ -1959,6 +2023,11 @@ class Server:
         if block not in inside.BLOCKS:
             return self.send({'type': 'inside', 'block': block, 'ok': False,
                               'why': 'There is no Inside view for this block yet.'})
+        if self.cmd_core == 1:
+            # core 1 moves by whole instructions: there are no cycles to replay
+            return self.send({'type': 'inside', 'block': block, 'ok': False,
+                              'why': 'Core 1 has no cycle-by-cycle view: it runs whole '
+                                     'instructions. The Core 0 tab shows each cycle.'})
         c = self.core
         probes = []
         if c is not None and self.history and self.insn_snap is not None:
@@ -2078,7 +2147,11 @@ class Server:
                 rep.update(heat.compare(now, base, model, bool(msg.get('code_only')), per))
                 rep.update(per=per, saved=base.get('saved'), code_only=bool(msg.get('code_only')))
             return rep
+        layer = msg.get('layer', 'core0')
+        if layer in ('core1', 'both') and msg.get('view') != 'timeline' and len(self.prog.cpu.cores) > 1:
+            c = heat.CoreLayer(self.prog.cpu.cores, layer)   # Stage 5 T6: a layer per core
         rep = heat.report(c, self.prog.source, msg, self.heat_overview)
+        rep['layer'] = layer if isinstance(c, heat.CoreLayer) else 'core0'
         rep['baseline'] = os.path.exists(self._baseline_path())
         return rep
 
@@ -2149,7 +2222,7 @@ class Server:
             return self.send({'type': kind, 'path': self.path or '', 'steps': [], 'stopped': 'No program is loaded.',
                               'output': '', 'limit': 0, 'req': msg.get('req'), 'start': 0, 'done': True})
         from . import walkthrough
-        limit = int(msg.get('limit', walkthrough.DEFAULT_LIMIT))
+        limit = max(1, min(WALK_LIMIT_MAX, int(msg.get('limit', walkthrough.DEFAULT_LIMIT))))
         keys = list(self.keys_used) + list(self.inp)
         head = {'type': kind, 'path': self.prog.path, 'limit': limit, 'keys': len(keys),
                 'edited': bool(self.journal),        # values changed by hand: the live run may differ
@@ -2209,6 +2282,176 @@ class Server:
             job['sent'] = len(steps)
         if done:
             self.walk_job = None
+
+    # ── the C view: a .c program's C next to the compiler's instructions ─────
+
+    def _cmap(self):
+        """The loaded C program's cview.CMap (built once per build), or None
+        for an assembly program."""
+        from . import cview
+        p = self.prog
+        if p is None or not getattr(p, 'compiler', None):
+            return None
+        cached = getattr(self, '_c_map', None)
+        if cached is None or cached[0] != self.rev or cached[1] != p.elf:
+            self._c_map = (self.rev, p.elf, cview.CMap.build(p))
+        return self._c_map[2]
+
+    def cmd_c_view(self, msg):
+        """Everything the C view shows for the loaded program (cview.CMap.to_json):
+        {type: 'c_view', c: true, path, source: [C lines], groups: [{line, addrs,
+        runs: [[first, last]], insns}], addr_line: {addr: line}, notes: [{kind
+        'split' | 'merged', line, text}], fuzzy, opt, opts: [{level, flag,
+        about}], compiler: {version, flags, opt, command}, variables: [...],
+        line: the C line of core 0's next instruction (None in the OS), rev}.
+        For an assembly program: {type: 'c_view', c: false}."""
+        cm = self._cmap()
+        if cm is None:
+            return self.send({'type': 'c_view', 'c': False, 'path': self.path, 'rev': self.rev})
+        c = self.prog.cpu.cores[0]
+        at = c.insn_addr if c.in_insn else c.pc
+        self.send({'type': 'c_view', 'c': True, **cm.to_json(self.prog.asm_map),
+                   'line': cm.line_at(at), 'rev': self.rev})
+
+    def cmd_set_c_opt(self, msg):
+        """Build the loaded .c file again at another -O level ('O0', 'Og'
+        or 'O2'), then load it as Reload does; the C view follows."""
+        from . import cview
+        if not self.path or not cview.is_c(self.path):
+            return self.error("set_c_opt: the loaded program is not a C file")
+        try:
+            level = cview.set_opt_level(self.path, msg.get('level'))
+        except ValueError as e:
+            return self.error(f"set_c_opt: {e}")
+        self.cmd_load({'path': self.path, 'quiet': True})
+        if self.prog is not None and getattr(self.prog, 'compiler', None):
+            self.console(f"[built again at -{level}: {self.prog.compiler.get('command', '')}]\n",
+                         'system')
+        self.cmd_c_view({})
+
+    def cmd_step_c_line(self, msg):
+        """Step C line: run core 0's instructions one at a time, through the
+        same path as Step instruction (both cores on the shared clock, so
+        Step back undoes them one instruction at a time), until it reaches
+        another C line, or comes back to the instruction it started at (one
+        round of a loop on one line).  OS calls (putchar, getchar) run inside
+        the line.  Stops early at a breakpoint, a getchar waiting for a key,
+        a fault, the end of the program, or after `limit` instructions.
+        Sends {type: 'c_step', line_from, line_to, insns (core 0's, OS ones
+        included), own_insns, addrs (the program's own, in order run),
+        cycles (datapath), m0_cycles (RP2040), steps_before (for a Go here back
+        to the line's start), stopped: 'line' | 'loop' | 'breakpoint' |
+        'input' | 'halted' | 'fault' | 'limit'}, then the state."""
+        cm = self._cmap()
+        if cm is None:
+            return self.error("step_c_line: the loaded program is not a C file")
+        c = self.core
+        if not c or self._blocked('step'):
+            return
+        self._settle()
+        self.running = False
+        self.stop_at = None
+        limit = max(1, min(C_LINE_LIMIT, int(msg.get('limit', C_LINE_LIMIT))))
+        start_pc = c.insn_addr if c.in_insn else c.pc
+        start_line = cm.line_at(start_pc)
+        steps0, cycles0, m00 = c.steps, c.cycles, c.m0_cycles
+        steps_before = c.steps - (1 if c.in_insn else 0)
+        self._begin_action(kind='c_line')
+        addrs, why = [], 'line'
+        while True:
+            if len(addrs) >= limit or c.steps - steps0 >= 4 * limit:
+                why = 'limit'
+                break
+            at = c.insn_addr if c.in_insn else c.pc
+            if not in_os(at):
+                addrs.append(at)
+            if not self.one_insn(record=True):
+                why = 'fault' if self.fault else 'input' if self.waiting_input else \
+                      'halted' if c.halted else 'stopped'
+                break
+            if c.halted:
+                why = 'halted'
+                break
+            pc = c.pc
+            if in_os(pc):
+                continue                  # inside putchar / getchar: part of this line
+            if pc in self.breakpoints:
+                why = 'breakpoint'
+                break
+            ln = cm.line_at(pc)
+            if start_line is None:        # started outside the C (the OS's start-up): one instruction
+                break
+            if ln is None:
+                continue                  # compiled code without a line (a libgcc helper)
+            if ln != start_line:
+                break
+            if pc == start_pc:
+                why = 'loop'
+                break
+        if self.machine == 'm0plus':
+            self.pipe.follow()
+        self._finish_in_os()
+        self.send({'type': 'c_step', 'line_from': start_line,
+                   'line_to': cm.line_at(c.insn_addr if c.in_insn else c.pc),
+                   'insns': c.steps - steps0, 'own_insns': len(addrs), 'addrs': addrs,
+                   'cycles': c.cycles - cycles0, 'm0_cycles': c.m0_cycles - m00,
+                   'steps_before': steps_before, 'stopped': why})
+        self.send_state()
+
+    def _trace_addrs(self, n):
+        """Core 0's first n instruction addresses in the order they ran, from
+        its instruction trace (the heat map's), or None if the trace does
+        not reach that far.  None in the list: code outside flash."""
+        from .memmap import FLASH_BASE
+        c = self.core
+        if c.itrace_len() < n:
+            return None
+        return [None if code == 0xFFFF else FLASH_BASE + (code >> 1) * 2 for code in c.itrace(0, n)]
+
+    def cmd_step_back_c_line(self, msg):
+        """Step back one C line: undo Step C line.  Goes to just before the
+        first instruction of the C line that ran before the current
+        position, by the same replay as Go here.  The line is found as Step C
+        line finds it, backwards: OS calls and instructions with no C line
+        belong to it, and it never holds the same instruction twice (one
+        round of a loop on one line).  Sends {type: 'c_back', line_to,
+        steps: the step it goes to, insns: how many it undoes} before the
+        state; at the start of main it says so instead."""
+        cm = self._cmap()
+        if cm is None:
+            return self.error("step_back_c_line: the loaded program is not a C file")
+        c = self.core
+        if not c or self.mode != 'sim' or self._blocked('step back through'):
+            return
+        self._settle()
+        n = c.steps - (1 if c.in_insn else 0)
+        first = self.boot_steps if self.skip_boot else 0
+        addrs = self._trace_addrs(n)
+        if addrs is None:
+            return self.error("Step back C line: the program has run too long to step back by C lines; "
+                              "use Step back or the walkthrough's Go here.")
+
+        def line(i):
+            a = addrs[i]
+            return None if a is None or in_os(a) else cm.line_at(a)
+        j = n - 1
+        while j >= first and line(j) is None:        # OS calls at the end belong to the line before
+            j -= 1
+        if j < first:
+            return self.error("Already at the first C line: there is nothing to step back to.")
+        want, seen = line(j), {addrs[j]}
+        while j - 1 >= first and line(j - 1) in (want, None):
+            a = addrs[j - 1]
+            own = line(j - 1) == want
+            if own and a in seen:
+                break                                # one round of a loop on one line
+            j -= 1
+            if own:
+                seen.add(a)
+        while j < n - 1 and line(j) is None:         # start at the line's own first instruction
+            j += 1
+        self.send({'type': 'c_back', 'line_to': want, 'steps': j, 'insns': n - j})
+        self.cmd_goto({'step': j})
 
     def cmd_walkthrough(self, msg):
         """The walkthrough on the multi-cycle datapath (see _walk_msg)."""

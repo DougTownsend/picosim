@@ -1,5 +1,5 @@
 """
-The encoding view (textbook Chapter 6): an instruction's 16 or 32 bits split
+The encoding view: an instruction's 16 or 32 bits split
 into named fields, with each field's value and the datapath block that uses
 it.
 
@@ -10,9 +10,9 @@ it.
 The field layout comes from one table: picosim/discover/v6m.py, the ARMv6-M
 encoding table written from the ARM Architecture Reference Manual (DDI 0419,
 chapter A5) and checked against a real RP2040 by Level 5 discovery.  This
-module only names its fields as the textbook does, splits out the ALU `op`
-field of the `010000 op Rm Rdn` family (as Chapter 6 does) and keeps a few
-fixed bits as named fields where the textbook shows them that way (see
+module only names its fields for teaching, splits out the ALU `op`
+field of the `010000 op Rm Rdn` family and keeps a few
+fixed bits as named fields where that reads more clearly (see
 _OVERRIDE).  The 32-bit layouts (BL, MSR, MRS, the barriers and UDF.W) are
 in _LAYOUT32; tests/test_encoding.py checks that their field values are
 exactly what v6m.decode32 extracts.
@@ -32,8 +32,8 @@ split() returns a plain dict for the GUI (no logic is done there):
              'kind': 'imm', 'means': '1', 'use': 'IMM / OFFSET, then ...'}
 
 `kind` (opcode, fixed, op, dest, src, srcdest, imm, cond, list, other) picks
-the field's colour in the GUI; the names and separators are shown as well,
-so colour is never the only way to tell the fields apart.  Fields run from
+the field's color in the GUI; the names and separators are shown as well,
+so color is never the only way to tell the fields apart.  Fields run from
 the most significant bit down and exactly tile each halfword.
 """
 
@@ -49,7 +49,7 @@ _COND_TEST = ['Z = 1', 'Z = 0', 'C = 1', 'C = 0', 'N = 1', 'N = 0', 'V = 1', 'V 
               'C = 1 and Z = 0', 'C = 0 or Z = 1', 'N = V', 'N ≠ V', 'Z = 0 and N = V',
               'Z = 1 or N ≠ V']
 
-# v6m field key -> the name the textbook (and the ARM ARM) uses
+# v6m field key -> the name the ARM ARM uses
 _NAME = {'rd': 'Rd', 'rn': 'Rn', 'rm': 'Rm', 'rt': 'Rt', 'rdn': 'Rdn', 'rdm': 'Rdm',
          'list': 'register_list', 'm': 'M', 'p': 'P', 'opa': 'opA', 's': 'S',
          'j1': 'J1', 'j2': 'J2', 'sysm': 'SYSm'}
@@ -62,17 +62,17 @@ _SVC = {0: 'write', 1: 'exit', 2: 'putchar', 3: 'getchar'}
 _SHI = {'rd': (0, 3), 'rm': (3, 3), 'imm5': (6, 5)}
 _HI_D = ((7, 1), (0, 3))
 
-# Layouts that differ from v6m's rule, to show the encoding as the textbook
-# does.  v6m splits some encodings more finely to classify them for the
+# Layouts that differ from v6m's rule, to show the encoding more clearly
+# for teaching.  v6m splits some encodings more finely to classify them for the
 # hardware runs; the bits are the same.
 _OVERRIDE = {
-    # "The encoding with 00000 in the opcode and imm5 = 0 is also the compact
-    # MOVS Rd, Rm form" (Ch. 6): show imm5 = 00000
+    # The encoding with 00000 in the opcode and imm5 = 0 is also the compact
+    # MOVS Rd, Rm form: show imm5 = 00000
     'MOVS Rd,Rm (LSLS #0)': _SHI,
     # MOV T1 with D:Rd = PC or SP: still the D and Rd fields
     'MOV PC,Rm': {'rd': _HI_D, 'rm': (3, 4)},
     'MOV SP,Rm': {'rd': _HI_D, 'rm': (3, 4)},
-    # BX / BLX: "the zeros at the right are fixed bits" (Ch. 6)
+    # BX / BLX: the zeros at the right are fixed bits
     'BX Rm': {'rm': (3, 4)},
     'BLX Rm': {'rm': (3, 4)},
     # CPS: 10110110011 im (0)(0)(1)(0); only im is a field
@@ -114,7 +114,7 @@ def _signed(v, bits):
 
 
 def _fmt(name):
-    """'ADDS Rd,Rn,#imm3' -> 'ADDS Rd, Rn, #imm3' (the textbook's spacing)."""
+    """'ADDS Rd,Rn,#imm3' -> 'ADDS Rd, Rn, #imm3' (one space after each comma)."""
     return name.replace(',', ', ')
 
 
@@ -328,7 +328,7 @@ def _split(hw, hw2):
     e = v6m.decode16(hw)
     spec = _OVERRIDE.get(e.name, _SPEC16[e.name])
     undefined = e.cls == 'undefined'
-    extra = {'op': (6, 4)} if (hw & 0xFC00) == 0x4000 else None    # 010000 op Rm Rdn (Ch. 6)
+    extra = {'op': (6, 4)} if (hw & 0xFC00) == 0x4000 else None    # 010000 op Rm Rdn
     if undefined:
         return {'format': 'undefined', 'size': 16, 'undefined': True,
                 'halves': [_half(hw, {}, 'undefined', 'IR', True)]}
@@ -338,7 +338,7 @@ def _split(hw, hw2):
 
 def _note(enc, hw, hw2, addr):
     """The offset (and target) a branch's fields make, and the address a
-    literal LDR reads, as the textbook works them."""
+    literal LDR reads, worked by hand."""
     f = enc['format']
     if f == 'LDR Rt, [PC, #imm8*4]':
         off = (hw & 0xFF) * 4

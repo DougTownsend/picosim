@@ -1,14 +1,14 @@
 extends RefCounted
 ## Heat overlay for the CPU diagram and the pipeline diagram (View ▸ Heat
 ## overlay): each box is tinted by how much of the run it was used, with a
-## small pill giving its share of the clock cycles.  The colours are the
+## small pill giving its share of the clock cycles.  The colors are the
 ## heat map's (Palette.heat); main.gd fetches the numbers from the backend's
 ## heat command and hands each view a map id → {t: 0..1, pct, count}.
 
 const ALPHA := 0.6
 
 
-## The overlay's colour for t: the heat ramp without its extreme steps, so
+## The overlay's color for t: the heat ramp without its extreme steps, so
 ## the diagram's labels stay readable on the busiest boxes in either theme.
 static func color(t: float) -> Color:
 	return Palette.heat(0.12 + 0.6 * clampf(t, 0.0, 1.0))

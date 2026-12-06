@@ -1,7 +1,7 @@
 @ Title: Blink faster
 @ About: Flips an LED pin nine times; you add a second LED, then make the loop faster in real Pico cycles.
 @ Level: 4
-@ Chapter: 12 (also 7, 11)
+@ Topics: Performance formulas; GPIO: controlling pins; The stack and functions
 @ What to watch
 @   Every flip calls led_flip, which sets the pin up again before it flips
 @   it. Show the CPU diagram on the 2-stage pipeline and step through one

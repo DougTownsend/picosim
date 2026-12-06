@@ -1,7 +1,7 @@
 @ Title: Say hello
 @ About: Prints "Hi!" in the serial console, one letter at a time.
 @ Level: 1
-@ Chapter: 5 (also 2, 9)
+@ Topics: Instructions; Serial console; Writing programs
 @ What to watch
 @   Press Step instruction (S or F10) one line at a time. Before each
 @   putchar, R0 holds a letter's ASCII code: 72 (0x48) is 'H', 105 (0x69)

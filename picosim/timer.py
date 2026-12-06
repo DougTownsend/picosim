@@ -8,8 +8,8 @@ same clock as gpio.py's), so it is deterministic and the same on every run
 and every Step back: one tick every CLK_PER_US = 125 cycles (clk_sys
 125 MHz; measured on a Pico: 125.001 cycles per tick).  Because picosim
 counts RP2040 cycles, a delay loop that reads TIMERAWL takes as many
-microseconds here as on the Pico, at any Level (the multi-cycle textbook
-machine's own cycle count is not the clock the timer sees).
+microseconds here as on the Pico, at any Level (the multi-cycle teaching
+datapath's own cycle count is not the clock the timer sees).
 
 What a Pico showed (Level 5, hwfacts/peripherals/timer.json):
   * reading TIMELR latches the high word for the next TIMEHR read;
@@ -29,7 +29,7 @@ latching), DBGPAUSE 0x2C, PAUSE 0x30, INTR 0x34 (write 1 to clear), INTE
 +0x3000 CLR) work as on the other APB blocks.
 """
 
-from .memory import MemoryBlock
+from .memory import MemoryBlock, replicate
 
 TIMER_BASE = 0x40054000
 CLK_PER_US = 125                # clk_sys cycles per 1 us tick
@@ -256,10 +256,10 @@ class Timer(MemoryBlock):
             self._intf = val & 0xF
 
     def write16(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFFFF) << (8 * (addr & 2)))
+        self.write32(addr & ~3, replicate(val, 2))   # datasheet 2.1.4: every byte lane
 
     def write8(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFF) << (8 * (addr & 3)))
+        self.write32(addr & ~3, replicate(val, 1))
 
     def state(self):
         """For the views: the time, the alarms and the interrupt bits."""

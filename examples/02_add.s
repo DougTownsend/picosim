@@ -1,7 +1,7 @@
 @ Title: Add two numbers
 @ About: Puts 3 and 4 in registers, adds and subtracts them, and prints the sum.
 @ Level: 1
-@ Chapter: 5 (also 7, 4, 2)
+@ Topics: Instructions; Registers; Hex, binary and ASCII
 @ What to watch
 @   MOVS copies a number into a register. ADDS and SUBS do arithmetic on
 @   registers. Step through and watch R0, R1, R2 and R3 change.

@@ -136,7 +136,7 @@ class CycleTableTest(unittest.TestCase):
         self.assertNotIn("Table 81 cycle counts above", doc)
 
     def test_columns_add_up(self):
-        rows = {name: (n, st) for name, n, _, st in cycles.rows()}
+        rows = {name: (n, st) for name, n, st in cycles.rows()}
         for name, (n, st) in rows.items():
             fetch = cycles.fetch_cycles(st)
             self.assertEqual(n, fetch + len(st) - fetch)
@@ -144,7 +144,6 @@ class CycleTableTest(unittest.TestCase):
         self.assertEqual(cycles.fetch_cycles(rows['MRS R0, APSR'][1]), 6)
         doc = cycles.document()
         self.assertIn('| `DMB / DSB / ISB` | 7 | 3 + 3 |', doc)
-        self.assertIn('differs: 4 + exception entry', doc)
         self.assertIn('| RP2040 |', doc)
         # the datapath counts did not change
         self.assertEqual({k: v[0] for k, v in rows.items() if k in (

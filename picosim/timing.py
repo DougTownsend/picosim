@@ -1,7 +1,7 @@
 """
 Cycle timing of three machines that run the same ARMv6-M program.
 
-  multicycle  the course's multi-cycle teaching datapath (the CPU diagram).
+  multicycle  picosim's multi-cycle teaching datapath (the CPU diagram).
               Exact: the cycles the C++ FSM actually clocks.
   m0plus      the RP2040's Cortex-M0+, a 2-stage pipeline (fetch | decode +
               execute).  Cycle counts are RP2040 datasheet Table 81
@@ -33,9 +33,20 @@ alignments, and all 1,600 ordered pairs, took exactly the m0plus cycles
 below: 0 differences, and the pairs add up (no interaction effects).  Not
 covered by D: code fetched from flash through XIP (campaign F) and
 exception entry/return (D4, in hwfacts/exceptions.json: entry 12 cycles
-after the trigger, SVC 13; picosim has no exceptions until Stage 4).
+after the trigger, SVC 13; modelled since Stage 4).
+
+Two cores (Stage 5 T5, measured by campaign I, hwfacts/dual_core.json,
+2026-12-03): when both cores run, a data access may wait for the bus.  The
+rule is in arbiter.py: one access per SRAM bank (or ROM) per cycle, the
+higher BUS_PRIORITY wins a clash and at equal priority the core served
+least recently there wins; the APB bridge takes one access at a time.  It
+reproduces every measured case (tests/test_contention.py).  The waits are
+added to the waiting core's m0_cycles (CPUCore.bus_wait_cycles counts them)
+and are not in the per-instruction numbers below.
 
 Not modelled, and reported instead of guessed:
+  * Two-core contention on instruction fetches and on XIP (flash) data:
+    not measured yet (it needs the flashed state on the board).
   * XIP cache misses: code in flash is timed as if every fetch hit the XIP
     cache (zero wait states).  A miss costs more, by an amount that depends
     on the access pattern (hwfacts/environment.json: a flash loop took 657

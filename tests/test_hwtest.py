@@ -39,7 +39,7 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(sorted(chunks), [0x20000000, img.BENCH_TABLE, img.HW_EXTRA, 0x20020000,
                                           0x20042000 - img.STACK_KEEP])
         self.assertEqual(hw.halt_addr, 0x10000006)   # _start's BKPT, where main returns
-        self.assertEqual(set(hw.calls), {'putchar', 'getchar', 'bench_start', 'bench_stop'})
+        self.assertEqual(set(hw.calls), set(img.OS_CALLS))
         for name, addr in hw.symbols.items():
             self.assertEqual(sim.prog.label_map.get(name, addr), addr)
         # the main pointer the hardware OS reads, in the chip's copy of the flash
@@ -123,7 +123,15 @@ class StandInTest(unittest.TestCase):
             self.assertEqual(s['verdict'], 'identical', (info['path'], s.get('note'), s.get('diff_rows')))
 
     def test_examples_are_identical(self):
+        from picosim.hwtest.dual import DualRun, uses_core1
         for p in sorted(glob.glob(os.path.join(EX, '*.s'))):
+            if uses_core1(p):
+                # two cores: no step-by-step trace; the final state is compared (E8)
+                with self.assertRaises(TestError):
+                    Lockstep(self.t, p, 'hi\n', max_steps=800).run()
+                s = DualRun(self.t, p, 'hi\n').run()
+                self.assertEqual(s['verdict'], 'identical', (p, s['note']))
+                continue
             with open(p) as f:
                 if '.global isr_' in f.read():
                     # interrupt-driven: Testing refuses it, saying why (not traced yet)

@@ -129,7 +129,7 @@ func _ready() -> void:
 			"C": "C — Carry: an add carried out of bit 31, or a subtract (CMP) did not need to borrow",
 			"V": "V — Overflow: the last result, read as a signed number, did not fit in 32 bits (its sign came out wrong)"}[f] + \
 			"\nSet by instructions ending in S (ADDS, SUBS, MOVS…) and by CMP. Click to change it."
-		cb.toggled.connect(func(on): Backend.send("set_flag", {"flag": f, "value": 1 if on else 0}))
+		cb.toggled.connect(func(on): Backend.send("set_flag", _to_core({"flag": f, "value": 1 if on else 0})))
 		row.add_child(cb)
 		flag_boxes[f] = cb
 	row.add_child(HelpButton.new("branches", "Flags and branches"))
@@ -249,7 +249,7 @@ func _on_reg_submitted(text: String, i: int) -> void:
 	if v == null:
 		_refresh_reg(i)
 		return
-	Backend.send("set_reg", {"reg": i, "value": v})
+	Backend.send("set_reg", _to_core({"reg": i, "value": v}))
 	reg_edits[i].release_focus()
 
 
@@ -299,9 +299,20 @@ func _on_format(i: int) -> void:
 	update_state(Backend.state)
 
 
+## Stage 5 T6: the core the panel shows (main.gd's core tabs put
+## "view_core" in the state it passes); edits go to that core.
+var view_core := 0
+
+func _to_core(args: Dictionary) -> Dictionary:
+	if view_core != 0:
+		args["core"] = view_core
+	return args
+
+
 func update_state(st: Dictionary) -> void:
 	if not st.get("loaded", false):
 		return
+	view_core = int(st.get("view_core", 0))
 	var changed: Array = st.get("changed", [])
 	for i in 16:
 		var e := reg_edits[i]
@@ -368,7 +379,8 @@ func update_state(st: Dictionary) -> void:
 		Backend.set_text(title_label, "Registers · after entering Execute")
 		title_label.tooltip_text = "picosim runs each instruction whole as it enters Execute, so its results are already here while it holds Execute for the rest of its cycles."
 	else:
-		Backend.set_text(title_label, "Registers · after this cycle's clock edge" if mid else "Registers")
+		Backend.set_text(title_label, ("Core %d · " % view_core if st.has("view_core") else "") +
+			("Registers · after this cycle's clock edge" if mid else "Registers"))
 		title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
 	info_label.tooltip_text = info_label.text
 	if piped:
@@ -383,7 +395,23 @@ func _show_exceptions(st: Dictionary) -> void:
 	if typeof(ex) != TYPE_DICTIONARY:
 		exc_label.visible = false
 		return
-	var used: bool = int(ex.get("ipsr", 0)) != 0 or not (ex.get("pending", []) as Array).is_empty() \
+	# a pending IRQ that is not enabled (ISER) is only a line that is high: on
+	# the chip core 1's boot ROM leaves a 0 in core 0's FIFO, so SIO_IRQ_PROC0
+	# (IRQ 15) is pending in every program; it does not mean the program uses
+	# exceptions, and it is shown apart, from level 3
+	var iser := int(ex.get("iser", 0))
+	var pend_on := []
+	var pend_off := []
+	var pnums: Array = ex.get("pending", [])
+	var pnames: Array = ex.get("pending_names", [])
+	for i in pnums.size():
+		var n := int(pnums[i])
+		var label := str(pnames[i]) if i < pnames.size() else str(n)
+		if n < 16 or ((iser >> (n - 16)) & 1) == 1:
+			pend_on.append(label)
+		else:
+			pend_off.append(label)
+	var used: bool = int(ex.get("ipsr", 0)) != 0 or not pend_on.is_empty() \
 		or int(ex.get("entries", 0)) > 0 or str(ex.get("sp_name", "MSP")) == "PSP" \
 		or bool(st.get("sleeping", false)) or (int(ex.get("systick", {}).get("csr", 0)) & 1) != 0
 	exc_label.visible = used or Level.at_least(3)
@@ -395,9 +423,10 @@ func _show_exceptions(st: Dictionary) -> void:
 	else:
 		parts.append("Thread mode")
 	parts.append("SP = %s" % str(ex.get("sp_name", "MSP")))
-	var pend: Array = ex.get("pending_names", [])
-	if not pend.is_empty():
-		parts.append("pending: " + ", ".join(PackedStringArray(pend.map(func(x): return str(x)))))
+	if not pend_on.is_empty():
+		parts.append("pending: " + ", ".join(PackedStringArray(pend_on)))
+	if not pend_off.is_empty() and Level.at_least(3):
+		parts.append("line high, not enabled: " + ", ".join(PackedStringArray(pend_off)))
 	if int(ex.get("primask", 0)) != 0:
 		parts.append("PRIMASK on")
 	if bool(st.get("sleeping", false)):

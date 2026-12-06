@@ -110,7 +110,7 @@ func _refresh() -> void:
 
 
 ## The Stretch goals: one dim line until they are scored, then a line per
-## goal (✓ green, ✗ in the "changed" colour) and what the counts mean.
+## goal (✓ green, ✗ in the "changed" color) and what the counts mean.
 func _stretch_text(stretch: Dictionary, dim: String) -> String:
 	if stretch.get("state", "") != "scored":
 		return "\n[color=%s]%s[/color]" % [dim, str(stretch.get("head", ""))]

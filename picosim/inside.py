@@ -10,7 +10,7 @@ read off (Datapath.probe).  Each block's gate model here is then checked
 against that output (tests/test_inside.py), so the drawing can never
 disagree with the machine.
 
-Only gates and truth tables, as textbook Ch. 3 draws them: no code is shown.
+Only gates and truth tables, as the guide's Building blocks page draws them: no code is shown.
 
 Blocks:
   SR2MUX           2-to-1 mux: output = (NOT select AND input0) OR (select AND input1)
@@ -20,9 +20,9 @@ Blocks:
   ALU              the adder/subtractor (XOR on b, carry-in) and the logic
                    units, chosen by ALUK through the output mux; the flags
                    N (bit 31), Z (NOR of all bits), C (carry out), V (carry
-                   into bit 31 XOR carry out of it, which equals the textbook's
+                   into bit 31 XOR carry out of it, which equals the sign-bit form
                    NOT(a31 XOR b31) AND (a31 XOR result31)).  Shifts, MUL and byte
-                   moves are shown as one unit each: Ch. 3 draws no gates for them.
+                   moves are shown as one unit each, with no gates drawn.
   ADDR2MUX         the same decoder-and-OR mux, with ten inputs (the offsets)
   BUS, Gate*       the tri-state buffers onto the bus: enable 1 passes the
                    bit, enable 0 disconnects (Z); at most one may be enabled
@@ -37,6 +37,8 @@ machine is not touched; the 32-bit values stay this cycle's, and
 'live_row' says which row the machine is really on.
 """
 
+import re
+
 from .datapath_model import Datapath
 
 MASK = 0xFFFFFFFF
@@ -44,7 +46,7 @@ MASK = 0xFFFFFFFF
 BLOCKS = {
     'sr2mux': {
         'kind': 'mux2', 'name': 'SR2MUX', 'title': '2-to-1 multiplexer',
-        'chapter': 'Chapter 3: Multiplexer',
+        'topic': 'Building block: multiplexer',
         'formula': 'output = (NOT select AND input0) OR (select AND input1)',
         'inputs': ['REG', 'IMM'],                 # input0 (select = 0), input1 (select = 1)
         'input_names': ['SR2 (the register read port)', 'IMM (the immediate from IR)'],
@@ -53,7 +55,7 @@ BLOCKS = {
     },
     'addr1mux': {
         'kind': 'muxn', 'name': 'ADDR1MUX', 'title': '4-to-1 multiplexer',
-        'chapter': 'Chapter 3: Decoder, Multiplexer',
+        'topic': 'Building block: decoder, multiplexer',
         'formula': 'line i = 1 only when the select code is i;  output = OR of (line i AND input i)',
         'inputs': ['PC', 'Align(PC,4)', 'SR1', 'SP'],
         'input_names': ['PC (the PC read value)', 'Align(PC,4) (rounded down to a word)',
@@ -63,7 +65,7 @@ BLOCKS = {
     },
     'pcmux': {
         'kind': 'muxn', 'name': 'PCMUX', 'title': '3-to-1 multiplexer',
-        'chapter': 'Chapter 3: Decoder, Multiplexer',
+        'topic': 'Building block: decoder, multiplexer',
         'formula': 'line i = 1 only when the select code is i;  output = OR of (line i AND input i)',
         'inputs': ['INC', 'ADDER', 'BUS'],
         'input_names': ['INC (the incrementer: PC + 2, or PC + 0)', 'ADDER (the address adder)',
@@ -73,7 +75,7 @@ BLOCKS = {
     },
     'adder': {
         'kind': 'adder', 'name': 'ADDER', 'title': 'ripple-carry adder (32 full adders)',
-        'chapter': 'Chapter 3: Adders',
+        'topic': 'Building block: adder',
         'formula': 'sum = a XOR b XOR carry-in;  carry-out = (a AND b) OR (carry-in AND (a XOR b))',
         'inputs': ['ADDR1MUX', 'ADDR2MUX'],
         'input_names': ['a: from ADDR1MUX (the base)', 'b: from ADDR2MUX (the offset)'],
@@ -82,7 +84,7 @@ BLOCKS = {
     },
     'alu': {
         'kind': 'alu', 'name': 'ALU', 'title': 'ALU: adder/subtractor, logic units, output mux',
-        'chapter': 'Chapter 3: Adder/subtractor, The ALU',
+        'topic': 'Building block: adder/subtractor, ALU',
         'formula': ("subtract: b goes through XOR with 1 (NOT b) and carry-in is 1, so "
                     "a - b = a + NOT b + 1 (two's complement)"),
         'inputs': ['A', 'B'],
@@ -93,7 +95,7 @@ BLOCKS = {
     },
     'addr2mux': {
         'kind': 'muxn', 'name': 'ADDR2MUX', 'title': '10-to-1 multiplexer',
-        'chapter': 'Chapter 3: Decoder, Multiplexer',
+        'topic': 'Building block: decoder, multiplexer',
         'formula': 'line i = 1 only when the select code is i;  output = OR of (line i AND input i)',
         'inputs': ['SR2', '0', '-4n', '+4n', 'ZEXT(IR[7:0])x4', 'ZEXT(IR[10:6])x4',
                    'ZEXT(IR[10:6])x2', 'ZEXT(IR[10:6])', 'ZEXT(IR2[11:0])', 'SEXT(offset)x2'],
@@ -107,7 +109,7 @@ BLOCKS = {
     },
     'regfile': {
         'kind': 'regfile', 'name': 'Register file', 'probe': 'REGFILE', 'title': 'register file: write decoder, registers, read muxes',
-        'chapter': 'Chapter 3: The register file',
+        'topic': 'Building block: register file',
         'formula': ('write: the decoder raises line DR; ANDed with LD.REG it is that one '
                     "register's load enable.  read: SR1 and SR2 each select one register "
                     'through a read mux.'),
@@ -122,7 +124,7 @@ for _id, _name, _role in (('pc', 'PC', 'the program counter'), ('ir', 'IR', 'the
                           ('mdr', 'MDR', 'the memory data register')):
     BLOCKS[_id] = {
         'kind': 'register', 'name': _name, 'title': f'register ({_role}): D flip-flops with a load enable',
-        'chapter': 'Chapter 3: Latches and flip-flops, Registers',
+        'topic': 'Building block: flip-flops, registers',
         'formula': ('each bit: a 2-to-1 mux picks D (the new value) when the load enable is 1, '
                     'or Q (the bit it holds) when it is 0; the D flip-flop captures the mux '
                     'output at the clock edge'),
@@ -135,7 +137,7 @@ for _id, _sig in TRI_STATE.items():
     BLOCKS[_id] = {
         'kind': 'bus', 'name': _sig or 'BUS', 'probe': 'BUS', 'focus': _sig,
         'title': 'tri-state buffer' if _sig else 'the bus and its tri-state buffers',
-        'chapter': 'Chapter 3: Shared buses and tri-state gates',
+        'topic': 'Building block: shared bus, tri-state buffers',
         'formula': ('enable 1: the output is the input;  enable 0: the output is Z '
                     '(disconnected).  Only one buffer may be enabled at a time.'),
         'select_name': _sig or '', 'feeds': 'the bus',
@@ -226,14 +228,30 @@ def replay(snap, history, read, held=None):
     instruction's cycles: dicts with 'state' and 'signals'), run from `snap`
     (explain.snap of the machine when the instruction began).  Returns
     (probes, the model afterwards)."""
+    loaded = [None]
+
+    def recorded(addr, n):
+        # the value the core really loaded in this cycle, from its record: a
+        # second read now can differ (a timer such as SysTick's counter has
+        # moved on, a FIFO read has taken its word)
+        if loaded[0] is not None:
+            return loaded[0] & ((1 << (8 * n)) - 1)
+        return read(addr, n)
+
     model = Datapath(snap['regs'], {k.lower(): v for k, v in snap['flags'].items()},
-                     snap['datapath'], read)
+                     snap['datapath'], recorded)
     probes = []
     for h in history:
+        m = _LOADED.match(h.get('desc') or '') if 'LD.MDR' in h['signals'] else None
+        loaded[0] = int(m.group(1), 16) if m else None
         model.probe = {}
         model.cycle(h['state'], h['signals'])
         probes.append(dict(model.probe))
     return probes, model
+
+
+# a memory-read cycle's record (picosim_core.cpp): "MDR <- M[...] ... = 0x..."
+_LOADED = re.compile(r'MDR <- M\[[^\]]*\][^=]*= 0x([0-9A-Fa-f]+)')
 
 
 def _lowest_diff(values):
@@ -336,7 +354,7 @@ def _view_adder(info, p, bit):
 # ── the ALU ──────────────────────────────────────────────────────────────────
 
 # ALUK -> (a is used, b is inverted, carry-in: 0, 1 or 'C').  CMP, CMN and
-# TST run as ALUK=SUB, ADD and AND (Ch. 7); their old names stay for safety.
+# TST run as ALUK=SUB, ADD and AND (the teaching datapath's ALUK names); their old names stay for safety.
 ADD_FAMILY = {'ADD': (True, 0, 0), 'CMN': (True, 0, 0), 'SUB': (True, 1, 1),
               'CMP': (True, 1, 1), 'ADC': (True, 0, 'C'), 'SBC': (True, 1, 'C'),
               'NEG': (False, 1, 1)}
@@ -373,8 +391,8 @@ def logic_word(op, a, b):
     return r, {'N': r >> 31 & 1, 'Z': int(r == 0)}
 
 
-def overflow_textbook(a, b2, r):
-    """V as textbook Ch. 3 writes it, on the adder's own inputs a and b'
+def overflow_from_signs(a, b2, r):
+    """V from the sign bits, on the adder's own inputs a and b'
     (b after the XOR): NOT(a31 XOR b'31) AND (a31 XOR result31).  Adding
     two numbers of the same sign gave a result of the other sign."""
     a31, b31, r31 = a >> 31 & 1, b2 >> 31 & 1, r >> 31 & 1
@@ -394,7 +412,7 @@ def _view_alu(info, p, bit):
     if op in ADD_FAMILY:
         r, carries, flags, b2 = addsub(op, a, b, c)
         use_a, inv, cin = ADD_FAMILY[op]
-        out['v_textbook'] = overflow_textbook(a if use_a else 0, b2, r)
+        out['v_signs'] = overflow_from_signs(a if use_a else 0, b2, r)
         if bit is None:
             bit = next((i for i in range(32) if carries[i]), None)
             if bit is None:
@@ -424,8 +442,8 @@ def _view_alu(info, p, bit):
             text = ("PASS sends input a straight to the output: one wire per bit, no gate. "
                     f"Here a is the {a_from}. The result is 0x{(p['out'] or 0) & MASK:08X}.")
         else:
-            text = (f"{op} uses {unit}. The textbook draws it as one block, not as gates, so "
-                    f"picosim does too: its result is 0x{(p['out'] or 0) & MASK:08X}.")
+            text = (f"{op} uses {unit}. picosim draws it as one block, not as "
+                    f"gates: its result is 0x{(p['out'] or 0) & MASK:08X}.")
         out.update({'unit': 'other', 'unit_name': unit, 'unit_text': text,
                     'bit': _bit(bit, 0), 'gate_flags': {}, 'copies': False})
     # the output mux: ALUK picks which unit's result leaves the ALU
@@ -470,7 +488,7 @@ def _bus_slice(gates, bit):
         rows.append({'name': g['name'], 'en': g['en'], 'data': x, 'driven': v is not None,
                      'out': tri_state_bit(g['en'], x),
                      # GateSYS (MRS reads a system register) is not on the
-                     # diagram: system registers are outside the Ch. 7 datapath
+                     # diagram: system registers are outside the drawn datapath
                      'drawn': g['name'] not in NOT_DRAWN})
     drivers = [r for r in rows if r['en']]
     if not drivers:
@@ -507,7 +525,7 @@ REG_NAMES = ['R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10',
 
 def _regfile_slice(p, bit, dr_code, ld, direct=None):
     """`direct`: {'SP': 'LD.SP', ...}, registers loaded through their own
-    load enable (Ch. 7: SP and LR have their own load paths), not DR."""
+    load enable (SP and LR have their own load paths, LD.SP and LD.LR), not DR."""
     d = decoder(dr_code if dr_code is not None else 0, 16, 4)
     lines = d['lines'] if dr_code is not None else [0] * 16
     ands = [line & ld for line in lines[:15]]            # the decoder's AND gates

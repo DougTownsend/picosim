@@ -172,6 +172,9 @@ COMPARED = {
     'bench': ("Clock cycles per region: picosim's sum of each instruction's Table 81 cycles, next to "
               "the target's SysTick count for the same region minus the measuring overhead "
               "(the calibration)."),
+    'dual': ("Once, when core 0's main returns (two cores cannot both be stopped after every "
+             "instruction): both cores' R0-R15 and flags, the program's code, its data and the top "
+             "16 KiB of SRAM (both stacks), what each core printed, and GPIO_OUT / GPIO_OE."),
 }
 
 

@@ -1,15 +1,15 @@
 extends RefCounted
-## The encoding view (textbook Ch. 6) as BBCode, for Explain this step's
+## The encoding view (picosim/encoding.py) as BBCode, for Explain this step's
 ## More detail and the walkthrough's step: the instruction's bits split into
 ## named fields, each with its value and (from Level 3) the datapath block
 ## that uses it.  The split itself comes from the backend
 ## (picosim/encoding.py); nothing is decoded here.
 ##
-## Each field has its own colour, and the bits sit over the field names with
-## a | between fields, so the fields can be told apart without the colours.
+## Each field has its own color, and the bits sit over the field names with
+## a | between fields, so the fields can be told apart without the colors.
 
 ## Field kind (encoding.py) -> Palette key.
-const COLOURS := {"opcode": "dim", "fixed": "dim", "op": "red", "dest": "green", "src": "cyan",
+const COLORS := {"opcode": "dim", "fixed": "dim", "op": "red", "dest": "green", "src": "cyan",
 	"src2": "accent", "srcdest": "sel", "imm": "yellow", "cond": "purple", "list": "cyan", "other": "muted"}
 
 
@@ -35,7 +35,7 @@ static func bbcode(enc: Variant, level: int, pipe := false, heading := true) -> 
 	var dim := Palette.hex("dim")
 	var t := ""
 	if heading:
-		t = "[b]Encoding[/b] [color=%s](Ch. 6)[/color]: %s\n" % [dim,
+		t = "[b]Encoding[/b]: %s\n" % [
 			"not an ARMv6-M instruction" if enc.get("undefined", false) else "[code]%s[/code]" % _esc(str(enc.get("format", "")))]
 	if level == 2:
 		t += "[color=%s]  opcode: the bits that say which instruction this is · field: a group of bits with one job · imm: a number stored inside the instruction itself[/color]\n" % dim
@@ -49,7 +49,7 @@ static func bbcode(enc: Variant, level: int, pipe := false, heading := true) -> 
 		for i in fields.size():
 			var f: Dictionary = fields[i]
 			var w := maxi(str(f["bits"]).length(), str(f["name"]).length())
-			var col := Palette.hex(COLOURS.get(str(f.get("kind", "other")), "muted"))
+			var col := Palette.hex(COLORS.get(str(f.get("kind", "other")), "muted"))
 			var sep := "" if i == 0 else " | "
 			bits += sep + "[color=%s]%s[/color]" % [col, str(f["bits"]).rpad(w)]
 			names += sep + "[color=%s]%s[/color]" % [col, str(f["name"]).rpad(w)]

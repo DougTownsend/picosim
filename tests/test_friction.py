@@ -274,10 +274,21 @@ class ChallengeTest(unittest.TestCase):
         self.assertIn('cannot be checked', ''.join(m.get('text', '') for m in s.out))
 
 
-# "@ Chapter: 10 (also 6, 7)": the textbook chapter an example goes with
-# (gui/scripts/welcome.gd reads it for the welcome page, the Examples menu
-# and the guide's list by chapter).
-CHAPTER = re.compile(r'^@ Chapter: (\d+)(?: \(also (\d+(?:, \d+)*)\))?$')
+# "@ Topics: Flags and branches; Instructions": the guide pages an example
+# goes with (gui/scripts/welcome.gd reads it for the welcome page, the
+# Examples menu and the guide's list of examples; its TOPICS maps each title
+# to the guide page it opens).
+TOPICS_LINE = re.compile(r'^@ Topics: (.+)$')
+WELCOME = os.path.join(os.path.dirname(EX), 'gui', 'scripts', 'welcome.gd')
+
+
+def guide_topics():
+    """The page titles welcome.gd's TOPICS knows."""
+    with open(WELCOME) as f:
+        src = f.read()
+    block = src[src.index('const TOPICS := {'):]
+    block = block[:block.index('\n}')]
+    return set(re.findall(r'^\t"([^"]+)": "[a-z0-9]+",$', block, re.M))
 
 
 def header(path):
@@ -288,39 +299,40 @@ def header(path):
             s = line.strip()
             if s and not s.startswith('@'):
                 break
-            m = re.match(r'@ (Title|About|Level|Chapter): (.*)$', s)
+            m = re.match(r'@ (Title|About|Level|Topics): (.*)$', s)
             if m:
-                out[m.group(1)] = m.group(0) if m.group(1) == 'Chapter' else m.group(2)
+                out[m.group(1)] = m.group(0) if m.group(1) == 'Topics' else m.group(2)
     return out
 
 
 class ExampleHeaderTest(unittest.TestCase):
-    """Every example's header: Title, About, Level and its textbook chapter."""
+    """Every example's header: Title, About, Level and the guide pages it goes with."""
 
-    def test_every_example_has_a_chapter(self):
+    def test_every_example_has_topics(self):
         names = sorted(f for f in os.listdir(EX) if f.endswith('.s'))
         self.assertGreaterEqual(len(names), 10)
+        known = guide_topics()
+        self.assertGreaterEqual(len(known), 10)
         for name in names:
             with self.subTest(name):
                 h = header(os.path.join(EX, name))
-                self.assertEqual(sorted(h), ['About', 'Chapter', 'Level', 'Title'])
+                self.assertEqual(sorted(h), ['About', 'Level', 'Title', 'Topics'])
                 self.assertIn(h['Level'], ('1', '2', '3', '4'))
-                m = CHAPTER.match(h['Chapter'])
-                self.assertTrue(m, h['Chapter'])
-                chapters = [int(m.group(1))] + [int(n) for n in (m.group(2) or '').split(', ') if n]
-                self.assertTrue(all(1 <= c <= 13 for c in chapters), chapters)
-                self.assertEqual(len(set(chapters)), len(chapters), chapters)
+                m = TOPICS_LINE.match(h['Topics'])
+                self.assertTrue(m, h['Topics'])
+                topics = [t.strip() for t in m.group(1).split(';')]
+                self.assertTrue(topics and all(t in known for t in topics), topics)
+                self.assertEqual(len(set(topics)), len(topics), topics)
 
     def test_the_mapping(self):
-        want = {'01_hello.s': '5 (also 2, 9)', '02_add.s': '5 (also 7, 4, 2)', '03_count_loop.s': '10 (also 6, 7)',
-                '04_memory.s': '8 (also 9, 7)', '05_blink_led.s': '12 (also 10)', '06_echo.s': '10 (also 2)',
-                '07_function.s': '11', '08_button_led.s': '12 (also 11, 8)',
-                '09_watch_alu.s': '2 (also 3, 10)', '10_bytes_words.s': '8 (also 6, 2)',
-                '13_datapath_tour.s': '7 (also 11, 10)', '14_fast_blink.s': '12 (also 7, 11)'}
-        for name, ch in want.items():
-            self.assertEqual(header(os.path.join(EX, name))['Chapter'], '@ Chapter: ' + ch, name)
+        want = {'03_count_loop.s': 'Flags and branches; Instructions',
+                '07_function.s': 'The stack and functions',
+                '10_bytes_words.s': 'Loads and stores; Memory and addresses; Hex, binary and ASCII',
+                '13_datapath_tour.s': 'Cycle by cycle; Datapath diagram; Other instructions'}
+        for name, t in want.items():
+            self.assertEqual(header(os.path.join(EX, name))['Topics'], '@ Topics: ' + t, name)
 
-    def test_the_chapter_line_does_not_move_the_code(self):
+    def test_the_topics_line_does_not_move_the_code(self):
         # it took the place of the blank "@" under Level, so line numbers that
         # the guide, the README and the tests quote stay the same
         for name, line, text in (('01_hello.s', 20, 'push    {r7, lr}'), ('01_hello.s', 23, 'bl      putchar')):
@@ -413,6 +425,60 @@ class NewExamplesTest(unittest.TestCase):
         drive(s)
         text = ''.join(str(m.get('text', '')) + str(m.get('message', '')) for m in s.out)
         self.assertIn('not a multiple of 4', text)
+
+
+class TwoCoreChallengesTest(NewExamplesTest):
+    """Examples 15, 16, 18, 19 and 20: each challenge fails as given and
+    passes once solved (17's 'Try it' is a deadlock, so it has none)."""
+
+    SOLVE = {
+        '15_two_cores_hello.s': [
+            ('        bl      hello                   @ core 0 says hello\n', ''),
+            ('        ldr     r0, [r4, #FIFO_RD]      @ R0 = DONE\n',
+             '        ldr     r0, [r4, #FIFO_RD]      @ R0 = DONE\n        bl      hello\n')],
+        '16_race.s': [
+            ('        ldr     r0, =core1_main\n'
+             '        movs    r1, #0                  @ core 1\'s stack: the default, 0x20041000\n'
+             '        bl      launch_core1\n'
+             '        bl      add_n                   @ core 0 adds too, at the same time\n',
+             '        bl      add_n\n        ldr     r0, =core1_main\n        movs    r1, #0\n'
+             '        bl      launch_core1\n')],
+        '18_fifo_pingpong.s': [
+            ('.equ    ROUNDS,  5', '.equ    ROUNDS,  4'),
+            ('movs    r0, #0                  @ the first number', 'movs    r0, #1')],
+        '19_producer_consumer.s': [
+            ('        adds    r0, r4, r5              @ the next one: the sum of the last two\n'
+             '        mov     r4, r5\n        mov     r5, r0\n        cmp     r5, #100\n',
+             '        adds    r5, #1\n        cmp     r5, #10\n'),
+            ('        mov     r0, r5\n        bl      fifo_push               @ send this number\n',
+             '        mov     r0, r5\n        muls    r0, r5, r0\n        bl      fifo_push\n')],
+        '20_bank_conflict.s': [
+            ('        str     r0, [r1]                @ ENABLE, processor clock, no interrupt\n',
+             '        str     r0, [r1]                @ ENABLE, processor clock, no interrupt\n'
+             '        ldr     r1, =0x40030000\n        movs    r0, #1\n        str     r0, [r1]\n')],
+    }
+
+    def test_fail_as_given(self):
+        for name in self.SOLVE:
+            with self.subTest(name):
+                checks = self.finish(server(os.path.join(EX, name)))
+                self.assertTrue(checks)
+                self.assertFalse(all(c['ok'] for c in checks.values()), checks)
+
+    def test_pass_once_solved(self):
+        for name, subs in self.SOLVE.items():
+            with self.subTest(name):
+                src = self.source(name)
+                for old, new in subs:
+                    self.assertEqual(src.count(old), 1, old)
+                    src = src.replace(old, new)
+                checks = self.finish(server(self.write(src, name)))
+                self.assertTrue(all(c['ok'] for c in checks.values()), checks)
+
+    # NewExamplesTest's own tests are about 09 and 10: not run again here
+    test_alu_flags_as_given = test_alu_first_add_carries_without_overflow = None
+    test_alu_challenge_solved = test_bytes_as_given = test_bytes_loads_step_by_step = None
+    test_bytes_challenge_solved = test_bytes_unaligned_word_faults = None
 
 
 def snap(s):

@@ -522,3 +522,53 @@ got: .space 4
         f.drive(s, 2000)
         self.assertTrue(c0.halted)
         self.assertEqual(c0.get_reg(0), ord('k'))
+
+
+class BothAsleepForeverTest(unittest.TestCase):
+    """Both cores in WFE with nothing to wake them: the run stops and says
+    so (it used to spin for ever in picosim --check)."""
+    SRC = """.text
+.global core1_entry
+.thumb_func
+core1_entry:
+1:  wfe
+    b 1b
+.global main
+.thumb_func
+main:
+    push {r4, lr}
+    ldr  r0, =core1_entry
+    movs r1, #0
+    bl   launch_core1
+1:  wfe
+    b 1b
+"""
+
+    def test_grade_stops(self):
+        from picosim import grade
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, 'prog.s')
+        with open(p, 'w') as f:
+            f.write(HDR + self.SRC)
+        out = grade.run_case(load_program(p), [])
+        self.assertEqual(out['stopped'], 'limit')
+        self.assertIn('asleep', out['detail'])
+
+    def test_cli_stops(self):
+        import subprocess
+        import sys
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, 'prog.s')
+        with open(p, 'w') as f:
+            f.write(HDR + self.SRC)
+        r = subprocess.run([sys.executable, '-m', 'picosim.sim', '-q', '--run', p], capture_output=True, text=True, timeout=60)
+        self.assertIn('asleep', r.stdout + r.stderr)
+
+    def test_run_cores_returns(self):
+        prog = _load(self.SRC)
+        prog.cpu.echo = False
+        mark = None
+        for _ in range(5):
+            mark = prog.cpu.progress_mark()
+            prog.cpu.run_cores(100000)
+        self.assertEqual(prog.cpu.progress_mark(), mark)

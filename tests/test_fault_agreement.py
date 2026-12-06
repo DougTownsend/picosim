@@ -2,7 +2,7 @@
 S9 (review panel 2026-12-01, fixed 2026-12-03): a program that faults ends
 in the same state on the fast path (step(), run(): the CLI and the GUI's
 Run) and the cycle-by-cycle path (step_cycle(): the GUI's clock): the
-textbook cycle count, steps, RP2040 cycles, PC, every register and the
+datapath cycle count, steps, RP2040 cycles, PC, every register and the
 memory the instruction touched.  Before the fix the fast path charged the
 faulting instruction's whole cycle count (41 vs 39 after an unaligned LDR)
 and a faulting PUSH/POP had moved SP.

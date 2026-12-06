@@ -158,7 +158,8 @@ func _ready() -> void:
 	Backend.walkthrough_received.connect(_on_walkthrough)
 	Backend.pipe_walkthrough_received.connect(_on_walkthrough)
 	Backend.state_changed.connect(_on_state)
-	Backend.program_loaded.connect(func(_p): _want = ""; _wt = {})
+	# a new program: pages still on their way are for the old one
+	Backend.program_loaded.connect(func(_p): _want = ""; _wt = {}; _req += 1; _waiting = false)
 	Palette.changed.connect(_apply_palette)
 	visibility_changed.connect(func(): if is_visible_in_tree(): _on_state(Backend.state))
 	_apply_palette()
@@ -284,6 +285,7 @@ func _follow(st: Dictionary) -> void:
 			addr = int(e.get("addr", -1))
 		elif i == 0:
 			k = 1                                             # the first fetch is on show
+	i = _row_of(i)
 	if st.get("halted", false) and i >= steps.size():
 		i = steps.size()
 	_show_bps(st)
@@ -480,7 +482,7 @@ func _show_detail() -> void:
 		if _cur_k > 0 and _pipe():
 			where = ", %d of its %d cycles done" % [_cur_k, s["cycles"].size()]
 		elif _cur_k > 0:
-			# numbered from 0, as Explain and Chapter 7 do
+			# numbered from 0, as Explain and the cycle inspector do
 			where = ", cycle %d just ran (it runs cycles 0–%d)" % [_cur_k - 1, s["cycles"].size() - 1]
 		t += "[color=%s][b]▶ You are here[/b][/color]   [color=%s]step %d of %d%s[/color]\n" % [
 			Palette.hex("changed"), dim, _sel + 1, steps.size(), where]
@@ -504,7 +506,7 @@ func _show_detail() -> void:
 	for k in cycles.size():
 		var cy: Dictionary = cycles[k]
 		var key: String = (PIPE_KEYS if _pipe() else CYCLE_KEYS).get(str(cy["phase"]), "accent")
-		# multi-cycle: numbered from 0, as in the textbook's Chapter 7 (FETCH_ADDR
+		# multi-cycle: numbered from 0, as in the cycle inspector (FETCH_ADDR
 		# is cycle 0); the pipeline's rows already say "Execute 1/2"
 		var sname := str(cy["state"]).replace("_", "_​")
 		var name := sname if _pipe() else "%d · %s" % [k, sname]
@@ -530,7 +532,7 @@ func _show_detail() -> void:
 		nav += _link("sel:%d" % (_sel + 1), "Next ▶")
 	t += nav
 	if not _pipe():
-		t += "\n[color=%s]Cycles count from 0, as in Chapter 7. Go here puts the CPU just before this instruction; click a cycle to stop right after it. Then step on from there.[/color]" % dim
+		t += "\n[color=%s]Cycles count from 0, as in the cycle inspector. Go here puts the CPU just before this instruction; click a cycle to stop right after it. Then step on from there.[/color]" % dim
 	else:
 		t += "\n[color=%s]Go here puts the pipeline at this instruction; step on from there.[/color]" % dim
 	detail.text = t
@@ -572,7 +574,36 @@ func _goto(i: int, cycle: int) -> void:
 	if str(Backend.state.get("mode", "sim")) != "sim":
 		_note("Go here works in Simulator mode.")
 		return
-	Backend.send("goto", {"step": i, "cycle": cycle})
+	Backend.send("goto", {"step": _step_of(i), "cycle": cycle})
+
+
+## The live steps count where row i starts.  Rows and steps differ after a
+## row in which core 0 also ran instructions inside core 1's LDM/POP, and at
+## Level 4 after an exception entry (a step with no pipeline row).
+func _step_of(i: int) -> int:
+	var steps: Array = _wt.get("steps", [])
+	if i >= 0 and i < steps.size() and steps[i] is Dictionary and steps[i].has("at"):
+		return int(steps[i]["at"])
+	return i
+
+
+## The row the live steps count `n` is in (the last row starting at or before it).
+func _row_of(n: int) -> int:
+	var steps: Array = _wt.get("steps", [])
+	if steps.is_empty() or not (steps[0] is Dictionary and steps[0].has("at")):
+		return n
+	var last: Dictionary = steps[steps.size() - 1]
+	if n > int(last["at"]):
+		return steps.size() - 1 + (n - int(last["at"]))     # past the rows: as before
+	var lo := 0
+	var hi := steps.size() - 1
+	while lo < hi:                                           # binary search on "at"
+		var mid := (lo + hi + 1) / 2
+		if int(steps[mid]["at"]) <= n:
+			lo = mid
+		else:
+			hi = mid - 1
+	return lo
 
 
 func _apply_palette() -> void:

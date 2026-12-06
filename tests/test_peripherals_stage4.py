@@ -243,8 +243,33 @@ class UartTest(unittest.TestCase):
         self.assertEqual(''.join(prog.cpu.printed), '')
         self.assertEqual(prog.cpu.uart.lost, 2)
 
+    def test_fen_off_holds_one(self):
+        """LCR_H.FEN = 0 (reset): the PL011's single holding register."""
+        u = Uart(Clock(), out=lambda t: None)
+        for _ in range(3):
+            u.write32(UART, ord('y'))
+        self.assertEqual(len(u.tx), 1)
+        self.assertEqual(u.fr() & 0x20, 0x20)                    # TXFF with one character
+
+    def test_enable_after_waiting_sends_one_at_a_time(self):
+        """Characters queued while the UART is off start at the enable, one
+        character time apart (not all at once from a stale end time)."""
+        clk = Clock()
+        u = Uart(clk, out=lambda t: None)
+        u.write32(UART + 0x2C, 0x70)                             # FIFOs on
+        u.write32(UART + 0x30, 0)                                # off
+        for ch in b'abc':
+            u.write32(UART, ch)
+        clk.t = 10000
+        u.write32(UART + 0x30, 0x301)                            # UARTEN | TXE | RXE
+        self.assertEqual(len(u.sent), 1)                         # 'a' leaves now; b, c wait their turn
+        clk.t += u.char_cycles()
+        u.advance()
+        self.assertEqual(len(u.sent), 2)
+
     def test_off_waits_in_fifo(self):
         u = Uart(Clock(), out=lambda t: None)
+        u.write32(UART + 0x2C, 0x70)                             # LCR_H: 8 bits, FIFOs on (FEN)
         u.write32(UART, ord('x'))
         self.assertEqual(len(u.tx), 1)
         self.assertEqual(u.fr() & 0x80, 0)                       # TXFE clear: one waits

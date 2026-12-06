@@ -53,6 +53,8 @@ TOOL_HINT = ("Install the ARM toolchain as installation.md says (or ask your tea
              "in a terminal: picosim --run examples/01_hello.s should print Hi!")
 
 _LINE = re.compile(r"^(?P<file>[^:\n]+\.s):(?P<line>\d+): (?:Error|Warning): (?P<msg>.*)$")
+# the C compiler's form (a .c file in the C view): file:line:column: error: ...
+_C_LINE = re.compile(r"^(?P<file>[^:\n]+\.c):(?P<line>\d+):\d+: (?:fatal )?(?:error|warning): (?P<msg>.*)$")
 _UNDEF = re.compile(r"undefined reference to [`'](?P<name>[^'`]+)'")
 _NOISE = re.compile(r"Assembler messages:|cannot find entry symbol|collect2: error|"
                     r"ld returned \d+ exit status|in function `")
@@ -105,6 +107,14 @@ def explain(raw, s_path):
             if (n, msg) not in seen:
                 seen.add((n, msg))
                 out.append({"line": n, "source": text(n), "message": msg, "hint": hint_for(msg, text(n))})
+            continue
+        m = _C_LINE.match(row)
+        if m:
+            n = int(m.group("line"))
+            msg = m.group("msg").strip()
+            if (n, msg) not in seen:
+                seen.add((n, msg))
+                out.append({"line": n, "source": text(n), "message": msg, "hint": ""})
             continue
         u = _UNDEF.search(row)
         if u:

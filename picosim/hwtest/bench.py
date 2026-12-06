@@ -95,6 +95,13 @@ class Bench:
 
     def run(self):
         src = self.effective = effective(self.source)
+        from .dual import uses_core1
+        if uses_core1(src):
+            raise TestError(f"{self.name} starts core 1: Testing does not time dual-core programs "
+                            "region by region yet. Run it as a step-by-step test: it is compared "
+                            "as a dual-core test (the final state of both cores).")
+        if hasattr(self.target, 'use_cores'):
+            self.target.use_cores(1)
         if uses_bench(src):
             return self._run(src, calibrate(self.target, self.stop_flag))
         return self._run(src, calibrate_calls(self.target, self.stop_flag), stretches=True)

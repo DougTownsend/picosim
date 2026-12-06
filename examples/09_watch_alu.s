@@ -1,7 +1,7 @@
 @ Title: Watch the ALU
 @ About: Adds numbers that are too big for 32 bits and shows how the flags tell carry from overflow.
 @ Level: 1
-@ Chapter: 2 (also 3, 10)
+@ Topics: Hex, binary and ASCII; Flags and branches; Building blocks
 @ What to watch
 @   The same 32 bits can be read as an unsigned number or as a signed
 @   (two's complement) one. After each ADDS, look at the flags:

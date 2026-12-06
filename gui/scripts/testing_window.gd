@@ -92,7 +92,7 @@ var camp_log := {}        # campaign -> its log lines this session
 var camp_progress := {}   # campaign -> "B2: 3 of 8 batches"
 var camp_running := ""    # the campaign running, if one is
 var _camp_row := -1       # the difference shown in the detail pane
-var camp_msg := {}        # campaign -> [text, colour]: how its last run ended
+var camp_msg := {}        # campaign -> [text, color]: how its last run ended
 var _flash_fresh := false # campaign F: Run (from the start) or Resume, until it is confirmed
 
 
@@ -758,6 +758,9 @@ func _show(key: String) -> void:
 	var r: Dictionary = results[key]
 	table.clear()
 	_row_items = []
+	if _is_dual(r):
+		_show_dual(r)
+		return
 	if r["kind"] == "bench":
 		_setup_columns(["#", "Region", "picosim", _side(r), "Difference", "Per instr.", "Instructions"], [1, 6, 2, 2, 2, 2, 2])
 		var root := table.create_item()
@@ -774,6 +777,74 @@ func _show(key: String) -> void:
 	if calls != "":
 		detail.text += "\n\n[b]OS calls in this test[/b]\n%s%s" % [_esc(calls),
 			"" if r["kind"] == "bench" else "\nClick a step marked [b]call[/b] to see what that call did on each machine, and how, why and when."]
+
+
+## A dual-core test (a program that starts core 1): one full-speed run on
+## each machine, compared once at the end (decision E8), so its table is the
+## final state, not steps.
+func _is_dual(r: Dictionary) -> bool:
+	return str(r.get("summary", {}).get("kind", "")) == "dual"
+
+
+func _show_dual(r: Dictionary) -> void:
+	var s: Dictionary = r["summary"]
+	_setup_columns(["Core", "What", "picosim", _side(r), ""], [1, 2, 5, 5, 1])
+	var root := table.create_item()
+	for c in s.get("final_cores", []):
+		var core := int(c.get("core", 0))
+		var sim: Dictionary = c.get("sim", {})
+		var hw: Dictionary = c.get("hw", {})
+		var diffs: Array = c.get("diffs", [])
+		var compared := bool(c.get("compared", true))
+		for i in 16:
+			var name := _reg_name(i)
+			_dual_row(root, str(core), name, _hex(int(sim["regs"][i])), _hex(int(hw["regs"][i])),
+				"" if not compared else ("✗" if name in diffs else "✓"))
+		_dual_row(root, str(core), "Flags", _flags(int(sim.get("flags", 0))), _flags(int(hw.get("flags", 0))),
+			"" if not compared else ("✗" if "flags" in diffs else "✓"))
+		var pc: Dictionary = s.get("output", {}).get("per_core", [{}, {}])[core]
+		_dual_row(root, str(core), "Printed", _show_char(str(pc.get("sim", ""))), _show_char(str(pc.get("hw", ""))),
+			"✓" if pc.get("sim", "") == pc.get("hw", "") else "✗")
+	var m: Dictionary = s.get("memory", {})
+	var nd := int(m.get("different_words", 0))
+	_dual_row(root, "both", "Memory", "%d bytes compared" % int(m.get("compared", 0)),
+		"identical" if nd == 0 else "%d words differ" % nd, "✓" if nd == 0 else "✗")
+	for d in m.get("first", []):
+		_dual_row(root, "both", "%08X" % int(d["addr"]), _hex(int(d["sim"])), _hex(int(d["hw"])), "✗")
+	_show_head()
+	var t := "[b]Two cores[/b]\n%s" % _esc(str(s.get("provenance", {}).get("compared", "")))
+	for c in s.get("final_cores", []):
+		if str(c.get("note", "")) != "":
+			t += "\n\n[color=%s]%s[/color]" % [Palette.hex("muted"), _esc(str(c["note"]))]
+	detail.text = t
+
+
+func _dual_row(root: TreeItem, core: String, what: String, sim: String, hw: String, mark: String) -> void:
+	var it := table.create_item(root)
+	it.set_text(0, core)
+	it.set_text(1, what)
+	it.set_text(2, sim)
+	it.set_text(3, hw)
+	it.set_text(4, mark)
+	if mark != "":
+		it.set_custom_color(4, Palette.c("green" if mark == "✓" else "error"))
+	if mark == "✗":
+		for c in [2, 3]:
+			it.set_custom_color(c, Palette.c("error"))
+	_row_items.append(it)
+
+
+func _dual_head(r: Dictionary, s: Dictionary) -> String:
+	var v: String = s.get("verdict", "")
+	var vcol: String = {"identical": "green", "different": "error", "inconclusive": "yellow"}.get(v, "dim")
+	var t := "[color=%s][b]%s[/b][/color]   " % [Palette.hex(vcol), _esc(str(s.get("headline", v)))]
+	t += "[color=%s]%s[/color]\n" % [Palette.hex("muted"), _esc(str(s.get("note", "")))]
+	t += "[color=%s]Ran on: %s[/color]\n" % [Palette.hex("yellow" if _evidence(r) != "physical" else "dim"),
+		_esc(_evidence_label(r))]
+	var e: Dictionary = s.get("end", {})
+	t += "[color=%s]Ended: picosim %s · %s %s · %s[/color]" % [Palette.hex("dim"), _esc(str(e.get("sim", ""))),
+		_side(r), _esc(str(e.get("hw", ""))), _esc(str(s.get("normalization", {}).get("text", "")))]
+	return t
 
 
 func _regions(r: Dictionary) -> Array:
@@ -890,6 +961,9 @@ func _show_head() -> void:
 				else "the stand-in's SysTick, which counts picosim's own model (not a measurement)"]
 		return
 	var s: Dictionary = r["summary"]
+	if _is_dual(r):
+		head.text = t + _dual_head(r, s)
+		return
 	var v: String = s.get("verdict", "")
 	var vcol: String = {"identical": "green", "different": "error", "bounded": "yellow", "inconclusive": "yellow"}.get(v, "dim")
 	var vtext: String = str(s.get("headline", "")) if str(s.get("headline", "")) != "" else \
@@ -1107,7 +1181,7 @@ func _add_campaigns(root: TreeItem) -> void:
 		_mark_campaign(name)
 
 
-## [text, colour] of a campaign's status, for its row and its heading.
+## [text, color] of a campaign's status, for its row and its heading.
 func _camp_state(name: String) -> Array:
 	var r: Dictionary = discover.get(name, {})
 	if name == camp_running:

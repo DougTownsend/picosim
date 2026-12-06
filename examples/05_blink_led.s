@@ -1,7 +1,7 @@
 @ Title: Blink an LED
 @ About: Blinks an LED on a GPIO pin of your choice (GP15 unless you change LED_PIN).
 @ Level: 2
-@ Chapter: 12 (also 10)
+@ Topics: GPIO: controlling pins; Flags and branches
 @ What to watch
 @   The RP2040's pins are controlled by writing to special addresses
 @   (memory-mapped I/O). In the simulator, watch the LED_PIN pin on the Pico

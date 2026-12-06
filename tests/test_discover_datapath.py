@@ -171,7 +171,8 @@ class RecordRawTest(unittest.TestCase):
         shutil.copytree(self.run, other)
         e = FX.record_raw(other, 'openocd')
         self.assertFalse(os.path.exists(self.backup))
-        idx = json.load(open(os.path.join(self.facts, 'raw_index.json')))
+        with open(os.path.join(self.facts, 'raw_index.json')) as f:
+            idx = json.load(f)
         self.assertIn('chip1/y-D1/20260101-000001', idx)
         self.assertEqual(e['batches_done'], 1)
 
@@ -281,7 +282,8 @@ class InterpMeasuredVariantTest(unittest.TestCase):
     def test_chip_cases(self):
         from picosim.discover import interp_model as M
         from picosim.discover.cases import peripherals as G
-        doc = json.load(open(os.path.join(os.path.dirname(HERE), 'hwfacts', 'peripherals', 'sio.json')))
+        with open(os.path.join(os.path.dirname(HERE), 'hwfacts', 'peripherals', 'sio.json')) as f:
+            doc = json.load(f)
         rows = [r for r in doc['interp_differences'] if 'cfg' in r]
         self.assertGreaterEqual(len(rows), 40)
         for r in rows:

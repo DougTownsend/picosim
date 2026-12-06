@@ -3,7 +3,7 @@ extends Control
 ##
 ## Two stage regions (FETCH | DECODE + EXECUTE) are separated by the IF/EX
 ## pipeline register.  Every instruction in flight is a labelled token in
-## its stage's colour-coded lane; each pipeline cycle the token in Fetch
+## its stage's color-coded lane; each pipeline cycle the token in Fetch
 ## slides across IF/EX into Execute and the next instruction enters Fetch,
 ## so the instructions form a line, each one stage behind the one before.
 ##
@@ -61,7 +61,7 @@ const ANIM_RUN_MIN := 0.06
 const RUN_FRAME := 1.0 / 30.0  # seconds between frames while Run is on (a step gets every frame)
 const TAIL := 60.0
 
-## Token colours, by instruction: follow one instruction from stage to stage.
+## Token colors, by instruction: follow one instruction from stage to stage.
 const TOKEN_KEYS := ["accent", "purple", "yellow", "cyan", "green", "sel"]
 
 ## Stage regions and the IF/EX register.

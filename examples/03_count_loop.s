@@ -1,7 +1,7 @@
 @ Title: Count with a loop
 @ About: Prints 12345 using a loop that compares and branches.
 @ Level: 1
-@ Chapter: 10 (also 6, 7)
+@ Topics: Flags and branches; Instructions
 @ What to watch
 @   CMP subtracts two numbers only to set the flags N Z C V; it keeps no
 @   result. BNE ("branch if not equal") jumps back to loop while Z = 0.

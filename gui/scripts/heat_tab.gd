@@ -1,6 +1,6 @@
 extends VBoxContainer
 ## The Performance window's "Heat map" tab: how much each part of the CPU,
-## each register and each flag is used, as a grid of coloured cells.
+## each register and each flag is used, as a grid of colored cells.
 ##
 ## Rows are components; columns are the whole run (Totals), slices of time
 ## (Timeline, down to one clock cycle), the lines of the program (Per line),
@@ -22,6 +22,7 @@ var model_select: OptionButton
 var view_select: OptionButton
 var rows_select: OptionButton
 var metric_select: OptionButton
+var layer_select: OptionButton   # Stage 5 T6: core 0, core 1 or both (shown once core 1 is launched)
 var code_only: CheckBox
 var scale_select: OptionButton
 var min_box: SpinBox
@@ -65,6 +66,9 @@ func _ready() -> void:
 	rows_select = _option(r1, "Rows", ROW_SETS, "Which rows to show")
 	metric_select = _option(r1, "Value", ["Count", "% of cycles"],
 		"Count — how many clock cycles the component was used (registers and flags: how many reads or writes).\n% of cycles — the same as a share of the clock cycles (in Timeline, of each column's cycles): its utilisation.")
+	layer_select = _option(r1, "Core", ["Core 0", "Core 1", "Both cores"],
+		"Which core's use to show: core 0, core 1, or both added together.\nTimeline and Compare are core 0's only.")
+	layer_select.get_parent().visible = false
 	code_only = CheckBox.new()
 	code_only.text = "Your code only"
 	code_only.tooltip_text = "Leave out the built-in OS (the first 256 bytes of flash, 10000000–100000FF): its start-up, putchar and getchar"
@@ -77,20 +81,20 @@ func _ready() -> void:
 
 	var r2 := _flow()
 	scale_select = _option(r2, "Scale", ["Linear", "Log", "Percentile"],
-		"How values map to colour:\nLinear — colour in proportion to the value.\nLog — spreads out small values, so a little use still shows.\nPercentile — by rank: every step of colour holds the same number of cells, so small differences become visible.")
+		"How values map to color:\nLinear — color in proportion to the value.\nLog — spreads out small values, so a little use still shows.\nPercentile — by rank: every step of color holds the same number of cells, so small differences become visible.")
 	auto_scale = CheckBox.new()
 	auto_scale.text = "Auto range"
 	auto_scale.button_pressed = true
 	auto_scale.focus_mode = Control.FOCUS_NONE
-	auto_scale.tooltip_text = "Colour from 0 to the largest value shown. Untick to set Min and Max yourself (values outside are clamped)."
+	auto_scale.tooltip_text = "Color from 0 to the largest value shown. Untick to set Min and Max yourself (values outside are clamped)."
 	auto_scale.toggled.connect(func(on): min_box.editable = not on; max_box.editable = not on; _redraw())
 	r2.add_child(auto_scale)
-	min_box = _spin(r2, "Min", 0, 1e12, 0, "The value drawn in the lightest colour (with Auto range off)")
-	max_box = _spin(r2, "Max", 0, 1e12, 100, "The value drawn in the strongest colour (with Auto range off)")
+	min_box = _spin(r2, "Min", 0, 1e12, 0, "The value drawn in the lightest color (with Auto range off)")
+	max_box = _spin(r2, "Max", 0, 1e12, 100, "The value drawn in the strongest color (with Auto range off)")
 	min_box.editable = false
 	max_box.editable = false
 	threshold = _slider(r2, "Threshold", 0, 50, 0, 1,
-		"Cells below this % of the colour range are drawn as unused, so only the busy parts stand out")
+		"Cells below this % of the color range are drawn as unused, so only the busy parts stand out")
 	cell_w = _slider(r2, "Cell width", 2, 48, 14, 1, "Width of each column, in pixels (Ctrl + mouse wheel on the grid also zooms)")
 	cell_h = _slider(r2, "Row height", 2, 28, 14, 1, "Height of each row, in pixels")
 
@@ -145,7 +149,7 @@ func _ready() -> void:
 	save_dialog = _file_dialog(["*.csv ; CSV", "*.json ; JSON"], _on_export_path)
 	png_dialog = _file_dialog(["*.png ; PNG image"], _on_png_path)
 
-	for c in [model_select, view_select, rows_select, metric_select, scale_select, per_select]:
+	for c in [model_select, view_select, rows_select, metric_select, scale_select, per_select, layer_select]:
 		c.item_selected.connect(func(_i): _on_option())
 	for s in [min_box, max_box]:
 		s.value_changed.connect(func(_v): _redraw())
@@ -274,11 +278,22 @@ func view() -> String:
 func _msg() -> Dictionary:
 	return {"model": MODELS[model_select.selected], "view": view(), "code_only": code_only.button_pressed,
 		"start": start, "end": end if not follow else 0, "bucket": int(bucket_box.value),
-		"per": 1000 if per_select.selected == 1 else 0}
+		"per": 1000 if per_select.selected == 1 else 0, "layer": layer()}
+
+
+## "core0", "core1" or "both": core 0 alone while the program uses one core.
+func layer() -> String:
+	if Backend.state.get("dual") == null:
+		return "core0"
+	return ["core0", "core1", "both"][layer_select.selected]
 
 
 ## Called by the Performance window while this tab is showing.
 func tick(delta: float) -> void:
+	var two: bool = Backend.state.get("dual") != null
+	if layer_select.get_parent().visible != two:
+		layer_select.get_parent().visible = two
+	layer_select.disabled = view() in ["timeline", "compare"]
 	_wait -= delta
 	if _wait <= 0.0:
 		_wait = POLL
@@ -800,7 +815,7 @@ class HeatTabNum:
 		return ("-" if neg else "") + s + out
 
 
-# ── legend: the colour scale ────────────────────────────────────────────────
+# ── legend: the color scale ────────────────────────────────────────────────
 
 class Legend extends Control:
 	var info: Dictionary = {}

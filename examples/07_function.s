@@ -1,7 +1,7 @@
 @ Title: Call a function
 @ About: Uses BL to call two small functions and prints 4 and 6.
 @ Level: 2
-@ Chapter: 11
+@ Topics: The stack and functions
 @ What to watch
 @   BL jumps to a function and saves the way back in LR. BX LR returns.
 @   A function that calls another one must first save LR on the stack with

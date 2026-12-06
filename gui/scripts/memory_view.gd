@@ -6,7 +6,7 @@ extends VBoxContainer
 ##              with your data, free SRAM and the stack (growing down from the
 ##              top); then the I/O registers, with PC and SP marked.  Click a
 ##              part to go there.
-##   Bytes    — 256 bytes, 16 to a row, each coloured by what it is (an
+##   Bytes    — 256 bytes, 16 to a row, each colored by what it is (an
 ##              instruction, a literal or string, data, the stack, free).
 ##              Labels sit above the bytes they name, and registers that hold
 ##              an address (pointers) are tagged where they point.  The bytes
@@ -29,7 +29,7 @@ const ROW := 16
 const MODES := ["Bytes", "Words", "Characters"]
 const SETTINGS := "user://settings.cfg"
 
-## what a byte is: [name, palette colour, tint alpha, words for the inspector]
+## what a byte is: [name, palette color, tint alpha, words for the inspector]
 enum { K_FREE, K_OS_CODE, K_OS, K_INSN, K_LIT, K_DATA, K_BSS, K_STACK, K_POINTER, K_ERASED, K_ROM }
 const KINDS := {
 	K_FREE: ["free SRAM", "", 0.0, "free SRAM: nothing of the program is stored here"],
@@ -692,7 +692,7 @@ func _rows_fit() -> int:
 	return maxi(n, 1)
 
 
-## Row index → [[column, text, colour key]]: the labels and pointer tags
+## Row index → [[column, text, color key]]: the labels and pointer tags
 ## drawn above that row.
 func _notes_by_row() -> Dictionary:
 	var out := {}
@@ -779,7 +779,7 @@ func _draw_grid(c: Control) -> void:
 				c.draw_rect(cell, wc)
 			if how != "":
 				c.draw_rect(cell.grow(-1), Palette.c("changed") if how == "write" else Palette.c("accent"), false, 2.0)
-			# hover and selection in the text colour: orange is the stack's
+			# hover and selection in the text color: orange is the stack's
 			if hover >= a and hover < a + span:
 				var hc := Palette.c("text")
 				hc.a = 0.7
@@ -810,7 +810,7 @@ func _draw_grid(c: Control) -> void:
 			c.draw_string(mono, Vector2(_col_x(ROW) + 10 * text_scale, y + rh - 7 * text_scale), line,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, asc)
 		y += rh
-	# the colour key, on as many lines as it needs
+	# the color key, on as many lines as it needs
 	var lines := _legend_lines(c.size.x)
 	var ly := c.size.y - 6 * text_scale - (lines.size() - 1) * _legend_line_h()
 	for line in lines:
@@ -823,7 +823,7 @@ func _draw_grid(c: Control) -> void:
 		ly += _legend_line_h()
 
 
-## The colour key: [swatch, words].  A swatch is a K_* tint, or "pc",
+## The color key: [swatch, words].  A swatch is a K_* tint, or "pc",
 ## "read", "written", "selected".
 func _legend_items() -> Array:
 	return [[K_INSN, "instruction"], [K_OS_CODE, "OS code"], [K_LIT, "literal / string"], [K_DATA, "data"],
@@ -966,7 +966,7 @@ func _map_parts() -> Array:
 	var text_end := int(secs.get("text", [Backend.OS_END, Backend.OS_END])[1])
 	var data_end := int(reg.get("data_end", Backend.SRAM_BASE))
 	var parts := []
-	parts.append(["boot ROM", Backend.ROM_BASE, Backend.ROM_END, "", "the Pico's boot ROM, which starts the chip (empty in picosim)", Backend.ROM_BASE])
+	parts.append(["boot ROM", Backend.ROM_BASE, Backend.ROM_END, "", "the Pico's boot ROM, which starts the chip. picosim keeps only the vector tables and core 1's wait loop here", Backend.ROM_BASE])
 	parts.append(["built-in OS", Backend.FLASH_BASE, Backend.OS_END, "cyan", "flash: picosim's OS, _start, putchar, getchar", Backend.FLASH_BASE])
 	parts.append(["your code", Backend.OS_END, text_end, "cyan", "flash: your instructions, then their literal pools and strings", Backend.OS_END])
 	if data_end > Backend.SRAM_BASE:

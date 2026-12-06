@@ -241,9 +241,32 @@ def _input(text):
     return want.encode('utf-8')
 
 
+def header_text(source):
+    """`source` with a C program's header written as @ lines.  A C file
+    (its first non-blank line starts with //) writes each header line as
+    `// @ Expect: ...`; its header is the // and blank lines at the top,
+    and a // line without an @ (an ordinary comment) is skipped.  Assembly
+    is returned unchanged."""
+    lines = source.splitlines()
+    first = next((ln.strip() for ln in lines if ln.strip()), '')
+    if not first.startswith('//'):
+        return source
+    out = []
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith('//'):
+            rest = s[2:].strip()
+            out.append(rest if rest.startswith('@') else '')
+        else:
+            out.append(ln)
+    return '\n'.join(out)
+
+
 def parse(source):
     """The challenge in a program's source text, or None.  Only the comment
-    lines before the first instruction are read."""
+    lines before the first instruction are read (for C, the // lines before
+    the first line of code: header_text)."""
+    source = header_text(source)
     task = []
     checks = []
     hints = []
@@ -299,6 +322,7 @@ def parse(source):
 def lines_after_header(source):
     """The @ Challenge / Expect / Case / Set / Input / Hint / Stretch lines
     that come after the first instruction, which parse() never reads."""
+    source = header_text(source)
     seen_code, late = False, []
     for n, line in enumerate(source.splitlines(), 1):
         s = line.strip()

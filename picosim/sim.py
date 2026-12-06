@@ -405,7 +405,7 @@ class Session:
         path = self.prog.path
         try:
             with open(path, encoding='utf-8', errors='replace') as f:
-                ch = challenge.parse(f.read()) if path.endswith('.s') else None
+                ch = challenge.parse(f.read()) if path.endswith(('.s', '.c')) else None
         except (OSError, ValueError) as e:
             print(f"  Cannot read the challenge: {e}")
             return
@@ -481,7 +481,7 @@ class Session:
         cannot be read (a bad @ Expect or @ Stretch line), as the GUI does."""
         from . import challenge
         from .grade import read_challenge
-        if not self.prog.path.endswith('.s'):
+        if not self.prog.path.endswith(('.s', '.c')):
             return
         try:
             read_challenge(self.prog.path)
@@ -845,12 +845,31 @@ def _error(e):
     return f"{e}" + (f"\n  [{STOP_LABELS[r]}]" if r in STOP_LABELS else "")
 
 
+def _c_listing(files):
+    """picosim --c-listing FILE.c: the C view as text."""
+    from . import cview
+    from .loader import load_program, LoadError
+    if not files or not all(cview.is_c(f) for f in files):
+        print("Error: --c-listing needs .c files.", file=sys.stderr)
+        return 1
+    status = 0
+    for f in files:
+        try:
+            prog = load_program(f)
+        except LoadError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            status = 1
+            continue
+        print(cview.CMap.build(prog).listing(prog.asm_map))
+    return status
+
+
 def _run_challenge_report(prog):
     """After --run finishes: the challenge's result, on stderr (stdout stays
     only what the program printed).  Nothing for a program without one."""
     from . import challenge
     from .grade import read_challenge, finished_results
-    if not prog.path.endswith('.s'):
+    if not prog.path.endswith(('.s', '.c')):
         return
     try:
         ch = read_challenge(prog.path)
@@ -897,7 +916,10 @@ def _batch(cpu, count=None, trace=False):
                 n += 1
             else:
                 left = RUN_CHUNK if count is None else min(RUN_CHUNK, count - n)
+                mark = cpu.progress_mark()
                 n += cpu.run_cores(left)
+                if not cpu.halted and cpu.progress_mark() == mark and not cpu.waiting_key:
+                    raise SimulatorError(cpu.STUCK.capitalize())
         return n, 'halt' if cpu.halted else 'count'
     finally:
         signal.signal(signal.SIGINT, old)
@@ -957,7 +979,7 @@ def trace_header(prog):
                 "flash-resident totals are a lower bound. SVC and BKPT have no time "
                 "(null). One core, no interrupts or DMA."),
             'datapath_cycles': (
-                "clock cycles of the multi-cycle teaching datapath (course text Ch. 7) "
+                "clock cycles of the multi-cycle teaching datapath "
                 "with 0 memory wait states: the C++ FSM's own count, not a model of the chip."),
             'clock_mhz': timing.PICO_CLOCK_MHZ,
         },
@@ -1048,7 +1070,15 @@ def main():
                "(0 when main returns), 1 for a build error or a fault, 130 when stopped with "
                "Ctrl+C.")
     parser.add_argument("input", nargs="*", metavar="FILE",
-                        help=".s assembly file or .elf binary to load (with --check: every program to grade)")
+                        help=".s assembly file, .c C file or .elf binary to load (with --check: every "
+                             "program to grade)")
+    parser.add_argument("--opt", "-O", metavar="LEVEL", choices=('O0', 'Og', 'O2', '0', 'g', '2'),
+                        help="for a .c file: the compiler's optimisation level, O0, Og (the "
+                             "default) or O2")
+    parser.add_argument("--c-listing", action="store_true",
+                        help="for a .c file: print each C line with the instructions the compiler "
+                             "made for it, where each variable lives, the compiler and its flags, "
+                             "then exit")
     parser.add_argument("--run", "-r", action="store_true",
                         help="run to completion without interactive prompt")
     parser.add_argument("--steps", "-n", type=int, default=0,
@@ -1093,6 +1123,13 @@ def main():
                              "(Markdown) and exit")
     args = parser.parse_args()
 
+    if args.opt:                     # -O2 / --opt O2: the level for every .c file named
+        from . import cview
+        for f in args.input:
+            if cview.is_c(f):
+                cview.set_opt_level(f, args.opt if args.opt.startswith('O') else 'O' + args.opt)
+    if args.c_listing:
+        sys.exit(_c_listing(args.input))
     if args.cycle_table:
         from .cycles import print_table
         print_table()

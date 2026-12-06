@@ -43,6 +43,9 @@ class Program:
     # things the student should know about how the program was loaded (an
     # isr_ handler that is not .global, ...): shown once at load
     notes: list = field(default_factory=list)
+    # a .c program: how the compiler built it ({'version', 'flags', 'opt',
+    # 'command'}, cview.build_c), else None
+    compiler: dict = None
 
     def clone(self):
         """A fresh copy of this program, exactly as it was just after loading
@@ -50,7 +53,7 @@ class Program:
         cpu = _build_cpu(self.image, self.os_entry, self.asm_map, self.sym_map)
         return Program(self.path, cpu, self.asm_map, self.sym_map, self.label_map,
                        self.main_addr, self.source, self.image, self.os_entry, self.sections,
-                       self.names, self.elf, list(self.notes))
+                       self.names, self.elf, list(self.notes), self.compiler)
 
     def run_to_main(self, limit=64):
         """Run the built-in OS's start-up (_start up to the call of main), so
@@ -159,6 +162,20 @@ def _source_map(elf_path, s_path):
     return {a: (n, text[n - 1].strip()) for a, n in lines.items() if 0 < n <= len(text)}
 
 
+def _c_source_map(elf_path, c_path, asm_map):
+    """address -> (C line number, the line's text) for every instruction
+    compiled from `c_path` (a C line's instructions are a range of
+    addresses, not one row each as in assembly)."""
+    from .cview import CMap, line_ranges
+    try:
+        with open(c_path, encoding='utf-8', errors='replace') as f:
+            text = f.read().split('\n')
+        cm = CMap(c_path, text, line_ranges(elf_path, c_path), asm_map)
+    except Exception:
+        return {}
+    return {a: (n, text[n - 1].strip()) for a, n in cm.addr_line.items() if 0 < n <= len(text)}
+
+
 def _sections(elf_path):
     """{'text': (start, end), 'data': …, 'bss': …} of the program's own
     sections (in flash after the OS, and SRAM), for the Memory tab's map."""
@@ -188,19 +205,38 @@ def _drop_entry_warning(msg):
     return '\n'.join(keep) if keep else msg
 
 
-def load_program(path, trace=False, verbose=False, include_dir=None):
-    """Assemble (if needed), load and link `path` with the OS; return a
-    Program.  `include_dir`: where the student's own file is, when `path` is
-    a copy of it elsewhere (program settings filled in), so its `.include`
-    lines still find the files next to it."""
+def load_program(path, trace=False, verbose=False, include_dir=None, opt=None):
+    """Assemble or compile (if needed), load and link `path` with the OS;
+    return a Program.  `include_dir`: where the student's own file is, when
+    `path` is a copy of it elsewhere (program settings filled in), so its
+    `.include` lines still find the files next to it.  A .c file is
+    compiled at -O`opt` (default: the level chosen for the file,
+    cview.opt_level, -Og at first)."""
     from elftools.common.exceptions import ELFError
     from .sim import assemble, load_elf, elf_symbol, elf_names, elf_isr_symbols
 
     os_elf_path = build_os_elf(verbose)
 
+    from . import cview
     input_file = path
-    s_source = path if path.endswith('.s') else None
-    if input_file.endswith('.s'):
+    s_source = path if path.endswith('.s') or cview.is_c(path) else None
+    compiler = None
+    if cview.is_c(input_file):
+        if not os.path.exists(input_file):
+            raise LoadError(f"File not found: {input_file}")
+        level = cview.normalise_opt(opt) if opt else cview.opt_level(input_file)
+        stem = os.path.splitext(program_elf_path(input_file))[0]
+        elf_out = f'{stem}-{level}.elf'
+        if verbose:
+            print(f"Compiling '{input_file}' (-{level})...", file=sys.stderr, flush=True)
+        ok, msg, compiler = cview.build_c(
+            input_file, elf_out, os.path.join(_script_dir(), 'link.ld'), level,
+            extra_files=[os.path.join(_script_dir(), 'peripherals.s')],
+            extra_ld_flags=[f'-Wl,--just-symbols={os_elf_path}'])
+        if not ok:
+            raise LoadError(f"Compiler/linker error:\n{_drop_entry_warning(msg)}")
+        input_file = elf_out
+    elif input_file.endswith('.s'):
         if not os.path.exists(input_file):
             raise LoadError(f"File not found: {input_file}")
         elf_out     = program_elf_path(input_file)
@@ -282,11 +318,13 @@ def load_program(path, trace=False, verbose=False, include_dir=None):
     label_map.update({name: addr for name, addr in names.items() if addr in asm_map})
 
     source = _source_map(os_elf_path, os.path.join(_script_dir(), 'os.s'))
-    if s_source:
+    if s_source and compiler is not None:
+        source.update(_c_source_map(input_file, s_source, user_asm))
+    elif s_source:
         source.update(_source_map(input_file, s_source))
 
     return Program(path, cpu, asm_map, sym_map, label_map, user_entry, source, image, os_entry,
-                   _sections(input_file), names, input_file, notes)
+                   _sections(input_file), names, input_file, notes, compiler)
 
 
 def isr_names():
@@ -345,6 +383,7 @@ def _build_cpu(memory, os_entry, asm_map, sym_map, trace=False):
     cpu.add_peripheral(cpu.sio)
     cpu_ref = weakref.ref(cpu)
     cpu.sio.on_write = lambda: (cpu_ref() and cpu_ref().core1_wake())
+    cpu.add_peripheral(cpu.busctrl)       # BUS_PRIORITY (Stage 5 T5: who wins a bus clash)
     ref = weakref.ref(core)                # weak: the core must not keep itself alive (A1)
 
     cores_ref = [weakref.ref(c) for c in cpu.cores]

@@ -18,8 +18,10 @@ import weakref
 from ._picosim_core import CPUCore as _CPUCore, Bus as _CBus
 from . import _picosim_core as _core_mod
 from . import timing
+from .arbiter import accesses, port_of
 from .timer import TimerInReset
 from .uart import UartInReset
+from .memory import NarrowAccess
 from .memmap import (STACK_TOP, SRAM_BASE, SRAM_END, FLASH_BASE, FLASH_END, ROM_END, fmt,
                      span)
 
@@ -392,9 +394,16 @@ class CPU:
         self.bus.event_cb         = _weak(self, '_event')
         if hasattr(self.bus, 'irq_rise_cb'):         # cores built before step 2b lack it
             self.bus.irq_rise_cb  = _weak(self, '_irq_rise')
+        self.bus.lines_cb         = _weak(self, '_core_lines')
         if hasattr(self.bus, 'access_hook'):
             self.bus.access_hook  = _weak(self, '_interleave')   # E4: LDM/STM/PUSH/POP's later accesses
         self._held_fault = None
+        # Bus contention between the cores (Stage 5 T5, arbiter.py): only
+        # while both run (bus.interleave); BUSCTRL's BUS_PRIORITY sets who wins
+        from .arbiter import Arbiter, BusCtrl
+        self.busctrl = BusCtrl()
+        self.arbiter = Arbiter(priority=(lambda b=self.busctrl: b.value))
+        self._plan = [None, None]       # per core: [its instruction's accesses, the next one's index]
         # The server's "is a key waiting?" (None: always, as the CLI's stdin
         # and Step back's replay).  A core about to call getchar with no key
         # does not run; the run stops with waiting_key set (as core 0's
@@ -428,9 +437,21 @@ class CPU:
             else: v = b.read8(addr)
         except (TimerInReset, UartInReset) as e:
             raise SimulatorError(str(e), reason=HARDWARE_FAULT) from None
+        except NarrowAccess:
+            raise SimulatorError(self._narrow_message(addr, nbytes, False), reason=MODEL_LIMIT) from None
         if getattr(b, 'irq', False):
             self._irq_update()
         return v
+
+    def _narrow_message(self, addr, nbytes, write):
+        c = self.cores[self.bus.active_core]
+        size, ins = ("byte", "STRB" if write else "LDRB") if nbytes == 1 else \
+                    ("halfword", "STRH" if write else "LDRH")
+        return (f"Not simulated: the instruction at {fmt(c.insn_addr)} "
+                f"{'writes' if write else 'reads'} a {size} ({ins}) at the I/O register {fmt(addr)}. "
+                f"picosim simulates this register only for word (32-bit) accesses, because how the "
+                f"Pico answers a narrower one here has not been measured. This stop is a limit of "
+                f"picosim, not a mistake in the program. Use LDR/STR with the whole 32-bit register.")
 
     def _periph_write(self, addr, val, nbytes):
         b = self._block(addr, True)
@@ -440,6 +461,8 @@ class CPU:
             else: b.write8(addr, val)
         except (TimerInReset, UartInReset) as e:
             raise SimulatorError(str(e), reason=HARDWARE_FAULT) from None
+        except NarrowAccess:
+            raise SimulatorError(self._narrow_message(addr, nbytes, True), reason=MODEL_LIMIT) from None
         if getattr(b, 'irq', False):
             self._irq_update()
             bus = self.bus
@@ -456,11 +479,27 @@ class CPU:
     def _now(self):
         return self.cores[self.bus.active_core].m0_cycles
 
-    def _irq_update(self):
+    def _core_lines(self, core):
+        """Core `core`'s IRQ lines now: IO_IRQ_BANK0 from its own PROCn_INTS,
+        SIO_IRQ_PROCn to core n only (a block with irq_per_core = True takes
+        the core); every other line reaches both cores."""
         lines = 0
         for b in self._irq_blocks:
-            lines |= b.irq_lines()
-        self.bus.irq_lines = lines
+            lines |= b.irq_lines(core) if getattr(b, 'irq_per_core', False) else b.irq_lines()
+        return lines
+
+    def _irq_update(self):
+        shared, per = 0, []
+        for b in self._irq_blocks:
+            if getattr(b, 'irq_per_core', False):
+                per.append(b)
+            else:
+                shared |= b.irq_lines()
+        for c in range(len(self.cores)):
+            lines = shared
+            for b in per:
+                lines |= b.irq_lines(c)
+            self.bus.set_core_irq_lines(c, lines)
 
     def _next_event(self, now):
         nxt = (1 << 64) - 1
@@ -475,10 +514,11 @@ class CPU:
         the lines rising then), for the core's on-time exception entry
         (interrupt-timing-plan step 2b)."""
         best, mask = (1 << 64) - 1, 0
+        core = self.bus.active_core
         for b in self._irq_blocks:
             f = getattr(b, 'irq_rise', None)
             if f:
-                t, m = f(now)
+                t, m = f(now, core) if getattr(b, 'irq_per_core', False) else f(now)
                 if t < best:
                     best, mask = t, m
                 elif t == best:
@@ -568,7 +608,7 @@ class CPU:
                     break                                   # ended, a stop, getchar, or asleep for good
                 continue
             self.bus.interleave = True
-            a, b = (c0, c1) if _order_key(c0) <= _order_key(c1) else (c1, c0)
+            a, b = (c0, c1) if self._first(c0, c1) is c0 else (c1, c0)
             if a.sleeping and not a.sleep_to(b.m0_cycles):
                 # a sleeps at least until b's time
                 if b.sleeping:
@@ -597,8 +637,16 @@ class CPU:
             n += self.catch_up()
         return n
 
+    def progress_mark(self):
+        """Changes whenever either core moves (an instruction or time asleep)."""
+        return tuple((c.steps, c.m0_cycles) for c in self.cores)
+
+    STUCK = ("both cores are asleep (WFE/WFI) and nothing in picosim will wake them: "
+             "no interrupt or timer is due, and no SEV is coming")
+
     def _step_core(self, c):
         try:
+            self._arbitrate(c)
             c.step()
             c.check_halt()
             if self._held_fault is not None:                # the other core faulted inside c's
@@ -630,22 +678,34 @@ class CPU:
         instruction ends (_step_core raises it)."""
         if self._held_fault is not None:
             return
-        y = self.cores[1 - core_id]
-        if y.parked or y.halted or self._core.halted:
-            return
-        try:
-            while not y.halted and not y.parked:
-                if y.sleeping:
-                    if not y.sleep_to(t):
-                        break                               # asleep past t
-                    continue
-                k = _order_key(y)
-                if k > t or (k == t and core_id == 0) or self._blocked(y):
-                    break
-                y.step()
-                y.check_halt()
-        except Exception as e:                              # noqa: BLE001 - raised by _step_core
-            self._held_fault = (y, e)
+        x, y = self.cores[core_id], self.cores[1 - core_id]
+        acc = None                                          # this access: (offset, addr, write)
+        plan = self._plan[core_id]
+        if plan is not None:
+            plan[1] += 1
+            if plan[1] < len(plan[0]):
+                acc = plan[0][plan[1]]
+        if not (y.parked or y.halted or self._core.halted):
+            try:
+                while not y.halted and not y.parked:
+                    if y.sleeping:
+                        if not y.sleep_to(t):
+                            break                           # asleep past t
+                        continue
+                    k = _order_key(y)
+                    if k > t or self._blocked(y):
+                        break
+                    if k == t and not self._wins_tie(y, core_id, acc):
+                        break
+                    self._arbitrate(y)
+                    y.step()
+                    y.check_halt()
+            except Exception as e:                          # noqa: BLE001 - raised by _step_core
+                self._held_fault = (y, e)
+        if acc is not None:                                 # this access, after the other core's
+            g = self.arbiter.grant(core_id, t, acc[1], acc[2])
+            if g > t:
+                x.bus_wait(g - t)
 
     def catch_up(self):
         """Core 1 runs (whole instructions, or asleep) until it is no longer
@@ -655,7 +715,7 @@ class CPU:
         c1 = self.cores[1] if len(self.cores) > 1 else None
         n = 0
         self.bus.interleave = self.core1_running()
-        while self.core1_running() and _order_key(c1) < _order_key(c0):   # run_cores' own rule
+        while self.core1_running() and self._first(c0, c1) is c1:          # run_cores' own rule
             if c1.sleeping:
                 if not c1.sleep_to(c0.m0_cycles):
                     break                                   # still asleep at core 0's time: core 0 goes
@@ -665,6 +725,56 @@ class CPU:
             self._step_core(c1)
             n += 1
         return n
+
+    # ── bus contention (Stage 5 T5, arbiter.py) ─────────────────────────────
+
+    def _first(self, c0, c1):
+        """Which core goes next (decision E4): the one whose next bus access
+        comes first; at the same cycle on the same port, the arbiter's
+        winner; otherwise core 0."""
+        k0, k1 = _order_key(c0), _order_key(c1)
+        if k0 != k1:
+            return c0 if k0 < k1 else c1
+        if self._wins_tie(c1, 0, self._first_access(c0)):
+            return c1
+        return c0
+
+    def _first_access(self, c):
+        if c.sleeping or c.in_insn or c.halted:
+            return None
+        acc = accesses(c)
+        return acc[0] if acc else None
+
+    def _wins_tie(self, y, other_id, other_acc):
+        """Core y's next access and the other core's access `other_acc`
+        come in the same cycle: does y go first?"""
+        ya = self._first_access(y)
+        if ya is not None and other_acc is not None:
+            p = port_of(ya[1])
+            if p is not None and p == port_of(other_acc[1]):
+                return self.arbiter.winner(p, y.core_id, other_id) == y.core_id
+        return y.core_id == 0 and other_id != 0             # no clash: core 0 first, as before
+
+    def _arbitrate(self, c):
+        """Before core c starts an instruction with both cores running: its
+        first data access waits if the port is taken (arbiter.grant); its
+        later ones are placed by the access hook (_interleave)."""
+        if not self.bus.interleave or c.in_insn or c.sleeping or c.halted:
+            self._plan[c.core_id] = None
+            return
+        acc = accesses(c)
+        self._plan[c.core_id] = [acc, 0] if acc else None
+        if acc:
+            off, addr, write = acc[0]
+            t = c.m0_cycles + off
+            g = self.arbiter.grant(c.core_id, t, addr, write)
+            if g > t:
+                c.bus_wait(g - t)
+
+    def before_insn(self, c):
+        """The server's cycle-by-cycle Step: core c (core 0) is about to
+        start an instruction on the shared clock."""
+        self._arbitrate(c)
 
     def _blocked(self, c):
         """Core `c` is about to call getchar and no key is waiting."""

@@ -97,7 +97,7 @@ func _run() -> void:
 	await stale_builds()
 	await copies()
 	await level_aware_launch()
-	await example_chapters()
+	await example_topics()
 	await level_changes_keep_the_cpu()
 	await streamed_walkthrough()
 	await inside_views()
@@ -248,36 +248,45 @@ func copies() -> void:
 	OS.set_environment("PICOSIM_COPIES_DIR", tmp.path_join("copies"))
 
 
-# ── Stage 3: every example names its textbook chapter ───────────────────────
+# ── every example names the guide pages it goes with ────────────────────────
 
-func example_chapters() -> void:
-	check("@ Chapter: parses the chapter and the others", Welcome.parse_chapter("10 (also 6, 7)") == [10, [6, 7]]
-		and Welcome.parse_chapter("11") == [11, []], Welcome.parse_chapter("10 (also 6, 7)"))
+func example_topics() -> void:
+	check("@ Topics: splits on ;", Welcome.parse_topics("Flags and branches; Interrupts, timers and UART") == ["Flags and branches", "Interrupts, timers and UART"]
+		and Welcome.parse_topics("") == [], Welcome.parse_topics("Flags and branches; Interrupts, timers and UART"))
 	var exs: Array = Welcome.examples()
 	var bad := []
 	for e in exs:
-		var ok: bool = Welcome.CHAPTERS.has(int(e["chapter"]))
-		for n in e["also"]:
-			ok = ok and Welcome.CHAPTERS.has(int(n))
+		var ok: bool = not (e["topics"] as Array).is_empty()
+		for t in e["topics"]:
+			ok = ok and Welcome.topic_id(str(t)) != ""
 		if not ok:
 			bad.append(str(e["path"]).get_file())
-	check("every example has a textbook chapter", exs.size() >= 10 and bad.is_empty(), bad)
-	check("09 and 10 are listed with their chapters", Welcome.example_named("09_watch_alu.s").get("chapter") == 2
-		and Welcome.example_named("10_bytes_words.s").get("chapter") == 8)
-	var tags: Array = main.welcome.find_children("*", "Label", true, false).filter(func(l): return l.text == "· Ch. 10")
-	check("the welcome page shows the chapter", tags.size() == 2 and tags[0].tooltip_text.contains("Control Flow"), tags.size())
+	check("every example names guide pages picosim has", exs.size() >= 10 and bad.is_empty(), bad)
+	var g = main.guide
+	if g:
+		var wrong := []
+		for title in Welcome.TOPICS:
+			if str(g._names.get(Welcome.TOPICS[title], "")) != title:
+				wrong.append(title)
+		check("each topic is the title of its guide page", wrong.is_empty(), wrong)
+	var links: Array = main.welcome.find_children("*", "LinkButton", true, false).filter(func(l): return l.text == "Flags and branches")
+	check("the welcome page links the topics", links.size() >= 3, links.size())
+	if g and not links.is_empty():
+		links[0].pressed.emit()
+		await frames(2)
+		check("a topic opens its guide page", g._shown == "branches", g._shown)
+		g.win.hide()
 	main._fill_examples()
 	var pop: PopupMenu = main.examples_menu.get_popup()
 	var txt := ""
 	for i in pop.item_count:
 		if str(pop.get_item_metadata(i)).get_file() == "03_count_loop.s":
 			txt = pop.get_item_text(i) + "|" + pop.get_item_tooltip(i)
-	check("the Examples menu shows the chapter", txt.contains("Ch. 10") and txt.contains("Chapter 10: Control Flow"), txt)
-	var g = main.guide
+	check("the Examples menu shows the topics", txt.contains("· Flags and branches") and txt.contains("Guide pages: Flags and branches, Instructions"), txt)
 	if g:
 		var page: String = g._text.get("examples", "") + g._text.get("examples2", "")
-		check("the guide lists the examples by chapter", page.contains("By textbook chapter") and page.contains("Watch the ALU")
-			and page.contains("Bytes and words") and page.contains("Memory in Practice"))
+		check("the guide lists the examples with their pages", page.contains("Examples and the guide pages they go with") and page.contains("Watch the ALU")
+			and page.contains("Bytes and words") and page.contains("[url=loadstore]"))
 
 
 # ── EDU-01: an example for a higher level ───────────────────────────────────
@@ -338,8 +347,12 @@ func level_aware_launch() -> void:
 # ── EDU-05: changing the level never moves the CPU on ───────────────────────
 
 func level_changes_keep_the_cpu() -> void:
+	L.set_level(2)
+	await frames(3)
+	check("Level 2: no Testing item (cycles are not taught yet)", main.mode_select.get_item_index(main.TESTING_ID) < 0)
 	L.set_level(3)
 	await frames(3)
+	check("Level 3: the Testing item is back", main.mode_select.get_item_index(main.TESTING_ID) >= 0)
 	B.send("load", {"path": ex_dir.path_join("02_add.s")})
 	await until(func(): return loaded("02_add.s") and int(st()["steps"]) == 0)
 	var tabs: TabContainer = main.mem_panel.tabs
@@ -508,7 +521,7 @@ func review_fixes() -> void:
 	check("C10: addresses have 0x", B.addr(0x10000100) == "0x10000100")
 	check("E9: Open names the platform's key", main.btn_open.tooltip_text.contains(("Cmd" if OS.get_name() == "macOS" else "Ctrl") + "+O"), main.btn_open.tooltip_text)
 	check("E9: Step instruction says S (F10)", main.btn_insn.tooltip_text.contains("S (F10)"), main.btn_insn.tooltip_text)
-	check("E14: the View tooltip is not just the colour scheme", not main.view_menu.tooltip_text.begins_with("Colour scheme"))
+	check("E14: the View tooltip is not just the color scheme", not main.view_menu.tooltip_text.begins_with("Color scheme"))
 	# A13: the heat overlay item is in the View menu from Level 3 only
 	var vp: PopupMenu = main.view_menu.get_popup()
 	for lv in [1, 2, 3]:

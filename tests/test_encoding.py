@@ -1,7 +1,7 @@
-"""The encoding view (picosim/encoding.py, textbook Ch. 6): every split tiles
+"""The encoding view (picosim/encoding.py): every split tiles
 the instruction's bits exactly and gives back the halfword(s), the field
 values agree with the ARMv6-M table (picosim/discover/v6m.py), hand-checked
-encodings match the ARM ARM and the textbook, and every "used by" link is
+encodings match the ARM ARM and worked examples, and every "used by" link is
 what the core really does: the register a field names is the one DR, SR1 or
 SR2 selects in that instruction's cycles, and an immediate is the value
 IMM / OFFSET (components.ImmExtract) puts on SR2MUX or ADDR2MUX."""
@@ -83,7 +83,7 @@ main:
 """
 
 REG_FIELDS = {'Rd', 'Rn', 'Rm', 'Rt', 'Rdn', 'Rdm'}
-# ALUK names the ALU function, as in Ch. 7 (review finding D5): CMP is SUB,
+# ALUK names the ALU function, not the instruction (review finding D5): CMP is SUB,
 # CMN ADD and TST AND, with no register write.
 ALUK = {'ANDS': 'AND', 'EORS': 'EOR', 'LSLS': 'LSL', 'LSRS': 'LSR', 'ASRS': 'ASR', 'ADCS': 'ADC',
         'SBCS': 'SBC', 'RORS': 'ROR', 'TST': 'AND', 'RSBS': 'NEG', 'CMP': 'SUB', 'CMN': 'ADD',
@@ -163,8 +163,8 @@ class TilingTest(unittest.TestCase):
 
 
 class HandCheckedTest(unittest.TestCase):
-    """Layouts checked by hand against the ARM ARM (DDI 0419 A5/A6) and the
-    textbook's Ch. 6 worked examples."""
+    """Layouts checked by hand against the ARM ARM (DDI 0419 A5/A6) and
+    worked examples of decoding and encoding by hand."""
 
     def check(self, hw, hw2, fmt, lines, note=None, addr=None):
         enc = encoding.split(hw, hw2, addr)
@@ -182,8 +182,8 @@ class HandCheckedTest(unittest.TestCase):
         self.assertTrue(use['Rd'].startswith('DR'))
         self.assertTrue(use['Rn'].startswith('SR1'))
 
-    def test_textbook_decoding_examples(self):
-        # Ch. 6 "Decoding instructions by hand": 0x43FE, 0x8135, 0xD1FA at 0x1008
+    def test_hand_decoding_examples(self):
+        # decoding by hand: 0x43FE, 0x8135, 0xD1FA at 0x1008
         self.check(0x43FE, 0, 'MVNS Rd, Rm', ['010000 | 1111 | 111 | 110', 'opcode | op   | Rm  | Rd'])
         enc = self.check(0x8135, 0, 'STRH Rt, [Rn, #imm5*2]',
                          ['10000  | 00100 | 110 | 101', 'opcode | imm5  | Rn  | Rt'])
@@ -194,7 +194,7 @@ class HandCheckedTest(unittest.TestCase):
         self.assertTrue(enc['halves'][0]['fields'][1]['means'].startswith('NE'))
         self.assertTrue(enc['halves'][0]['fields'][1]['use'].startswith('COND EVAL'))
 
-    def test_textbook_encoding_examples(self):
+    def test_hand_encoding_examples(self):
         self.check(0x23A5, 0, 'MOVS Rd, #imm8', ['00100  | 011 | 10100101', 'opcode | Rd  | imm8'])
         self.check(0x68CA, 0, 'LDR Rt, [Rn, #imm5*4]', ['01101  | 00011 | 001 | 010', 'opcode | imm5  | Rn  | Rt'])
 
@@ -213,7 +213,7 @@ class HandCheckedTest(unittest.TestCase):
                    'I1 = NOT(J1 XOR S) = 0, I2 = NOT(J2 XOR S) = 0; offset = SignExtend(S:I1:I2:imm10:imm11:0) = 12'
                    ' → target = (0x00002000 + 4) + offset = 0x00002010', 0x2000)
 
-    def test_bx_lr(self):                # Ch. 6: 010001 11 0 Rm 000, BX LR = 0x4770
+    def test_bx_lr(self):                # 010001 11 0 Rm 000, BX LR = 0x4770
         enc = self.check(0x4770, 0, 'BX Rm', ['010001110 | 1110 | 000', 'opcode    | Rm   | fixed'])
         self.assertEqual(enc['halves'][0]['fields'][1]['means'], 'LR')
 
@@ -249,6 +249,8 @@ class LinkedToTheMachineTest(unittest.TestCase):
         c = w.core
         seen = set()
         for pc, pre, cycles in w._instructions(False):
+            if cycles[-1].get('also') or cycles[-1].get('entry'):
+                continue        # core 0 ran more inside core 1's LDM/POP: IR is a later instruction's
             dp = cycles[-1]['post']['datapath']
             ir, ir2 = dp['IR'], dp['IR2']
             sig = [s for cy in cycles if not is_exception_state(cy['info']['state'])

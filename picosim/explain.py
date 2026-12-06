@@ -22,7 +22,7 @@ Every detail line carries the lowest Level it is meant for, so the GUI can
 leave out what a Level 1 student has not met yet (clock cycles, encodings).
 An instruction's section (and a clock cycle's) also carries `encoding`: its
 bits split into named fields with the datapath block each one feeds
-(picosim/encoding.py, textbook Ch. 6), shown under More detail from Level 2
+(picosim/encoding.py), shown under More detail from Level 2
 (the blocks from Level 3).
 """
 
@@ -100,9 +100,10 @@ def fault_words(fault, will=False):
         parts.append("Fix the program, save it and press Reload; Step back shows the steps before it.")
     return ' '.join(p for p in parts if p)
 
-SIO = {0x04: "GPIO_IN", 0x10: "GPIO_OUT", 0x14: "GPIO_OUT_SET", 0x18: "GPIO_OUT_CLR",
+SIO = {0x00: "CPUID", 0x04: "GPIO_IN", 0x10: "GPIO_OUT", 0x14: "GPIO_OUT_SET", 0x18: "GPIO_OUT_CLR",
        0x1C: "GPIO_OUT_XOR", 0x20: "GPIO_OE", 0x24: "GPIO_OE_SET", 0x28: "GPIO_OE_CLR",
-       0x2C: "GPIO_OE_XOR"}
+       0x2C: "GPIO_OE_XOR", 0x50: "FIFO_ST", 0x54: "FIFO_WR", 0x58: "FIFO_RD", 0x5C: "SPINLOCK_ST",
+       **{0x100 + 4 * n: f"SPINLOCK{n}" for n in range(32)}}
 
 # What each FSM state is for, said as the start of "the next cycle will …"
 STATE_NEXT = {
@@ -259,7 +260,23 @@ BITWISE = ('and', 'orr', 'eor', 'bic', 'mvn', 'lsl', 'lsr', 'asr', 'ror', 'tst')
 def snap(core):
     return {'regs': list(core.regs),
             'flags': {'N': core.N, 'Z': core.Z, 'C': core.C, 'V': core.V},
-            'datapath': dict(core.datapath)}
+            'datapath': dict(core.datapath),
+            # the second core (Stage 5): which core, its event register (WFE/SEV),
+            # asleep or not, and the cycles it has waited for the bus (arbiter.py)
+            'core': getattr(core, 'core_id', 0), 'event': int(getattr(core, 'event_reg', 0) or 0),
+            'sleeping': bool(getattr(core, 'sleeping', False)),
+            'bus_wait': int(getattr(core, 'bus_wait_cycles', 0) or 0)}
+
+
+def fifo_words(v):
+    """FIFO_ST's bits in words (datasheet 2.3.1.7; measured, campaign I)."""
+    parts = ["a word is waiting (VLD = 1)" if v & 1 else "nothing is waiting (VLD = 0)",
+             "there is room to send (RDY = 1)" if v & 2 else "the outgoing FIFO is full (RDY = 0)"]
+    if v & 4:
+        parts.append("a write to a full FIFO was lost (WOF = 1)")
+    if v & 8:
+        parts.append("a read found the FIFO empty (ROE = 1)")
+    return _join(parts)
 
 
 def signed(v):
@@ -291,7 +308,7 @@ def reg_list(tok):
 
 def io_block(addr):
     """The register block an I/O address is in ('' for none picosim names)."""
-    if 0xD0000000 <= addr < 0xD0000040:
+    if 0xD0000000 <= addr < 0xD0000060 or 0xD0000100 <= addr < 0xD0000180:
         return 'SIO'
     if 0x40014000 <= addr < 0x40014800:
         return 'IO_BANK0'
@@ -404,6 +421,18 @@ class Explainer:
         self._scratch = None
         self._scratch_of = None
         self.decimal = False              # Level 1 (build() sets it): no hex in the lines it shows
+        self._cmap = None                 # a C program's cview.CMap, built on first use
+
+    @property
+    def cmap(self):
+        """The C view's line map when the program is a .c file, else None."""
+        if self._cmap is None and getattr(self.prog, 'compiler', None):
+            from . import cview
+            try:
+                self._cmap = cview.CMap.build(self.prog)
+            except Exception:             # no DWARF lines: explain as assembly
+                self._cmap = False
+        return self._cmap or None
 
     # ── names for addresses and lines ────────────────────────────────────────
 
@@ -449,7 +478,27 @@ class Explainer:
             return f"{h32(addr)}  (no instruction of the program is here)"
         if in_os(addr):
             return f"{h32(addr)}  {shown}   (built-in OS)"
+        if line and self.cmap is not None:
+            insn = ' '.join(text.split())
+            return f"Line {line}:  {shown}   · {insn}" if insn and insn != shown else f"Line {line}:  {shown}"
         return f"Line {line}:  {shown}" if line else f"{h32(addr)}  {shown}"
+
+    def c_line(self, addr):
+        """For a C program: which of its C line's instructions this is, as a
+        detail line (None for assembly, the OS, or code with no C line)."""
+        cm = self.cmap
+        ln = cm.line_at(addr) if cm is not None else None
+        if ln is None:
+            return None
+        addrs = cm.lines.get(ln, [])
+        if ln in cm.inline_asm:
+            return [1, f"C line {ln} is inline assembly: this instruction was written by hand in the C file."]
+        if len(addrs) == 1:
+            return [1, f"The compiler made this one instruction for C line {ln}."]
+        k = addrs.index(addr) + 1
+        places = len(cm.runs.get(ln, []))
+        where = f" (in {places} places: other lines' instructions come between them)" if places > 1 else ''
+        return [1, f"The compiler made {len(addrs)} instructions for C line {ln}{where}; this is number {k}."]
 
     # ── the student's own names for I/O addresses ───────────────────────────
 
@@ -518,6 +567,10 @@ class Explainer:
         a main that returns runs the OS's last instructions, as Step does."""
         sp = self._scratch_core()
         c = sp.cpu._core
+        cid = getattr(core, 'core_id', 0)
+        if cid and len(getattr(sp.cpu, 'cores', ())) > cid:
+            c = sp.cpu.cores[cid]                # core 1: CPUID and its own FIFO ends
+            c.parked = False
         c.load_memory(core.get_memory(), SRAM_BASE)
         c.regs = list(core.regs)
         c.N, c.Z, c.C, c.V = core.N, core.Z, core.C, core.V
@@ -716,6 +769,8 @@ class Explainer:
                 s += (f" Each bit is one pin's level: {high} {'is' if ' and ' not in high and 'pins' not in high else 'are'} "
                       "high (1), every other pin reads low (0)." if high else
                       " Each bit is one pin's level: every pin reads low (0).")
+            elif io and io_block(a) == 'SIO' and io_name(a) != 'SIO GPIO_IN' and not io_name(a).startswith('SIO GPIO'):
+                s += " " + self._sio_read(io_name(a)[4:], v, run, future)
             elif io and io_name(a).endswith('_CTRL'):
                 s += " " + ctrl_words(v)
             elif io and io_block(a) == 'PADS_BANK0' and a != 0x4001C000:
@@ -731,7 +786,9 @@ class Explainer:
             io = run.mem_addr is not None and not is_memory(run.mem_addr)
             s = T(f"Stored {part}{rt}, which is {num(v, io)}, into {place(run.mem_addr)}.",
                   f"will store {part}{rt}, which is {num(v, io)}, into {place(run.mem_addr)}.")
-            if io:
+            if io and io_block(run.mem_addr) == 'SIO' and not io_name(run.mem_addr).startswith('SIO GPIO'):
+                s += ' ' + self._sio_write(io_name(run.mem_addr)[4:], v, run, future)
+            elif io:
                 s += ' ' + self._pin_effect(run, future, v)
             return s
         if base == 'b':
@@ -778,6 +835,14 @@ class Explainer:
                 v = r1[0]
                 return T(f"Read a key you typed: R0 = {num(v, char=True)}.", f"will read the key you typed into R0: {num(v, char=True)}.")
             return T(f"Asked the built-in OS for service #{n}.", f"will ask the built-in OS for service #{n}.")
+        if base == 'wfe':
+            return self._wfe(run, future)
+        if base == 'sev':
+            return T(f"Sent an event to the other core: its event register is now 1. If core {1 - run.pre['core']} "
+                     "was asleep in WFE, it wakes up and goes on; if not, its next WFE will go straight on. "
+                     "(A FIFO write alone wakes nobody: measured on an RP2040.)",
+                     f"will send an event to the other core, setting its event register. If core "
+                     f"{1 - run.pre['core']} is asleep in WFE it wakes up; if not, its next WFE goes straight on.")
         if base == 'bkpt':
             return T("Stopped the processor: the program is finished.",
                      "will stop the processor: the program will be finished.")
@@ -788,6 +853,63 @@ class Explainer:
             return s
         line = self.words.summary(text, run.pre, run.post, run.cycles) if run.cycles else f"Ran {text}."
         return line if not future else "will do this: " + line[:1].lower() + line[1:]
+
+    # ── the second core: the SIO's FIFOs and spinlocks, WFE and SEV ──────────
+
+    def _sio_read(self, reg, v, run, future):
+        """What a load from an SIO register other than GPIO means, with its value."""
+        me = run.pre.get('core', 0)
+        if reg == 'CPUID':
+            return f"CPUID tells each core which one it is: this is core {v}."
+        if reg == 'FIFO_ST':
+            return f"FIFO_ST = {v} (binary {v & 0xF:04b}): {fifo_words(v)}."
+        if reg == 'FIFO_RD':
+            return (f"FIFO_RD takes the oldest word core {1 - me} sent through the FIFO: it "
+                    f"{'will be' if future else 'was'} {num(v, True)}. If the FIFO is empty the read gives 0 and sets "
+                    "ROE in FIFO_ST (measured), so a program checks VLD first.")
+        if reg == 'SPINLOCK_ST':
+            held = [str(n) for n in range(32) if v >> n & 1]
+            return ("SPINLOCK_ST shows all 32 spinlocks, one bit each: " +
+                    (f"lock{'s' if len(held) > 1 else ''} {_join(held)} {'are' if len(held) > 1 else 'is'} held." if held
+                     else "none is held."))
+        if reg.startswith('SPINLOCK'):
+            n = reg[8:]
+            if v:
+                return (f"Reading a spinlock claims it. Lock {n} was free, so the read gave its bit ({num(v, True)}) and "
+                        f"core {me} {'will hold' if future else 'now holds'} it, until it writes to {reg}.")
+            return (f"Reading a spinlock claims it, but lock {n} is already held, so the read gave 0: the claim "
+                    "failed. The program should try again until it gets a non-zero value.")
+        return ''
+
+    def _sio_write(self, reg, v, run, future):
+        """What a store to an SIO register other than GPIO does."""
+        me = run.pre.get('core', 0)
+        if reg == 'FIFO_WR':
+            return (f"FIFO_WR sends the word to core {1 - me}, which reads it at FIFO_RD. The FIFO holds 8 words; "
+                    "a 9th is lost and sets WOF. The write does not wake a core asleep in WFE (measured): "
+                    "a SEV after it does.")
+        if reg == 'FIFO_ST':
+            return "Any write to FIFO_ST clears its WOF and ROE error bits."
+        if reg.startswith('SPINLOCK') and reg != 'SPINLOCK_ST':
+            return (f"Any write to a spinlock releases it: lock {reg[8:]} is free again, and the next read "
+                    "by either core claims it.")
+        if reg == 'CPUID':
+            return "CPUID is read-only: the write changes nothing."
+        return ''
+
+    def _wfe(self, run, future):
+        """WFE with the event register as it was (snap 'event')."""
+        T = (lambda past, fut: fut) if future else (lambda past, fut: past)
+        if run.pre.get('event'):
+            return T("The event register was already 1 (an event came earlier), so WFE cleared it to 0 and went "
+                     "straight on, without sleeping. That is why a wait loop checks its condition again after WFE.",
+                     "will find the event register already 1 (an event came earlier), so it will clear it to 0 and go "
+                     "straight on without sleeping.")
+        return T("The event register was 0, so the core went to sleep until an event: a SEV from the other "
+                 "core (or an interrupt). A FIFO write alone does not wake it (measured on an RP2040). While "
+                 "it sleeps, its clock jumps ahead to the moment the event comes.",
+                 "will find the event register 0, so the core will sleep until the other core runs SEV (or an "
+                 "interrupt comes). A FIFO write alone does not wake it.")
 
     def _printed(self, out):
         shown = out.replace('\n', '\\n')
@@ -1044,6 +1166,32 @@ class Explainer:
                         " apart from the PC."])
         return out
 
+    def bus_wait_lines(self, run):
+        """[[level, text]]: the cycles this instruction waited for the bus,
+        because the other core was using the same SRAM bank or the APB
+        bridge (arbiter.py; the rule measured on an RP2040)."""
+        n = run.post.get('bus_wait', 0) - run.pre.get('bus_wait', 0)
+        if n <= 0:
+            return []
+        a = run.mem_addr
+        where = "the bus"
+        if a is not None:
+            try:
+                from .arbiter import port_of, PORT_NAMES
+                p = port_of(a)
+                where = PORT_NAMES.get(p, where) if p is not None else where
+            except ImportError:
+                pass
+        if where.startswith('SRAM'):
+            why = (f"the other core was using {where}, the same SRAM bank, in the same cycle. A bank answers one "
+                   "access per cycle; the core with the higher BUS_PRIORITY goes first, or at equal priority the "
+                   "one the bank served least recently")
+        elif where == 'the APB bridge':
+            why = "the other core was using the APB bridge, which takes one access at a time"
+        else:
+            why = f"the other core was using {where} in the same cycle"
+        return [[4, f"It waited {n} Pico cycle{'s' if n != 1 else ''} for the bus: {why} (picosim's rule, fitted to measurements on an RP2040)."]]
+
     def about(self, run):
         base = _mnemonic(run.text)
         ops = _operands(run.text)
@@ -1134,10 +1282,19 @@ class Explainer:
         cond = _cond(base)
         tgt = run.post['regs'][15] & ~1
         why = ''
-        if in_os(addr) and base in ('ldr', 'blx'):        # _start: the first three instructions
+        os_fn = self.os_function(addr)
+        if os_fn == '_start' and base in ('ldr', 'blx'):  # _start: the first three instructions
             why = "picosim's built-in OS is starting your program: it finds the address of main and calls it."
+        elif os_fn == 'launch_core1':
+            why = ("This is inside launch_core1, in picosim's built-in OS: it sends core 1 the boot ROM's six "
+                   "words (0, 0, 1, VTOR, SP, entry) through the SIO FIFO, and checks each echo.")
         elif base == 'bkpt' and in_os(addr):
             why = "main has returned to the built-in OS, which stops the processor here."
+        elif base == 'wfe':
+            why = ("It waits without using the processor: the core sleeps until the other core sends an event "
+                   "with SEV.")
+        elif base == 'sev':
+            why = "It wakes the other core if it is asleep in WFE, waiting for something this core just did."
         elif base == 'svc':
             why = "This is how putchar and getchar ask picosim to print a character or read a key."
         elif base == 'push' and self.label(addr) and ops and reg_list(ops[0]) == ['R7', 'LR']:
@@ -1185,6 +1342,15 @@ class Explainer:
                    "R0 is where a function looks for its first argument.")
         return why or None
 
+    def os_function(self, addr):
+        """The built-in OS function that holds addr ('_start', 'putchar',
+        'launch_core1', ...), or '' outside the OS."""
+        if not in_os(addr):
+            return ''
+        best = max((a for a, n in self.prog.sym_map.items()
+                    if a <= addr and in_os(a) and not n.startswith('.')), default=None)
+        return self.prog.sym_map.get(best, '') if best is not None else ''
+
     def comment(self, addr):
         """The comment on the student's line, shown as "Your comment:" (C18),
         apart from the Why so it is never mistaken for picosim's words."""
@@ -1197,6 +1363,15 @@ class Explainer:
     def _io_purpose(a, write):
         """Why a program reads or writes this I/O register, by block (C3)."""
         name, blk = io_name(a), io_block(a)
+        if blk == 'SIO' and not name.startswith('SIO GPIO'):
+            reg = name[4:]
+            if reg == 'CPUID':
+                return "Both cores run the same code; CPUID is how a function finds out which core is running it."
+            if reg.startswith('FIFO'):
+                return ("The FIFOs pass words between the two cores; FIFO_ST says whether a word is waiting "
+                        "(VLD) and whether there is room (RDY).")
+            return ("A spinlock lets only one core at a time into the code between the claim (a read) and "
+                    "the release (a write), so the two cores cannot change shared data at the same time.")
         if blk == 'SIO':
             if name == 'SIO GPIO_IN':
                 return "Reading GPIO_IN is how a program finds out the level of the Pico's pins."
@@ -1230,9 +1405,11 @@ class Explainer:
         parts, in this order (G2): `detail` (how it works, what changed, the
         PC), `encoding` (its bits) and `timing` (its clock cycles on the
         machine that is selected)."""
-        detail = [[1, a] for a in [self.about(run)] if a]
+        detail = [x for x in [self.c_line(run.addr)] if x]
+        detail += [[1, a] for a in [self.about(run)] if a]
         detail += [[1, "What changed:"]] + [[lv, "  • " + t] for lv, t in self.changed_lines(run)]
         detail.append(self.pc_line(run))
+        detail += self.bus_wait_lines(run)
         return {'head': self.head(run.addr, run.text), 'simple': self.say(run), 'detail': detail,
                 'encoding': encoding.at(core, run.addr), 'timing': self.timing_lines(run, core, pipe)}
 
@@ -1275,7 +1452,8 @@ class Explainer:
             goes = f"After it the program goes back up to {self.inline(b, self.prog.asm_map.get(b, ''))}."
         else:
             goes = f"After it the program continues at {self.inline(b, self.prog.asm_map.get(b, ''))}."
-        detail = [[1, a] for a in [self.about(run)] if a]
+        detail = [x for x in [self.c_line(run.addr)] if x]
+        detail += [[1, a] for a in [self.about(run)] if a]
         if not run.waits:
             detail += [[1, "What will change:"]] + [[lv, "  • " + t] for lv, t in self.changed_lines(run, True)]
         return {'head': self.head(run.addr, run.text), 'simple': simple, 'goes': goes,
@@ -1293,11 +1471,28 @@ class Explainer:
                                'FETCH2_ADDR': 'IR2', 'FETCH2_MEMORY': 'IR2'}.get(state, '')
         return enc
 
+    def _entry(self, n, addr, core):
+        """(heading, words) for a cycle of exception n's entry, taken before
+        the instruction at `addr` (named as walkthrough._entry_step names it):
+        the entry is not an instruction, and the interrupted one waits."""
+        name = type(core).exc_label(n)
+        nxt = ' '.join(self.prog.asm_map.get(addr, '???').split())
+        return (f"{name} exception entry",
+                f"It is not an instruction: {nxt} (at {h32(addr)}) was interrupted before it ran, "
+                f"and it runs after the handler returns.")
+
     def cycle_now(self, info, pre, post, text, core):
         e = self.words.explain(info, pre, post, text)
-        k, n = info['index'], info['total']           # numbered from 0, as Ch. 7 does
+        k, n = info['index'], info['total']           # numbered from 0, as the cycle inspector does
         runs = f"; it runs cycles 0–{n - 1}" if n > 0 else ''   # the count is known once IR holds it
         phase = info['phase'].capitalize()
+        if info.get('exception'):
+            head, words = self._entry(int(info['exception']), info['insn_addr'], core)
+            detail = [[3, s] for s in e['how']] + [[3, s if s.startswith('At the clock edge') else
+                                                     "At the clock edge: " + s] for s in e['edge']]
+            return {'head': head + f"   · cycle {k}" + (f" (of 0–{n - 1})" if n > 0 else ''),
+                    'simple': f"Clock cycle {k} of the {head} ({info['state']}{runs}). {words} {e['what']}",
+                    'detail': detail, 'timing': [], 'encoding': None}
         simple = f"Clock cycle {k} of this instruction ({info['state']}, {phase} phase{runs}). {e['what']}"
         detail = [[3, s] for s in e['how']] + [[3, s if s.startswith('At the clock edge') else
                                                  "At the clock edge: " + s] for s in e['edge']]
@@ -1308,7 +1503,9 @@ class Explainer:
                 'simple': simple, 'detail': detail, 'timing': [],
                 'encoding': self._fetch_encoding(core, info['insn_addr'], info['state'])}
 
-    def cycle_next(self, core):
+    def cycle_next(self, core, history=()):
+        """The next clock cycle; `history` is the cycles run so far of this
+        instruction (or exception entry), as the server keeps them."""
         st = core.next_state()
         phase, does = _state_next(st)
         k = core.cycle_index                          # the next cycle's number, from 0
@@ -1316,6 +1513,16 @@ class Explainer:
         of = f"; it runs cycles 0–{n - 1}" if n > 0 else ''
         addr = core.insn_addr
         text = self.prog.asm_map.get(addr, '???')
+        exc = history[0].get('exception') if history and core.in_exception_seq else 0
+        if exc:
+            head, words = self._entry(int(exc), addr, core)
+            left = n - 1 - k
+            remain = ("That is the last cycle of the entry; after it the handler's first instruction begins."
+                      if left == 0 else
+                      f"After it, {left} more cycle{'s' if left != 1 else ''} finish{'es' if left == 1 else ''} the entry.")
+            return {'head': head + f"   · cycle {k}" + (f" (of 0–{n - 1})" if n > 0 else ''),
+                    'simple': f"The next clock cycle (cycle {k}{of}) of the {head} is {st}: it will {does}. {words}",
+                    'goes': remain, 'why': None, 'detail': [], 'timing': []}
         simple = f"The next clock cycle (cycle {k}{of}) is {st}, in the {phase.capitalize()} phase: it will {does}."
         remain = ''
         left = n - 1 - k
@@ -1549,7 +1756,9 @@ def build(srv):
         info = srv.history[-1]
         text = srv.prog.asm_map.get(info['insn_addr'], '???')
         now = ex.cycle_now(info, before['snap'], snap(c), text, c)
-        if info['last'] and srv.insn_before is not None:
+        if info['last'] and info.get('exception'):
+            now['simple'] += " That was the last cycle of the entry: the handler's first instruction runs next."
+        elif info['last'] and srv.insn_before is not None:
             run = _history_run(srv, ex, srv.insn_before)
             now['simple'] += " That was the last cycle: the instruction is finished. " + ex.say(run)
     elif kind == 'call':
@@ -1599,7 +1808,7 @@ def build(srv):
                         "After you type it, Step again (or press Run) to carry on."),
                'why': None, 'detail': []}
     elif c.in_insn and not pipe:
-        nxt = ex.cycle_next(c)
+        nxt = ex.cycle_next(c, srv.history)
     else:
         run = ex.forecast(c, srv.prog.cpu.gpio, srv.inp, srv.step_over_os and not pipe, srv.prog.cpu)
         nxt = ex.instruction_next(run, c, pipe)

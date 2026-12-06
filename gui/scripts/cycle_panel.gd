@@ -9,7 +9,7 @@ signal cycle_selected(info: Dictionary)
 
 const PHASES := ["FETCH", "DECODE", "EVALUATE ADDRESS", "FETCH OPERANDS", "EXECUTE", "STORE RESULT"]
 const StateInfo := preload("res://scripts/state_info.gd")
-## Palette key for each phase's colour.
+## Palette key for each phase's color.
 const PHASE_KEYS := {
 	"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
 	"FETCH OPERANDS": "cyan", "EXECUTE": "red", "STORE RESULT": "green",
@@ -34,13 +34,15 @@ var asm := {}
 var font: Font
 var _dim_labels: Array[Label] = []
 var _key = null               # what the list and the details were last built from
+var _st := {}                 # the latest state as the selected core tab sees it
+var _core1 := false           # showing core 1, which has no cycle history
 
 
 func _ready() -> void:
 	font = Backend.mono_font()
 	# while hidden (below level 3, or on the pipeline) nothing is rebuilt;
 	# showing the panel catches up with the latest state
-	visibility_changed.connect(func(): if is_visible_in_tree(): update_state(Backend.state))
+	visibility_changed.connect(func(): if is_visible_in_tree(): update_state(_latest()))
 
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 14)
@@ -92,7 +94,7 @@ func _ready() -> void:
 		phase_chips[p] = chip
 
 	list = ItemList.new()
-	list.tooltip_text = "This instruction's clock cycles so far, numbered from 0 as in Chapter 7: click one to see it on the diagram"
+	list.tooltip_text = "This instruction's clock cycles so far, numbered from 0: click one to see it on the diagram"
 	list.custom_minimum_size.y = 110
 	list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	list.size_flags_stretch_ratio = 0.8
@@ -142,8 +144,8 @@ func _apply_palette() -> void:
 	add_theme_stylebox_override("panel", sb)
 	for l in _dim_labels:
 		l.add_theme_color_override("font_color", Palette.c("dim"))
-	if Backend.state.get("loaded", false):
-		update_state(Backend.state)
+	if _latest().get("loaded", false):
+		update_state(_latest())
 	else:
 		_show_selected()
 
@@ -189,10 +191,18 @@ func _asm_at(a: int) -> String:
 	return asm.get(a, "???")
 
 
+## The latest state main.gd gave us (the selected core tab's view, see
+## main.gd's _view_state), or the backend's before the first one.
+func _latest() -> Dictionary:
+	return _st if not _st.is_empty() else Backend.state
+
+
 func update_state(st: Dictionary) -> void:
+	_st = st
 	if not st.get("loaded", false) or not is_visible_in_tree():
 		return
-	var key := [st["history"], st["insn_total"], st["in_insn"], st["pc"], st.get("fault")]
+	_core1 = int(st.get("view_core", 0)) == 1
+	var key := [st["history"], st["insn_total"], st["in_insn"], st["pc"], st.get("fault"), _core1]
 	if key == _key:
 		return   # a Run frame in which this instruction's cycles did not change
 	_key = key
@@ -211,7 +221,7 @@ func update_state(st: Dictionary) -> void:
 			var idx := list.add_item("%2d  %s" % [i, "(next)" if i == history.size() else "…"])
 			list.set_item_custom_fg_color(idx, Palette.c("dim"))
 			list.set_item_selectable(idx, false)
-	elif not st["in_insn"]:
+	elif not st["in_insn"] and not _core1:
 		var idx := list.add_item(" 0  (next)           FETCH")
 		list.set_item_custom_fg_color(idx, Palette.c("dim"))
 		list.set_item_selectable(idx, false)
@@ -222,14 +232,19 @@ func update_state(st: Dictionary) -> void:
 	if history.size() > 0:
 		var a := int(history[0]["insn_addr"])
 		insn_label.text = "%08X:  %s" % [a, _asm_at(a)]
-		# cycles are numbered from 0, as in Chapter 7 and Explain
+		# cycles are numbered from 0, as in Explain
 		progress_label.text = ("cycle %d (it runs cycles 0–%d)" % [selected, total - 1] if total > 0 else "cycle %d (the total is known after FETCH_IR)" % selected) if st["in_insn"] \
 			else "done in %d cycles (0–%d), next instruction at %08X" % [history.size(), history.size() - 1, int(st["pc"])]
 		if st.get("fault") != null and not st["in_insn"]:
 			progress_label.text = "CPU fault in cycle %d: see the console" % history.size()
 	else:
-		insn_label.text = "%08X:  %s" % [int(st["pc"]), _asm_at(int(st["pc"]))]
+		var pc := int(st["pc"])
+		# outside the program (core 1's boot ROM loop): the server's own text
+		var text := _asm_at(pc) if asm.has(pc) or int(st.get("insn_addr", -1)) != pc else str(st.get("insn_text", "???"))
+		insn_label.text = "%08X:  %s" % [pc, text]
 		progress_label.text = "not started: press Step cycle, key C (F11)"
+		if _core1:
+			progress_label.text = "core 1 runs whole instructions (no cycles to show)"
 		if st.get("fault") != null:
 			progress_label.text = "CPU fault: see the console"
 	_show_selected()
@@ -268,7 +283,9 @@ func _show_selected() -> void:
 		chip.add_theme_color_override("font_color", Palette.c("dim"))
 	if selected < 0 or selected >= history.size():
 		state_label.text = ""
-		desc.text = "[color=%s]No cycle executed yet for this instruction.[/color]" % Palette.hex("dim")
+		desc.text = "[color=%s]%s[/color]" % [Palette.hex("dim"),
+				"Core 1 has no cycle-by-cycle view: it runs whole instructions. The Core 0 tab shows each cycle." if _core1
+				else "No cycle executed yet for this instruction."]
 		signals_text.text = ""
 		changes_text.text = ""
 		cycle_selected.emit({})

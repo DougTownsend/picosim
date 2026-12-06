@@ -89,6 +89,28 @@ class ExplanationTest(unittest.TestCase):
         self.assertEqual(e['kind'], 'cycle')
         self.assertIn('Clock cycle', e['now']['simple'])
 
+    def test_exception_entry_cycles(self):
+        """A cycle of an exception entry is named as the entry (as the
+        walkthrough's row is), not as a cycle of the interrupted instruction,
+        which runs after the handler returns."""
+        for name, exc in (('11_systick.s', 'SysTick'), ('12_timer_blink.s', 'IRQ 0')):
+            with self.subTest(name):
+                s = server(os.path.join(EX, name))
+                for _ in range(5000):
+                    s.cmd_step_cycle({})
+                    if s.history and s.history[0].get('exception'):
+                        break
+                e = state(s)['explain']
+                self.assertTrue(e['now']['head'].startswith(exc), e['now'])
+                self.assertIn('exception entry   · cycle 0 (of 0–20)', e['now']['head'])
+                self.assertNotIn('of this instruction', e['now']['simple'])
+                self.assertIn('runs after the handler returns', e['now']['simple'])
+                self.assertIn('exception entry   · cycle 1', e['next']['head'])
+                self.assertIn('finish the entry', e['next']['goes'])
+                while s.core.in_insn:
+                    s.cmd_step_cycle({})
+                self.assertIn('last cycle of the entry', state(s)['explain']['now']['simple'])
+
     def test_hello_level_1(self):
         s = server(os.path.join(EX, '01_hello.s'), skip_boot=True, step_over_os=True)
         nxt = state(s)['explain']['next']
@@ -256,3 +278,44 @@ class Stage2Test(unittest.TestCase):
         shown = {st['shown'] for st in wt['steps'] if 'shown' in st}
         self.assertIn('bl       twice', shown)
         self.assertIn('bl       putchar', shown)
+
+
+class DualCoreExplainTest(unittest.TestCase):
+    """Stage 5 T7: Explain this step on the two-core examples (15-20): the
+    FIFO, spinlock, CPUID, WFE/SEV and bus-wait words, with the run's values.
+    (Their forecasts are not checked by ForecastTest: core 1 runs between
+    core 0's steps, so a FIFO_ST read can change before the step happens.)"""
+
+    def texts(self, name, steps=3000):
+        from picosim import explain
+        s = server(os.path.join(EX, name))
+        c = s.core
+        out = []
+        for _ in range(steps):
+            if c.halted:
+                break
+            s.cmd_step_insn({})
+            drive(s)
+            e = explain.build(s)
+            now = e['now'] or {}
+            out.append(now.get('simple', '') + ' ' + ' '.join(t for _, t in now.get('detail', [])))
+        self.assertTrue(c.halted, name)
+        return '\n'.join(out)
+
+    def test_cpuid_fifo_and_events(self):
+        t = self.texts('15_two_cores_hello.s')
+        self.assertIn('CPUID tells each core which one it is: this is core 0.', t)
+        self.assertIn('FIFO_WR sends the word to core 1', t)
+        self.assertIn('FIFO_ST = 3 (binary 0011): a word is waiting (VLD = 1)', t)
+        self.assertIn('Sent an event to the other core', t)
+        self.assertIn('so WFE cleared it to 0 and went straight on', t)
+
+    def test_spinlock_claim_and_release(self):
+        t = self.texts('17_race_fixed.s', 30000)
+        self.assertIn('lock 0 is already held, so the read gave 0', t)
+        self.assertIn('Lock 0 was free, so the read gave its bit (0x1)', t)
+        self.assertIn('Any write to a spinlock releases it: lock 0 is free again', t)
+
+    def test_bus_wait(self):
+        t = self.texts('20_bank_conflict.s', 5000)
+        self.assertIn('It waited 1 Pico cycle for the bus: the other core was using SRAM0, the same SRAM bank', t)

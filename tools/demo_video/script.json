@@ -2,7 +2,7 @@
  "files": {
   "my_first.s": "@ Title: My first program\n@ About: A copy of Say hello with a mistake in it.\n@ Level: 1\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r7, lr}\n        movs    r0, #300        @ too big: MOVS takes 0 to 255\n        bl      putchar\n        movs    r0, #0\n        pop     {r7, pc}\n",
   "unaligned.s": "@ Title: A load that is not aligned\n@ About: Loads a word from an address that is not a multiple of 4.\n@ Level: 1\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r7, lr}\n        ldr     r1, =value\n        adds    r1, #1          @ one byte past the word: not a multiple of 4\n        ldr     r0, [r1]        @ the Cortex-M0+ refuses this load\n        movs    r0, #0\n        pop     {r7, pc}\n\n        .data\n        .align  2\nvalue:  .word   0x12345678\n",
-  "03_solved.s": "@ Title: Count with a loop (solved)\n@ About: Prints 123456789 with a tighter loop.\n@ Level: 1\n@ Chapter: 10 (also 6, 7)\n@ Challenge: Make it count up to 9, printing 123456789.\n@ Expect: output \"123456789\\n\"\n@ Stretch: instructions <= 51\n@ Stretch: size <= 28\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r4, lr}\n        movs    r4, #'1'        @ count the digit characters themselves\nloop:\n        movs    r0, r4\n        bl      putchar\n        adds    r4, #1\n        cmp     r4, #':'        @ ':' comes just after '9'\n        bne     loop\n        movs    r0, #10\n        bl      putchar\n        movs    r0, #0\n        pop     {r4, pc}\n"
+  "03_solved.s": "@ Title: Count with a loop (solved)\n@ About: Prints 123456789 with a tighter loop.\n@ Level: 1\n@ Topics: Flags and branches; Instructions\n@ Challenge: Make it count up to 9, printing 123456789.\n@ Expect: output \"123456789\\n\"\n@ Stretch: instructions <= 51\n@ Stretch: size <= 28\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r4, lr}\n        movs    r4, #'1'        @ count the digit characters themselves\nloop:\n        movs    r0, r4\n        bl      putchar\n        adds    r4, #1\n        cmp     r4, #':'        @ ':' comes just after '9'\n        bne     loop\n        movs    r0, #10\n        bl      putchar\n        movs    r0, #0\n        pop     {r4, pc}\n"
  },
  "scenes": [
   {
@@ -17,17 +17,17 @@
    ]
   },
   {
-   "say": "The tour follows the order you learn in: the programmer's view first, then memory and the Pico's pins, then the inside of the CPU, the pipeline, performance, real hardware and the terminal. For each part it says what it is, what it does, and how to use it to learn.",
+   "say": "The tour follows the order you learn in: the programmer's view first, then memory and the Pico's pins, then the inside of the CPU, the pipeline, performance, interrupts, the two cores, real hardware and the terminal. For each part it says what it is, what it does, and how to use it to learn.",
    "highlight": "welcome",
    "where": "top"
   },
   {
    "chapter": "First launch",
-   "title": "1 \u00b7 First launch",
+   "title": "1 · First launch",
    "say": "Part one: first launch."
   },
   {
-   "say": "With no program loaded, picosim opens on the welcome page. Each row is an example program. Its button runs it. The tag on the right says which level it needs, and which chapter of the textbook it goes with.",
+   "say": "With no program loaded, picosim opens on the welcome page. Each row is an example program. Its button runs it. Under each one, links open the guide pages that explain it, and the tag on the right says which level it needs.",
    "highlight": "welcome",
    "where": "top"
   },
@@ -47,12 +47,12 @@
    "highlight": "level_select"
   },
   {
-   "say": "The Examples menu lists the same programs with their chapters, so you can take them in the order you read: Say hello and Add two numbers go with chapter five, the loop with chapter ten, and Watch the ALU with chapter two.",
+   "say": "The Examples menu lists the same programs, each with the guide page it mostly teaches: Say hello and Add two numbers go with Instructions, the loop with Flags and branches, and Watch the ALU with Hex, binary and ASCII.",
    "highlight": "examples_menu"
   },
   {
    "chapter": "Level 1: the programmer's view",
-   "title": "2 \u00b7 Level 1: the programmer's view",
+   "title": "2 · Level 1: the programmer's view",
    "say": "Part two: level one, the programmer's view."
   },
   {
@@ -163,7 +163,7 @@
   },
   {
    "chapter": "Writing your own programs",
-   "title": "3 \u00b7 Writing your own programs",
+   "title": "3 · Writing your own programs",
    "say": "Part three: writing your own programs."
   },
   {
@@ -202,7 +202,7 @@
   },
   {
    "chapter": "Challenges and stretch goals",
-   "title": "4 \u00b7 Challenges and stretch goals",
+   "title": "4 · Challenges and stretch goals",
    "say": "Part four: challenges and stretch goals."
   },
   {
@@ -251,7 +251,7 @@
    ]
   },
   {
-   "say": "Watch the ALU, for chapter two, adds numbers that are too big for thirty-two bits. Step through it and watch the flags. Carry means the unsigned answer did not fit; overflow means the signed answer did not fit. The challenge asks you to make both happen at once.",
+   "say": "Watch the ALU adds numbers that are too big for thirty-two bits. Step through it and watch the flags. Carry means the unsigned answer did not fit; overflow means the signed answer did not fit. The challenge asks you to make both happen at once.",
    "do": [
     [
      "terminal_close"
@@ -291,7 +291,7 @@
   },
   {
    "chapter": "Level 2: memory and I/O",
-   "title": "5 \u00b7 Level 2: memory and the Pico's pins",
+   "title": "5 · Level 2: memory and the Pico's pins",
    "say": "Part five: level two, memory and the Pico's pins."
   },
   {
@@ -435,7 +435,7 @@
    ]
   },
   {
-   "say": "At level two, More detail in Explain this step also shows each instruction's encoding, from chapter six: its sixteen bits split into named fields, such as the opcode, the registers and the immediate. Use it to check your encoding and decoding by hand.",
+   "say": "At level two, More detail in Explain this step also shows each instruction's encoding: its sixteen bits split into named fields, such as the opcode, the registers and the immediate. Use it to check your encoding and decoding by hand.",
    "do": [
     [
      "set",
@@ -520,7 +520,7 @@
    "highlight": "dialog"
   },
   {
-   "say": "Bytes and words, for chapter eight, shows a word stored in memory as four bytes, lowest byte first, and how byte and halfword loads either fill the rest with zeros or copy the sign bit. Its challenge is the textbook's own store-halfword trace.",
+   "say": "Bytes and words shows a word stored in memory as four bytes, lowest byte first, and how byte and halfword loads either fill the rest with zeros or copy the sign bit. Its challenge is a store-halfword trace to work by hand first.",
    "do": [
     [
      "call",
@@ -566,11 +566,11 @@
   },
   {
    "chapter": "Level 3: inside the CPU",
-   "title": "6 \u00b7 Level 3: inside the CPU",
+   "title": "6 · Level 3: inside the CPU",
    "say": "Part six: level three, inside the CPU."
   },
   {
-   "say": "Level three opens the CPU diagram: the teaching datapath from chapter seven, with its registers, multiplexers, the address adder, the ALU, the shared bus and the memory interface. The control unit, a finite state machine, drives it all.",
+   "say": "Level three opens the CPU diagram: picosim's teaching datapath, with its registers, multiplexers, the address adder, the ALU, the shared bus and the memory interface. The control unit, a finite state machine, drives it all.",
    "do": [
     [
      "level",
@@ -622,7 +622,7 @@
    ]
   },
   {
-   "say": "Under the diagram, Cycle by cycle lists the instruction's cycles by phase: fetch, decode, evaluate address, fetch operands, execute and store result. It shows the control signals of each cycle, and what changes at its clock edge. These are the textbook's chapter seven trace tables, live.",
+   "say": "Under the diagram, Cycle by cycle lists the instruction's cycles by phase: fetch, decode, evaluate address, fetch operands, execute and store result. It shows the control signals of each cycle, and what changes at its clock edge. It is a trace table, filled in live.",
    "highlight": "cycle_panel"
   },
   {
@@ -655,7 +655,7 @@
    "highlight": "card"
   },
   {
-   "say": "Inside, show the gates, opens the block itself, drawn with the gates of chapter three. This is SR2MUX, a two-to-one multiplexer: a NOT, two ANDs and an OR, with this cycle's real values on the wires. A one is a thick, bright line, and a zero is a thin, dashed line.",
+   "say": "Inside, show the gates, opens the block itself, drawn with its gates. This is SR2MUX, a two-to-one multiplexer: a NOT, two ANDs and an OR, with this cycle's real values on the wires. A one is a thick, bright line, and a zero is a thin, dashed line.",
    "do": [
     [
      "inside",
@@ -823,7 +823,7 @@
   },
   {
    "chapter": "Level 4: the pipeline",
-   "title": "7 \u00b7 Level 4: the pipeline",
+   "title": "7 · Level 4: the pipeline",
    "say": "Part seven: level four, the pipeline."
   },
   {
@@ -913,7 +913,7 @@
   },
   {
    "chapter": "Performance and the heat map",
-   "title": "8 \u00b7 Performance and the heat map",
+   "title": "8 · Performance and the heat map",
    "say": "Part eight: performance and the heat map."
   },
   {
@@ -966,9 +966,311 @@
    "highlight": "win:perf_window"
   },
   {
+   "chapter": "Interrupts and timers",
+   "title": "9 · Interrupts and timers",
+   "say": "Part nine: interrupts and timers.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "From level three, the Pico's timers can interrupt your program. In SysTick interrupts, the SysTick timer counts the clock down, and every millisecond it interrupts main, which sleeps in a WFI instruction between ticks.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "load",
+     "11_systick.s"
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "step_insn",
+     14
+    ]
+   ],
+   "highlight": "diagram_area"
+  },
+  {
+   "say": "Step cycle by cycle, and the interrupt is drawn like any instruction. First the exception check. Then sixteen stack states, which save R zero to R three, R twelve, the link register, the program counter and the status register on the stack, a read and a write for each. Then the vector read, which fetches the handler's address from the vector table, and the handler starts.",
+   "highlight": "diagram_area",
+   "during": [
+    [
+     1.0,
+     "step_cycle",
+     1
+    ],
+    [
+     1.9,
+     "step_cycle",
+     1
+    ],
+    [
+     2.8,
+     "step_cycle",
+     1
+    ],
+    [
+     3.7,
+     "step_cycle",
+     1
+    ],
+    [
+     4.6,
+     "step_cycle",
+     1
+    ],
+    [
+     5.5,
+     "step_cycle",
+     1
+    ],
+    [
+     6.4,
+     "step_cycle",
+     1
+    ],
+    [
+     7.3,
+     "step_cycle",
+     1
+    ],
+    [
+     8.2,
+     "step_cycle",
+     1
+    ],
+    [
+     9.1,
+     "step_cycle",
+     1
+    ],
+    [
+     10.0,
+     "step_cycle",
+     1
+    ],
+    [
+     10.9,
+     "step_cycle",
+     1
+    ],
+    [
+     11.8,
+     "step_cycle",
+     1
+    ],
+    [
+     12.700000000000001,
+     "step_cycle",
+     1
+    ],
+    [
+     13.6,
+     "step_cycle",
+     1
+    ],
+    [
+     14.5,
+     "step_cycle",
+     1
+    ],
+    [
+     15.4,
+     "step_cycle",
+     1
+    ],
+    [
+     16.3,
+     "step_cycle",
+     1
+    ],
+    [
+     17.2,
+     "step_cycle",
+     1
+    ],
+    [
+     18.1,
+     "step_cycle",
+     1
+    ],
+    [
+     19.0,
+     "step_cycle",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The Registers panel says which mode the processor is in: thread mode for your program, handler mode while a handler runs, with the exception's name. The link register now holds F F F F F F F nine, a special return value. When the handler's B X L R uses it, the processor unstacks everything and main goes on where it was.",
+   "do": [
+    [
+     "step_insn",
+     1
+    ]
+   ],
+   "highlight": "regs_panel"
+  },
+  {
+   "say": "Timer alarm blink does the same with the TIMER's alarm, and blinks an LED at the same speed as a real Pico. The guide's page on interrupts, timers and the UART explains the vector table, the handler names and priorities.",
+   "do": [
+    [
+     "load",
+     "12_timer_blink.s"
+    ],
+    [
+     "guide",
+     "interrupts"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
+   "chapter": "Two cores",
+   "title": "10 · Two cores",
+   "say": "Part ten: the two cores.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "The RP2040 has two processors. In Two cores say hello, core zero starts core one with launch core one, and each core prints which core it is. Once core one runs, two tabs appear above the diagram. They pick which core the diagram, the registers and the cycle view show. A filled dot means the core is running, and a hollow one means it sleeps or has finished.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "load",
+     "15_two_cores_hello.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     2.0
+    ]
+   ],
+   "highlight": "core_tabs",
+   "during": [
+    [
+     9.0,
+     "call",
+     "core_tabs",
+     "_pick",
+     1
+    ],
+    [
+     16.0,
+     "call",
+     "core_tabs",
+     "_pick",
+     0
+    ]
+   ]
+  },
+  {
+   "say": "The console marks which core printed each line.",
+   "highlight": "console_panel"
+  },
+  {
+   "say": "Two cores that share memory can race. In A race between the cores, both add one to the same counter a thousand times, but the total comes out short of two thousand. Read, add and write are three steps, and the other core can run in between, so some adds are lost.",
+   "do": [
+    [
+     "load",
+     "16_race.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     3.0
+    ]
+   ],
+   "highlight": "diagram_area"
+  },
+  {
+   "say": "The fix is a spinlock. The memory panel's S I O tab shows the FIFOs that carry words between the cores, and the thirty-two spinlocks, colored by the core that holds them. Here core zero holds lock zero, and core one keeps trying to claim it until core zero lets go.",
+   "do": [
+    [
+     "load",
+     "17_race_fixed.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "step_insn",
+     241
+    ],
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     2
+    ]
+   ],
+   "highlight": "mem_panel"
+  },
+  {
+   "say": "Both cores run on one clock, cycle by cycle. When both reach for the same memory bank in the same cycle, one of them waits, by the rule measured on a real chip. When cores share a memory bank lets you time it for yourself, and the guide's Two cores section explains each part.",
+   "do": [
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     0
+    ],
+    [
+     "load",
+     "20_bank_conflict.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "guide",
+     "cores"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
    "chapter": "Real hardware",
-   "title": "9 \u00b7 Real hardware",
-   "say": "Part nine: real hardware.",
+   "title": "11 · Real hardware",
+   "say": "Part eleven: real hardware.",
    "do": [
     [
      "close_windows"
@@ -1050,8 +1352,8 @@
   },
   {
    "chapter": "The terminal",
-   "title": "10 \u00b7 The terminal",
-   "say": "Part ten: the terminal.",
+   "title": "12 · The terminal",
+   "say": "Part twelve: the terminal.",
    "do": [
     [
      "close_windows"
@@ -1089,7 +1391,7 @@
    ]
   },
   {
-   "say": "The cycle table lists the cycles of every instruction in the teaching datapath, checked against the textbook's tables.",
+   "say": "The cycle table lists the cycles of every instruction in the teaching datapath, each count clocked through the simulator itself.",
    "do": [
     [
      "terminal",
@@ -1110,8 +1412,8 @@
   },
   {
    "chapter": "Help and settings",
-   "title": "11 \u00b7 Help and settings",
-   "say": "Part eleven: help and settings.",
+   "title": "13 · Help and settings",
+   "say": "Part thirteen: help and settings.",
    "do": [
     [
      "terminal_close"
@@ -1133,7 +1435,7 @@
    "highlight": "win:guide"
   },
   {
-   "say": "The examples page lists every example by textbook chapter, as a reading order, with what each one teaches.",
+   "say": "The examples page lists every example with what it teaches and the guide pages that explain it.",
    "do": [
     [
      "guide",
@@ -1143,7 +1445,7 @@
    "highlight": "win:guide"
   },
   {
-   "say": "Every panel has a question-mark button that opens its page of the guide. The View menu changes the colours, including a light theme for projectors, and can show the first-run tour again.",
+   "say": "Every panel has a question-mark button that opens its page of the guide. The View menu changes the colors, including a light theme for projectors, and can show the first-run tour again.",
    "do": [
     [
      "close_windows"
@@ -1167,11 +1469,11 @@
   },
   {
    "chapter": "How to learn with picosim",
-   "title": "12 \u00b7 How to learn with picosim",
-   "say": "Finally, how to learn with picosim. Open the example for the chapter you are reading. Before each step, predict what will change, then step and check, with Explain this step as your answer key. Use step back freely. Then edit your copy, solve the challenge, and when it passes, try the stretch goals."
+   "title": "14 · How to learn with picosim",
+   "say": "Finally, how to learn with picosim. Read a guide page, then open an example that goes with it. Before each step, predict what will change, then step and check your prediction with Explain this step. Use step back freely. Then edit your copy, solve the challenge, and when it passes, try the stretch goals."
   },
   {
-   "say": "When you reach chapter seven, raise the level and watch the same program cycle by cycle, open the gates inside the blocks, and click through their truth tables. And when you have a Pico, flash your program and see the same result on the real chip. Thanks for watching.",
+   "say": "When you are ready for the inside of the CPU, raise the level and watch the same program cycle by cycle, open the gates inside the blocks, and click through their truth tables. And when you have a Pico, flash your program and see the same result on the real chip. Thanks for watching.",
    "do": [
     [
      "level",

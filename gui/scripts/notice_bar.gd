@@ -11,7 +11,7 @@ extends PanelContainer
 var _text: RichTextLabel
 var _buttons: HBoxContainer
 var _close: Button
-var border_key := "changed"       # the Palette colour of the strip's border
+var border_key := "changed"       # the Palette color of the strip's border
 var key := ""                     # what the note is about (show_notice's key)
 
 

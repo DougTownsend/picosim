@@ -7,7 +7,7 @@ extends PanelContainer
 const HelpButton := preload("res://scripts/help_button.gd")
 
 ## Palette key for each output source; text keeps its source so it can be
-## recoloured when the colour scheme changes.
+## recolored when the color scheme changes.
 const SOURCE_KEYS := {"system": "dim", "pico": "serial", "sim": "text"}
 
 var title: Label
@@ -15,7 +15,13 @@ var status: Label
 var out: RichTextLabel
 var line_edit: LineEdit
 var _last_cr := false
-var _segs: Array = []   # [palette key, text] runs of everything shown, for rubout
+var _segs: Array = []   # [palette key, text, core] runs of everything shown, for rubout
+## Stage 5 T6 (decision E7): one console for both cores, as on a Pico; at
+## Levels 3-4 a dim 0 / 1 in the margin says which core printed each line
+## (core -1: not printed by a core, e.g. system notes).  It can be turned off.
+var marks_box: CheckBox
+var _dual := false        # the program has launched core 1 (state "dual")
+var _bol := true          # the next character shown starts a line
 var _shown := 0          # characters in _segs (trimmed past MAX_SHOWN, see _trim)
 const MAX_SHOWN := 200000
 const KEEP_SHOWN := 150000
@@ -42,7 +48,15 @@ func _ready() -> void:
 	clear.text = "Clear"
 	clear.tooltip_text = "Empty the console (your program keeps running)"
 	clear.focus_mode = Control.FOCUS_NONE
-	clear.pressed.connect(func(): out.clear(); _segs.clear(); _shown = 0)
+	clear.pressed.connect(func(): out.clear(); _segs.clear(); _shown = 0; _bol = true)
+	marks_box = CheckBox.new()
+	marks_box.text = "core 0/1"
+	marks_box.button_pressed = true
+	marks_box.focus_mode = Control.FOCUS_NONE
+	marks_box.tooltip_text = "Show which core printed each line: a dim 0 or 1 in the margin.\nBoth cores share this one console, as on a real Pico."
+	marks_box.visible = false
+	marks_box.toggled.connect(func(_on): _redraw())
+	head.add_child(marks_box)
 	head.add_child(clear)
 	head.add_child(HelpButton.new("serial", "Serial console"))
 
@@ -75,6 +89,7 @@ func _ready() -> void:
 
 	Backend.console_output.connect(_on_output)
 	Backend.console_reset.connect(_on_reset)
+	Level.changed.connect(_show_marks_box)
 	_apply_palette()
 	Palette.changed.connect(_apply_palette)
 	_fit_placeholder()
@@ -136,7 +151,19 @@ func append_system(text: String) -> void:
 
 
 func _on_output(text: String, source: String) -> void:
-	_append(text, SOURCE_KEYS.get(source, "text"))
+	_append(text, SOURCE_KEYS.get(source, "text"), Backend.console_core if source == "sim" else -1)
+
+
+## The core marks are drawn: Levels 3-4, a program using core 1, box ticked.
+func marks_on() -> bool:
+	return _dual and Level.at_least(3) and marks_box.button_pressed
+
+
+func _show_marks_box() -> void:
+	var want := _dual and Level.at_least(3)
+	if marks_box.visible != want:
+		marks_box.visible = want
+		_redraw()
 
 
 ## Step back rewound the program: show only what it had printed by then.
@@ -144,12 +171,13 @@ func _on_reset(note: String, text: String) -> void:
 	_segs.clear()
 	_shown = 0
 	_last_cr = false
+	_bol = true
 	out.clear()
 	_append(note, "dim")
 	_append(text, "text")
 
 
-func _append(text: String, key: String) -> void:
+func _append(text: String, key: String, core := -1) -> void:
 	# Normalise line endings: \r\n and lone \r both become a newline.
 	# Backspace / DEL erase the previous character on the current line, as a
 	# terminal does (so an echoed "\b" or "\b \b" deletes what was typed).
@@ -177,19 +205,47 @@ func _append(text: String, key: String) -> void:
 		_last_cr = false
 		clean += ch
 	if clean != "":
-		if not _segs.is_empty() and _segs[-1][0] == key:
+		if not _segs.is_empty() and _segs[-1][0] == key and _segs[-1][2] == core:
 			_segs[-1][1] += clean
 		else:
-			_segs.append([key, clean])
+			_segs.append([key, clean, core])
 	_shown += clean.length()
 	if _shown > MAX_SHOWN:
 		_trim()
 	elif rubbed:
 		_redraw()
 	elif clean != "":
+		_put(clean, key, core)
+
+
+## Shows `text`, with a core mark at the start of each line when marks_on().
+func _put(text: String, key: String, core: int) -> void:
+	if text == "":
+		return
+	if core < 0 or not marks_on():
 		out.push_color(Palette.c(key))
-		out.add_text(clean)
+		out.add_text(text)
 		out.pop()
+		_bol = text.ends_with("\n")
+		return
+	var mark := Palette.c("core0" if core == 0 else "core1")
+	mark.a = 0.55
+	var lines := text.split("\n")
+	for i in lines.size():
+		if i > 0:
+			out.add_text("\n")
+			_bol = true
+		var ln: String = lines[i]
+		if ln == "":
+			continue
+		if _bol:
+			out.push_color(mark)
+			out.add_text("%d " % core)
+			out.pop()
+		out.push_color(Palette.c(key))
+		out.add_text(ln)
+		out.pop()
+		_bol = false
 
 
 ## A program that prints for a long time would make the log (and every
@@ -205,7 +261,7 @@ func _trim() -> void:
 			_segs[0][1] = _segs[0][1].substr(drop)
 			drop = 0
 	if _segs.is_empty() or not _segs[0][1].begins_with("[earlier output removed"):
-		_segs.push_front(["dim", "[earlier output removed to keep the console fast]\n"])
+		_segs.push_front(["dim", "[earlier output removed to keep the console fast]\n", -1])
 	_shown = 0
 	for seg in _segs:
 		_shown += seg[1].length()
@@ -225,10 +281,9 @@ func _rubout() -> bool:
 
 func _redraw() -> void:
 	out.clear()
+	_bol = true
 	for seg in _segs:
-		out.push_color(Palette.c(seg[0]))
-		out.add_text(seg[1])
-		out.pop()
+		_put(seg[1], seg[0], seg[2])
 
 
 func _send(text: String) -> void:
@@ -263,6 +318,10 @@ func _on_out_input(event: InputEvent) -> void:
 
 
 func update_state(st: Dictionary) -> void:
+	var dual: bool = st.get("dual") != null
+	if dual != _dual:
+		_dual = dual
+		_show_marks_box()
 	var mode: String = st.get("mode", "sim")
 	var text := ""
 	var note := false

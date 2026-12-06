@@ -10,8 +10,8 @@ extends PanelContainer
 ## cycles).  "More detail" shows the details; a detail meant for a higher
 ## Level (clock cycles from Level 3, the pipeline from Level 4) is left out
 ## below it.  More detail is in this order: what changed (and how the
-## instruction works), then from Level 2 the instruction's encoding (textbook
-## Ch. 6, encoding_text.gd) in a fold of its own, then its timing, only for
+## instruction works), then from Level 2 the instruction's encoding
+## (encoding_text.gd) in a fold of its own, then its timing, only for
 ## the machine selected (the teaching datapath or the RP2040's pipeline).
 ## Open / closed, More detail and the Encoding fold are remembered in
 ## settings.cfg.
@@ -163,6 +163,10 @@ func _save(key: String, value: Variant) -> void:
 
 
 func update_state(st: Dictionary) -> void:
+	var h := "core 0: what its last step did, and what happens next" if int(st.get("view_core", 0)) == 1 \
+		else "what the last step did, and what happens next"
+	if hint.text != h:
+		hint.text = h
 	_st = st
 	if not is_open or not st.get("loaded", false):
 		return   # rebuilt when opened
@@ -261,8 +265,8 @@ func _more_detail(s: Dictionary) -> String:
 	if has_enc:
 		var dim := Palette.hex("dim")
 		var fmt := "not an ARMv6-M instruction" if enc.get("undefined", false) else "[code]%s[/code]" % _esc(str(enc.get("format", "")))
-		t += "[url=encoding][color=%s]%s[/color] [b]Encoding[/b][/url] [color=%s](Ch. 6)[/color]: %s%s\n" % [
-			Palette.hex("accent"), "▾" if enc_open else "▸", dim, fmt,
+		t += "[url=encoding][color=%s]%s[/color] [b]Encoding[/b][/url]: %s%s\n" % [
+			Palette.hex("accent"), "▾" if enc_open else "▸", fmt,
 			"" if enc_open else "   [color=%s][url=encoding]click to show its bits[/url][/color]" % dim]
 		if enc_open:
 			t += EncodingText.bbcode(enc, Level.current, machine == "m0plus", false)

@@ -3,7 +3,7 @@ extends PanelContainer
 ##   Disassembly — follows the PC; click the ● column to toggle a breakpoint.
 ##                 The Source column is the line of the .s file each row came from.
 ##   Memory      — the memory explorer (memory_view.gd): a map of memory, the
-##                 bytes coloured by what they are, the stack, and what the
+##                 bytes colored by what they are, the stack, and what the
 ##                 last step read or wrote.
 ## Both tabs stay at Levels 3 and 4 too, when the walkthrough beside the CPU
 ## diagram (walk_panel.gd) also lists the program.
@@ -23,9 +23,13 @@ var _text_scale := 1.0
 var font: Font
 
 const MemoryView := preload("res://scripts/memory_view.gd")
+const SioView := preload("res://scripts/sio_view.gd")
 var mem_view
+var sio_view                # Stage 5 T6: the SIO tab (Levels 3-4, once core 1 is launched)
+var cur1_item: TreeItem = null   # core 1's ▶ row (orange), Levels 3-4 with two cores
+var _dual := false
 var _bps_key = null       # the breakpoints the ● column shows
-var _cur_key = null       # [address, colour] of the ▶ row
+var _cur_key = null       # [address, color] of the ▶ row
 var _dim_labels: Array[Label] = []
 ## Data rows in the listing, which are not instructions.
 const DATA_TIPS := {
@@ -58,6 +62,15 @@ func _ready() -> void:
 	tabs.set_tab_title(1, "Memory")
 	tabs.set_tab_tooltip(0, "Your program, one instruction per row")
 	tabs.set_tab_tooltip(1, "The bytes in memory, and the stack")
+	var sio_scroll := ScrollContainer.new()
+	sio_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sio_view = SioView.new()
+	sio_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sio_scroll.add_child(sio_view)
+	tabs.add_child(sio_scroll)
+	tabs.set_tab_title(2, "SIO")
+	tabs.set_tab_tooltip(2, "The two cores' FIFOs and spinlocks (the SIO block)")
+	tabs.set_tab_hidden(2, true)
 	# the Memory tab is kept up to date only while it is open
 	# (the hint under the Disassembly comes back when its tab does)
 	tabs.tab_changed.connect(func(_t):
@@ -80,6 +93,7 @@ func set_level(n: int) -> void:
 	if n < 2:
 		tabs.current_tab = 0
 	tabs.set_tab_hidden(1, n < 2)
+	_show_sio_tab()
 	if tree != null:
 		_size_columns()
 		if not _prog.is_empty():
@@ -95,8 +109,19 @@ func _apply_palette() -> void:
 	update_state(Backend.state)
 
 
+## The SIO tab: Levels 3-4 once the program has launched core 1.
+func _show_sio_tab() -> void:
+	if tabs == null or tabs.get_tab_count() < 3:
+		return
+	var on := _dual and Level.at_least(3)
+	if not on and tabs.current_tab == 2:
+		tabs.current_tab = 0
+	tabs.set_tab_hidden(2, not on)
+
+
 func _on_text_scale(s: float) -> void:
 	mem_view.set_text_scale(s)
+	sio_view.set_text_scale(s)
 	_text_scale = s
 	_size_columns()
 
@@ -184,6 +209,7 @@ func set_program(prog: Dictionary) -> void:
 	tree.clear()
 	items.clear()
 	cur_item = null
+	cur1_item = null
 	os_item = null
 	_bps_key = null
 	_cur_key = null
@@ -255,26 +281,59 @@ func update_state(st: Dictionary) -> void:
 			var it: TreeItem = items[a]
 			it.set_text(0, "●" if bps.has(a) else "")
 	var addr := int(st["insn_addr"])
-	var key := [addr, Palette.c("pc_row")]
+	var dual = st.get("dual")
+	if (dual != null) != _dual:
+		_dual = dual != null
+		_show_sio_tab()
+	# Stage 5 T6: at Levels 3-4 a second arrow, orange, for core 1 (core 0's is blue)
+	var two: bool = dual is Dictionary and Level.at_least(3)
+	var addr1 := int(dual["cores"][1]["insn_addr"]) if two else -1
+	var key := [addr, addr1, Palette.c("pc_row")]
 	if key != _cur_key:
 		_cur_key = key
-		if cur_item != null:
-			for c in COLUMNS.size():
-				cur_item.clear_custom_bg_color(c)
-			cur_item.set_text(1, "" if cur_item == os_item else Backend.addr(cur_item.get_metadata(0)))
-		cur_item = items.get(addr)
-		# inside the closed OS fold, mark the fold itself
-		if cur_item != null and cur_item.get_parent() == os_item and os_item.collapsed:
-			cur_item = os_item
+		for old in [cur_item, cur1_item]:
+			if old != null:
+				for c in COLUMNS.size():
+					old.clear_custom_bg_color(c)
+				old.set_text(1, "" if old == os_item else Backend.addr(old.get_metadata(0)))
+				old.set_custom_color(1, Palette.c("dim"))
+				old.set_tooltip_text(1, "")
+		cur_item = _marked_row(addr)
+		cur1_item = _marked_row(addr1) if two else null
 		if cur_item != null:
 			for c in COLUMNS.size():
 				cur_item.set_custom_bg_color(c, Palette.c("pc_row"))
 			cur_item.set_text(1, "▶" + Backend.addr(addr))
-	if cur_item != null and follow.button_pressed:
-		tree.scroll_to_item(cur_item, true)
+			if two:
+				cur_item.set_custom_color(1, Palette.c("core0"))
+				cur_item.set_tooltip_text(1, "Core 0 is here")
+		if cur1_item != null:
+			if cur1_item == cur_item:
+				cur_item.set_text(1, "▶▶" + Backend.addr(addr))
+				cur_item.set_tooltip_text(1, "Both cores are here")
+			else:
+				var bg := Palette.c("core1")
+				bg.a = 0.2
+				for c in COLUMNS.size():
+					cur1_item.set_custom_bg_color(c, bg)
+				cur1_item.set_text(1, "▶" + Backend.addr(addr1))
+				cur1_item.set_custom_color(1, Palette.c("core1"))
+				cur1_item.set_tooltip_text(1, "Core 1 is here")
+	# Follow PC follows the core whose tab is picked (core 1 in its boot ROM has no row)
+	var follow_item: TreeItem = cur1_item if int(st.get("view_core", 0)) == 1 and cur1_item != null else cur_item
+	if follow_item != null and follow.button_pressed:
+		tree.scroll_to_item(follow_item, true)
 	_show_mem_hint(st)
 	btn_main.visible = Level.at_least(2) and st.get("at_boot", false) and not st.get("running", false)
 	_update_memory(st)
+
+
+## The listing row for `a`: inside the closed OS fold, the fold itself.
+func _marked_row(a: int) -> TreeItem:
+	var it: TreeItem = items.get(a)
+	if it != null and it.get_parent() == os_item and os_item.collapsed:
+		it = os_item
+	return it
 
 
 ## Point to the Memory tab when the last step read or wrote memory.
@@ -292,3 +351,5 @@ func _show_mem_hint(st: Dictionary) -> void:
 func _update_memory(st: Dictionary) -> void:
 	if mem_view.is_visible_in_tree():
 		mem_view.update_state(st)
+	if sio_view.is_visible_in_tree():
+		sio_view.update_state(st)

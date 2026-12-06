@@ -1,7 +1,7 @@
 @ Title: Bytes and words
 @ About: Reads a word of memory as bytes and halfwords, and shows zero and sign extension.
 @ Level: 2
-@ Chapter: 8 (also 6, 2)
+@ Topics: Loads and stores; Memory and addresses; Hex, binary and ASCII
 @ What to watch
 @   Every byte of memory has its own address. A word is 4 bytes, stored
 @   lowest byte first (little-endian): 0x12345678 is 78 56 34 12. Open the

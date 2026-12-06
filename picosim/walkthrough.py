@@ -21,6 +21,8 @@ from .loader import load_program, LoadError
 from .cpu import SimulatorError, svc_write_data
 from .memmap import is_memory
 
+RUN_SHARED_MAX = 10_000_000   # as server.RUN_SHARED_MAX: both cores' instructions for one core-0 step
+
 REG_NAMES = ['R0', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10',
              'R11', 'R12', 'SP', 'LR', 'PC']
 DEFAULT_LIMIT = 200
@@ -95,12 +97,26 @@ def _has(info, name):
     return name in info['signals']
 
 
-def _encoding(pc, cycles):
+def _encoding(pc, cycles, core=None):
     """The fields of the instruction the cycles ran, from IR and IR2 as
-    they were after its last cycle (picosim/encoding.py)."""
+    they were after its last cycle (picosim/encoding.py).  When core 0 ran
+    more instructions inside the other core's LDM/STM/PUSH/POP ('also'), IR
+    holds the last of those, so the halfwords are read from memory at pc."""
     from . import encoding
+    if cycles[-1].get('also') and core is not None:
+        return encoding.split(core.read16(pc), core.read16(pc + 2), pc)
     dp = cycles[-1]['post']['datapath']
     return encoding.split(dp['IR'], dp['IR2'], pc)
+
+
+def _also_note(n):
+    """Said on a row after which core 0 had run more than its one instruction
+    (cpu._interleave: they ran whole, between core 1's bus accesses)."""
+    what = "its next instruction" if n == 1 else f"its next {n} instructions"
+    return (f" Core 1 was in the middle of a multi-word load or store (LDM, STM, PUSH or POP), and "
+            f"core 0 also ran {what} in between its bus accesses, because their accesses came first. "
+            f"{'It has' if n == 1 else 'They have'} no row of {'its' if n == 1 else 'their'} own: "
+            f"the values after this row include {'it' if n == 1 else 'them'}.")
 
 
 def _join(items):
@@ -325,7 +341,8 @@ class Walkthrough:
         self.output = ''
         self.stopped = ''
         self.keys = list(keys)          # keys getchar returns, in order (the student's typing)
-        self.core.svc_handler = self._svc
+        for core in self.prog.cpu.cores:  # either core's putchar reaches the output (E7)
+            core.svc_handler = (lambda num, k=core: self._svc(num, k))
 
     @classmethod
     def describer(cls, prog):
@@ -335,8 +352,8 @@ class Walkthrough:
         w.prog = prog
         return w
 
-    def _svc(self, num):
-        c = self.core
+    def _svc(self, num, c=None):
+        c = c or self.core
         if num == 2:
             self.output += chr(c.get_reg(0) & 0xFF)
         elif num == 0:
@@ -380,24 +397,54 @@ class Walkthrough:
                                 "that key; run the program to continue.")
                 return
             pre = _snap(c)
+            steps0 = c.steps
             cycles = []
+            cpu = self.prog.cpu
+            two = cpu.core1_running()     # core 1 follows core 0's steps, as in the live run (E5)
             try:
+                if two:
+                    cpu.before_insn(c)    # its first access may wait for the bus (T5)
                 while True:
+                    steps = c.steps
                     info = c.step_cycle()
+                    if two:
+                        cpu.raise_held()
                     if info['state'] == 'SLEEP':
-                        self.stopped = ("The program sleeps (WFI) waiting for an interrupt that only something "
-                                        "outside can cause (a pin, a key): run it to continue.")
+                        if two:
+                            # asleep while core 1 runs: the shared clock goes on until
+                            # core 0's instruction is done, as the server's Step does
+                            cpu.run_cores(RUN_SHARED_MAX, core0_steps=steps + 1)
+                            if c.steps != steps:
+                                cycles.append({'info': info, 'post': _snap(c) if full else {'datapath': c.datapath}})
+                                break
+                            self.stopped = ("Both cores are asleep, and nothing either of them does will wake "
+                                            "them: run it to see where.") if not cpu.waiting_key else \
+                                ("Next a core calls getchar, which waits for you to type a key: run the "
+                                 "program to continue.")
+                            return
+                        self.stopped = ("The program sleeps (WFI or WFE) waiting for something only outside "
+                                        "the program can cause (a pin, a key): run it to continue.")
                         return
                     cycles.append({'info': info, 'post': _snap(c) if full else {'datapath': c.datapath}})
                     if info['last'] or c.halted:
                         break
+                if two and not c.halted:
+                    c.check_halt()
+                    if not c.halted:
+                        cpu.catch_up()
             except (RuntimeError, SimulatorError) as e:
                 self.stopped = f"The CPU stopped with a fault: {e}"
                 return
             if cycles and cycles[0]['info'].get('exception'):
-                continue                   # an exception entry is not an instruction (the cycle view shows it)
+                # an exception entry is not an instruction, but the live Step runs it as one
+                # step (its own steps count), so it gets a row of its own: the rows stay
+                # in line with Step instruction (pipeline_steps leaves it out)
+                cycles[-1]['entry'] = int(cycles[0]['info']['exception'])
             if not full:
                 cycles[-1]['post'] = _snap(c)
+            cycles[-1]['at'] = steps0                         # the live steps count where this row starts
+            if c.steps - steps0 > 1:
+                cycles[-1]['also'] = c.steps - steps0 - 1     # run inside core 1's LDM/POP (plan §8 T3)
             n += 1
             yield pc, pre, cycles
 
@@ -405,10 +452,18 @@ class Walkthrough:
         """Each instruction as a walkthrough step (see build); compact steps
         are what compact() would make of them, built without the detail."""
         for pc, pre, cycles in self._instructions(not compact):
+            if cycles[-1].get('entry'):
+                yield self._entry_step(pc, pre, cycles, compact)
+                continue
             text = self.prog.asm_map.get(pc, '???')
+            also = cycles[-1].get('also', 0)
             step = {'addr': pc, 'text': text, 'label': self.label(pc),
-                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles), 'cycles': [],
-                    'encoding': _encoding(pc, cycles)}
+                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles)
+                    + (_also_note(also) if also else ''), 'cycles': [],
+                    'encoding': _encoding(pc, cycles, self.core)}
+            step['at'] = cycles[-1]['at']
+            if also:
+                step['also'] = also
             if compact:
                 regs0 = pre['regs']
                 dp0 = pre['datapath']
@@ -426,6 +481,38 @@ class Walkthrough:
                     step['cycles'].append(cy)
             yield step
 
+    def _entry_step(self, pc, pre, cycles, compact):
+        """The row for an exception entry (the cycles before the handler's
+        first instruction): which exception, and what the entry did."""
+        n = cycles[-1]['entry']
+        cls = type(self.core)
+        name, isr = cls.exc_label(n), cls.isr_name(n)
+        nxt = self.prog.asm_map.get(pc, '???').split(None, 1)
+        nxt = ' '.join(w for w in nxt[:1] + [' '.join(nxt[1:])] if w).strip()
+        text = f"{name} exception entry"
+        post = cycles[-1]['post']
+        summary = (f"The {name} exception is taken before {nxt} (at 0x{pc:08X}) runs. The processor pushes "
+                   f"R0-R3, R12, LR, the return address and xPSR onto the stack (8 words, SP = "
+                   f"0x{post['regs'][13]:08X}), puts the EXC_RETURN value 0x{post['regs'][14]:08X} in LR, and "
+                   f"loads the handler's address ({isr}) from the vector table into the PC.")
+        step = {'addr': pc, 'text': text, 'label': self.label(pc), 'summary': summary,
+                'cycles': [], 'encoding': None, 'entry': name, 'at': cycles[-1]['at']}
+        if compact:
+            regs0, dp0 = pre['regs'], pre['datapath']
+            for cy in cycles:
+                info = cy['info']
+                dp1 = cy['post']['datapath']
+                step['cycles'].append({'state': info['state'], 'phase': info['phase'],
+                                       'what': _intro(info, regs0, dp0, dp1)})
+                regs0, dp0 = (cy['post']['regs'] if 'regs' in cy['post'] else regs0), dp1
+        else:
+            prev = pre
+            for cy in cycles:
+                cy.update(self.explain(cy['info'], prev, cy['post'], text))
+                prev = cy['post']
+                step['cycles'].append(cy)
+        return step
+
     def pipeline_steps(self, compact=False):
         """The same run on the RP2040's 2-stage pipeline (see build_pipeline);
         compact steps carry each Execute cycle's name, worked out from the
@@ -442,12 +529,17 @@ class Walkthrough:
         else:
             first = [{'view': pipe.view(-1), 'post': regs()}]
         for pc, pre, cycles in self._instructions(not compact):
+            if cycles[-1].get('entry'):
+                continue                   # the pipeline view has no row for an exception entry
             pipe.sync()
             row = [r for r in pipe.rows if not r['flushed']][-1]
             text = self.prog.asm_map.get(pc, '???')
+            also = cycles[-1].get('also', 0)
             step = {'addr': pc, 'text': text, 'label': self.label(pc),
-                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles),
-                    'row': row['row'], 'flushes': row['refill'] > 0, 'encoding': _encoding(pc, cycles)}
+                    'summary': self.summary(text, pre, cycles[-1]['post'], cycles)
+                    + (_also_note(also) if also else ''),
+                    'row': row['row'], 'flushes': row['refill'] > 0, 'encoding': _encoding(pc, cycles, self.core),
+                    'at': cycles[-1]['at']}
             if compact:
                 views = []
                 for u in range(row['start'], row['start'] + row['cycles']):

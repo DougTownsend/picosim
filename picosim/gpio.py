@@ -604,17 +604,19 @@ class GPIO(MemoryBlock):
 
     # ── the interrupt line ────────────────────────────────────────────────────
     irq = True
+    irq_per_core = True              # IRQ 13 is PROC0_INTS on core 0, PROC1_INTS on core 1
 
-    def irq_lines(self):
-        """IO_IRQ_BANK0 (IRQ 13) while any pin's PROC0_INTS bit is set
-        (core 0's; PROC1_INTS is core 1's line, for Stage 5)."""
-        inte, intf = self._int['proc0']
+    def irq_lines(self, core=0):
+        """IO_IRQ_BANK0 (IRQ 13) while any pin's PROCn_INTS bit is set, n =
+        `core`: each core's NVIC has its own IRQ 13 line."""
+        grp = 'proc1' if core else 'proc0'
+        inte, intf = self._int[grp]
         if not any(inte):
             return 0
         now = self.clock()
         self._advance(now)
         for i in range(NUM_PINS):
-            if self._ints('proc0', i):
+            if self._ints(grp, i):
                 sh = 4 * (i % 8)
                 forced = intf[i // 8] >> sh & inte[i // 8] >> sh & 0xF     # INTF: at once
                 if forced or now >= self._line_at[i]:                    # INTR: GPIO_IRQ_DELAY after the edge
@@ -624,12 +626,13 @@ class GPIO(MemoryBlock):
     def advance(self, now):
         self._advance(now)
 
-    def irq_rise(self, now):
+    def irq_rise(self, now, core=0):
         """Read-only (interrupt-timing-plan step 2b): (the first cycle after
         `now` at which IO_IRQ_BANK0 rises for a change that is latched or
-        still in a pin's history, 1 << 13); (NEVER, 0) if none.  Changes
-        nothing."""
-        inte, intf = self._int['proc0']
+        still in a pin's history, 1 << 13), for core `core`'s line; (NEVER,
+        0) if none.  Changes nothing."""
+        grp = 'proc1' if core else 'proc0'
+        inte, intf = self._int[grp]
         if not any(inte):
             return (1 << 64) - 1, 0
         best = (1 << 64) - 1
@@ -637,7 +640,7 @@ class GPIO(MemoryBlock):
             en = inte[i // 8] >> 4 * (i % 8) & 0xF
             if not en:
                 continue
-            if self._line_at[i] > now and self._ints('proc0', i):
+            if self._line_at[i] > now and self._ints(grp, i):
                 best = min(best, self._line_at[i])
             level = self._irq_in[i]
             for when, _ in self._hist[i]:              # changes not latched yet, in order
@@ -661,10 +664,11 @@ class GPIO(MemoryBlock):
                 if when > now:
                     nxt = min(nxt, when)
                     break
-        if any(self._int['proc0'][0]):
-            for i in range(NUM_PINS):                # a latched edge still on its way to the NVIC
-                if self._line_at[i] > now and self._ints('proc0', i):
-                    nxt = min(nxt, self._line_at[i])
+        for grp in ('proc0', 'proc1'):
+            if any(self._int[grp][0]):
+                for i in range(NUM_PINS):            # a latched edge still on its way to an NVIC
+                    if self._line_at[i] > now and self._ints(grp, i):
+                        nxt = min(nxt, self._line_at[i])
         return nxt
 
     def funcsel(self, pin):

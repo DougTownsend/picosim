@@ -4,7 +4,7 @@ extends Control
 ## and its truth table with the current row lit.  The values come from the
 ## backend's `inside` command (picosim/inside.py); nothing is computed here.
 ##
-## Blocks (as textbook Ch. 3 draws them):
+## Blocks (as the guide's Building blocks page describes them):
 ##   SR2MUX           a 2-to-1 mux: NOT, two ANDs, an OR
 ##   ADDR1MUX, PCMUX  wider muxes: a decoder, one AND per input, an OR
 ##   ADDER            the address adder: one full adder, and the carry chain
@@ -31,6 +31,7 @@ var font: Font
 var mono: Font
 var _row_rects: Array = []      # the truth table's rows as drawn (for clicks)
 var _now_rect := Rect2()        # "Back to now"
+var _topic_rect := Rect2()      # "Building block: …": opens the guide's Building blocks page
 
 
 func _init() -> void:
@@ -44,6 +45,10 @@ func _gui_input(ev: InputEvent) -> void:
 		return
 	if _now_rect.has_point(ev.position):
 		back_to_now.emit()
+		accept_event()
+		return
+	if _topic_rect.has_point(ev.position):
+		get_tree().call_group("guide", "open", "blocks")
 		accept_event()
 		return
 	for i in _row_rects.size():
@@ -82,7 +87,7 @@ func _para(p: Vector2, s: String, fsize: int, col: Color) -> float:
 
 
 ## A wire: 1 is solid and thick, 0 is thin and dashed, so the difference
-## does not rest on colour alone.
+## does not rest on color alone.
 func _wire(pts: PackedVector2Array, v: int) -> void:
 	for i in pts.size() - 1:
 		if v == 1:
@@ -142,6 +147,7 @@ func _draw() -> void:
 		mono = font
 	var fg := _col("text")
 	var dim := _col("muted")
+	_topic_rect = Rect2()
 	if data.is_empty():
 		_text(Vector2(8, 20), "Loading…", 14, dim)
 		return
@@ -178,14 +184,17 @@ func _draw() -> void:
 			y = _draw_bus(y)
 		"regfile":
 			y = _draw_regfile(y)
-	_text(Vector2(8, y + 6), str(data["chapter"]), 11, dim)
+	# the kind of building block, as a link to the guide page about it
+	var topic := str(data.get("topic", "")) + "  (guide ▸)"
+	_text(Vector2(8, y + 6), topic, 11, _col("accent"))
+	_topic_rect = Rect2(8, y - 6, font.get_string_size(topic, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x, 16)
 	if data.get("table", []).size() > 0:
 		_text(Vector2(8, y + 22), "Click any row of the table: what would the gates do with those inputs?", 11, dim)
 		y += 16
 	custom_minimum_size.y = y + 16
 
 
-## The what-if banner: in words, not colour alone.  Returns the y below it.
+## The what-if banner: in words, not color alone.  Returns the y below it.
 func _banner(y: float) -> float:
 	var w := maxf(size.x - 16.0, 200.0)
 	var note := str(data.get("what_if_note", ""))
@@ -655,10 +664,10 @@ func _draw_alu(y0: float) -> float:
 					"V = carry into bit 31 XOR carry out of bit 31 = %d XOR %d = %d" % [int(cs[31]), int(cs[32]), int(gf["V"])]]:
 				_text(Vector2(8, fy + 12), line, 12, fg, mono)
 				fy += 16
-			# the textbook's form of V (Ch. 3): same answer, from the sign bits
-			var vt: Dictionary = data.get("v_textbook", {})
+			# V from the sign bits: the same answer another way
+			var vt: Dictionary = data.get("v_signs", {})
 			if not vt.is_empty():
-				fy += _para(Vector2(8, fy + 4), "Textbook form: V = NOT(a31 XOR b'31) AND (a31 XOR result31) = NOT(%d XOR %d) AND (%d XOR %d) = %d. Both forms always agree: two numbers of the same sign gave a result of the other sign." % [
+				fy += _para(Vector2(8, fy + 4), "From the sign bits: V = NOT(a31 XOR b'31) AND (a31 XOR result31) = NOT(%d XOR %d) AND (%d XOR %d) = %d. Both forms always agree: two numbers of the same sign gave a result of the other sign." % [
 					int(vt["a31"]), int(vt["b31"]), int(vt["a31"]), int(vt["r31"]), int(vt["v"])], 12, fg) + 4
 			var rows := []
 			for r in data["table"]:
@@ -702,7 +711,7 @@ func _draw_alu(y0: float) -> float:
 		_:
 			var ut := str(data.get("unit_text", ""))
 			if ut == "":
-				ut = "%s uses %s. The textbook draws it as one block, not as gates, so picosim does too: its result is %s." % [
+				ut = "%s uses %s. picosim draws it as one block, not as gates: its result is %s." % [
 					data["op"], data["unit_name"], Backend.hex32(data["out"])]
 			return top + _para(Vector2(8, top + 12), ut, 12, fg) + 8
 	return top

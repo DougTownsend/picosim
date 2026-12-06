@@ -24,7 +24,7 @@ const W := 1000.0
 const H := 640.0
 const BUS_Y := 290.0
 
-## Drawing colours: each comes from this palette key (see _load_colors).
+## Drawing colors: each comes from this palette key (see _load_colors).
 const COLOR_KEYS := {
 	"C_BG": "surface", "C_BOX": "box", "C_BOX_ACTIVE": "box_active", "C_EDGE": "edge",
 	"C_EDGE_ACTIVE": "accent", "C_WIRE": "wire", "C_WIRE_ACTIVE": "accent", "C_TEXT": "text",
@@ -173,7 +173,7 @@ const ORIENT := {"inc": "right", "marinc": "left"}
 
 ## Tri-state buffers onto the bus: id → [wire it sits on, control signal,
 ## component that feeds it, side its control input enters (-1 left, +1 right)].
-## Students see each one by its control signal's name (GatePC …), as in the textbook.
+## Students see each one by its control signal's name (GatePC …), as the guide does.
 const GATES := {
 	"gatePC": ["pc_bus", "GatePC", "pc", -1],
 	"gateAdder": ["adder_bus", "GateADDR", "adder", 1],
@@ -316,7 +316,7 @@ func _build_card() -> void:
 	inside_toggle.text = "Inside: show the gates ▸"
 	inside_toggle.toggle_mode = true
 	inside_toggle.focus_mode = Control.FOCUS_NONE
-	inside_toggle.tooltip_text = "What this block is made of: its gates for one bit, with this cycle's values, and its truth table (textbook Chapter 3)"
+	inside_toggle.tooltip_text = "What this block is made of: its gates for one bit, with this cycle's values, and its truth table (the guide's Building blocks page explains each kind)"
 	inside_toggle.toggled.connect(_on_inside_toggled)
 	v.add_child(inside_toggle)
 	inside_bits = HBoxContainer.new()
@@ -383,6 +383,8 @@ func _ask_inside(bit: int, what_if := false) -> void:
 	if not inside_view.visible:
 		return
 	var m := {"block": selected_id}
+	if int(st.get("view_core", 0)) == 1:   # the core tab shown (main.gd's _view_state)
+		m["core"] = 1
 	if bit >= 0:
 		m["bit"] = bit
 	if _what_if >= 0:
@@ -444,6 +446,8 @@ func _live_status(id: String) -> String:
 	var sig: String = GATES[id][1]
 	var head := Palette.hex("accent")
 	var t := "\n\n[color=%s][b]This cycle[/b][/color]\n" % head
+	if int(st.get("view_core", 0)) == 1:
+		return t + "Core 1 has no cycle-by-cycle view: it runs whole instructions. The Core 0 tab shows each cycle."
 	if cycle.is_empty():
 		return t + "No cycle has run yet. Press Step cycle (F11)."
 	var src: String = BOXES[GATES[id][2]][4]
@@ -577,9 +581,12 @@ func _process(delta: float) -> void:
 
 
 func update_state(s: Dictionary) -> void:
+	var tab_changed: bool = int(s.get("view_core", 0)) != int(st.get("view_core", 0))
 	st = s
 	if not s.get("loaded", false):
 		return
+	if tab_changed and selected_id != "":
+		select_component(selected_id)   # its "This cycle" and Inside follow the core tab
 	# The cycle panel announces a cycle before this state arrives, so plan
 	# again with it (without restarting the animation).
 	if not cycle.is_empty():
@@ -1184,7 +1191,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 			if op == "":
 				_text(r.position + Vector2(0, 30) * _scale, "ALU", 13, title_col, null, bw)
 			else:
-				# "ALU" in the title colour, the operation in yellow, centred as one line
+				# "ALU" in the title color, the operation in yellow, centred as one line
 				var fs := _fs(13)
 				var w1 := font.get_string_size("ALU  ", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				var w2 := mono.get_string_size(op, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x

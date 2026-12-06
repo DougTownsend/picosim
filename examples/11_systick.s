@@ -1,7 +1,7 @@
 @ Title: SysTick interrupts
 @ About: The SysTick timer interrupts the program every millisecond; its handler counts the ticks while main sleeps.
 @ Level: 3
-@ Chapter: 13 (also 12)
+@ Topics: Interrupts, timers and UART
 @ What to watch
 @   SysTick counts the processor's clock down from RVR to 0, over and over.
 @   With TICKINT set, reaching 0 makes the SysTick exception (number 15)

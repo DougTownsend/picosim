@@ -27,6 +27,6 @@ picosim = "picosim.sim:main"
 packages = ["picosim", "picosim.hwtest", "picosim.discover", "picosim.discover.cases"]
 
 [tool.setuptools.package-data]
-picosim = ["*.s", "*.ld", "*.c", "CMakeLists.txt"]
+picosim = ["*.s", "*.ld", "*.c", "CMakeLists.txt", "include/*.h"]
 "picosim.hwtest" = ["*.s", "*.ld"]
 "picosim.discover" = ["*.s", "fw/*.s"]

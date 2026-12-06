@@ -14,7 +14,8 @@ As on the chip:
     to USB, not UART);
   * a character leaves only while UARTEN and TXE are set and GP0 is set to
     the UART function; otherwise it waits in the 32-entry TX FIFO (measured
-    depth) or, with GP0 elsewhere, goes nowhere;
+    depth, LCR_H.FEN set; with FEN = 0, the reset value, the PL011 holds one
+    character) or, with GP0 elsewhere, goes nowhere;
   * UARTFR: TXFE, TXFF, RXFE, RXFF, BUSY.  Sending a character takes 10 bit
     times (start, 8 data, stop) of 16 x (IBRD + FBRD/64) clk_peri cycles
     (125 MHz), during which BUSY is set (measured flag sequence 0x98 -> 0x80);
@@ -25,7 +26,7 @@ As on the chip:
 
 from collections import deque
 
-from .memory import MemoryBlock
+from .memory import MemoryBlock, replicate
 
 UART0_BASE = 0x40034000
 RESETS_UART0 = 1 << 22
@@ -87,6 +88,12 @@ class Uart(MemoryBlock):
         div = self.ibrd + self.fbrd / 64
         return max(1, round(10 * 16 * div)) if div else 160
 
+    def depth(self):
+        """Characters the transmit side holds: the 32-entry FIFO with
+        LCR_H.FEN set, else the PL011's single holding register (FEN = 0 at
+        reset)."""
+        return FIFO if self.lcr_h & 0x10 else 1
+
     def _on(self):
         return (self.cr & CR_UARTEN) and (self.cr & CR_TXE)
 
@@ -143,7 +150,7 @@ class Uart(MemoryBlock):
             f |= FR_BUSY
         if not self.tx:
             f |= FR_TXFE
-        if len(self.tx) >= FIFO:
+        if len(self.tx) >= self.depth():
             f |= FR_TXFF
         if not self._rx_waiting():
             f |= FR_RXFE
@@ -183,7 +190,7 @@ class Uart(MemoryBlock):
             old = self.read32(UART0_BASE + off)
             val = (old ^ val, old | val, old & ~val & 0xFFFFFFFF)[alias - 1]
         if off == 0x000:
-            if len(self.tx) < FIFO:
+            if len(self.tx) < self.depth():
                 now = self.clock()
                 if not self.tx and self.tx_done < now:
                     self.tx_done = now
@@ -196,7 +203,10 @@ class Uart(MemoryBlock):
         elif off == 0x02C:
             self.lcr_h = val & 0xFF
         elif off == 0x030:
+            was_on = self._on()
             self.cr = val & 0xFF87
+            if not was_on and self._on():        # sending starts now, not at a stale end time
+                self.tx_done = max(self.tx_done, self.clock())
             self.advance()
         elif off == 0x034:
             self.ifls = val & 0x3F
@@ -204,7 +214,7 @@ class Uart(MemoryBlock):
             self.imsc = val & 0x7FF
 
     def write16(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFFFF) << (8 * (addr & 2)))
+        self.write32(addr & ~3, replicate(val, 2))   # datasheet 2.1.4: every byte lane
 
     def write8(self, addr, val):
-        self.write32(addr & ~3, (val & 0xFF) << (8 * (addr & 3)))
+        self.write32(addr & ~3, replicate(val, 1))

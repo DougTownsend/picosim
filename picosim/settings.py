@@ -90,10 +90,13 @@ def declared(path):
 
 
 def chosen(path):
-    """{name: value} the student has changed for *path* (only declared names)."""
-    names = {s['name'] for s in declared(path)}
+    """{name: value} the student has changed for *path*: only declared names,
+    and for a setting with choices only a value still among them (an edit
+    to the program may have taken the stored one away)."""
+    allowed = {s['name']: {_int_or_none(c['value']) for c in s['choices']} for s in declared(path)}
     saved = _load_store().get(os.path.abspath(path), {})
-    return {k: v for k, v in saved.items() if k in names}
+    return {k: v for k, v in saved.items()
+            if k in allowed and (not allowed[k] or _int_or_none(v) in allowed[k])}
 
 
 def describe(path):

@@ -46,6 +46,9 @@ var buf := PackedByteArray()
 var state: Dictionary = {}
 var facts: Dictionary = {}       # from picosim/teaching.py; empty until the server sends them
 var program: Dictionary = {}
+## Which core printed the console text being emitted (0, 1), or -1 (the
+## server did not say: system notes, the Pico, UART).  Stage 5 T6 (E7).
+var console_core := -1
 var load_error: Dictionary = {}   # the last load_error message, kept while the build is stale
 var online := false
 var _server_pid := -1
@@ -145,6 +148,8 @@ func _handle(msg: Variant) -> void:
 			load_error = {}
 			program_loaded.emit(msg)
 		"console":
+			var core = msg.get("core")
+			console_core = int(core) if core != null else -1
 			console_output.emit(msg["text"], msg["source"])
 		"console_reset":
 			console_reset.emit(msg.get("note", ""), msg.get("text", ""))
@@ -205,7 +210,7 @@ static func set_text(c: Control, s: String) -> void:
 		c.text = s
 
 
-## Override a theme colour only when it differs (an override change makes the
+## Override a theme color only when it differs (an override change makes the
 ## control and its container lay themselves out again).
 static func set_color(c: Control, item: StringName, col: Color) -> void:
 	if not c.has_theme_color_override(item) or c.get_theme_color(item) != col:

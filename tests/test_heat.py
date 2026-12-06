@@ -75,7 +75,7 @@ class ExactnessTest(unittest.TestCase):
     def test_branch_paths_differ(self):
         u = heat.encoding_usage(0xD1F8)            # bne loop
         self.assertIn('PC:w', sum(u['taken'], ()))
-        # Ch. 7: an untaken branch also loads the PC, from the incrementer with PCINC=+0;
+        # the teaching datapath: an untaken branch also loads the PC, from the incrementer with PCINC=+0;
         # a taken one loads it from the address adder and leaves the incrementer alone
         self.assertIn('PC:w', sum(u['not_taken'][3:], ()))
         self.assertIn('inc', sum(u['not_taken'][3:], ()))

@@ -162,6 +162,13 @@ class Lockstep:
 
     def run(self):
         src = self.effective = effective(self.source)
+        from .dual import uses_core1
+        if uses_core1(src):
+            raise TestError(f"{self.name} starts core 1, so it cannot be traced step by step: "
+                            "Testing runs it as a dual-core test instead, comparing the final "
+                            "state of both cores (picosim.hwtest.dual).")
+        if hasattr(self.target, 'use_cores'):
+            self.target.use_cores(1)
         sim = self.sim = SimSide(src, self.input_text)
         handlers = handler_names(sim.prog)
         if handlers:

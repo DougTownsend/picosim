@@ -1,12 +1,12 @@
 @ Title: Tour the datapath
 @ About: Runs one of each kind of instruction, so you can follow each one cycle by cycle on the CPU diagram.
 @ Level: 3
-@ Chapter: 7 (also 11, 10)
+@ Topics: Cycle by cycle; Datapath diagram; Other instructions
 @ What to watch
 @   Show the CPU diagram and press Step cycle (C or F11) to run one clock
 @   cycle at a time. The comment on each line below names the FSM states
-@   that instruction runs, numbered from 0 as in the tables of textbook
-@   Chapter 7. Every 16-bit instruction starts the same way: cycles 0-2
+@   that instruction runs, numbered from 0 as in the cycle inspector
+@   and the guide. Every 16-bit instruction starts the same way: cycles 0-2
 @   fetch it (FETCH_ADDR, FETCH_MEMORY, FETCH_IR) and cycle 3 is DECODE.
 @   The 32-bit BL fetches its second half in cycles 3-5, so it decodes in
 @   cycle 6. Check each one in the cycle inspector, and watch which

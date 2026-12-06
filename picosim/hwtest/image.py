@@ -40,7 +40,7 @@ BENCH_TABLE = 0x2001E000      # chip address of os_hw.s's SysTick table
 BENCH_MAX = 250
 DATA_LIMIT = BENCH_TABLE      # the program's .data and .bss must end below this
 STACK_KEEP = 0x4000           # the top 16 KiB of SRAM (the stack) is cleared and compared
-OS_CALLS = ('putchar', 'getchar', 'bench_start', 'bench_stop')
+OS_CALLS = ('putchar', 'getchar', 'bench_start', 'bench_stop', 'isr_unhandled', 'launch_core1')
 OFFSET = CODE_OFF             # (older name)
 
 

@@ -7,7 +7,7 @@ tail-chain 11, a store that pends acts 2 cycles later, SysTick is taken 15
 cycles after its count reaches 0, SVC with PRIMASK set escalates.
 
 Every program also runs clock cycle by clock cycle (step_cycle, the
-textbook machine at Levels 3-4), which must leave exactly the same state at
+teaching datapath at Levels 3-4), which must leave exactly the same state at
 every step as step() does.
 """
 
@@ -527,6 +527,7 @@ class SleepTest(unittest.TestCase):
         self.assertTrue(c.sleeping)
         self.assertFalse(c.halted)
         bus = prog.cpu.bus
+        bus.lines_cb = None                       # the line is set by hand here, not by a peripheral
         bus.set_irq(13, True)
         self.assertTrue(c.wake())
         c.step()                                  # the entry
@@ -553,3 +554,32 @@ class ChipFactsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class WalkthroughEntryRowTest(unittest.TestCase):
+    """An exception entry is one live Step (it has its own steps count), so
+    the walkthrough gives it a row: the rows stay in line with Step
+    instruction after an interrupt (the panel said the run had "gone a
+    different way" after every SysTick)."""
+
+    def test_rows_match_live_steps(self):
+        import json
+        from picosim import walkthrough
+        from picosim.server import Server
+        ex = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'examples')
+        for name in ('11_systick.s', '12_timer_blink.s'):
+            with self.subTest(name):
+                s = Server(0)
+                s.sock.close()
+                s.send = lambda m: None
+                s.dispatch(json.dumps({'cmd': 'load', 'path': os.path.join(ex, name)}))
+                w, gen = walkthrough.compact_steps(s.prog, False, 400, [])
+                steps = list(gen)
+                entries = [st for st in steps if st.get('entry')]
+                self.assertTrue(entries)
+                self.assertIn('exception entry', entries[0]['text'])
+                for i, st in enumerate(steps):
+                    c = s.core
+                    self.assertEqual(c.steps, i, f"step {i}")
+                    self.assertEqual(c.insn_addr if c.in_insn else c.pc, st['addr'], f"step {i}")
+                    s.dispatch(json.dumps({'cmd': 'step_insn'}))

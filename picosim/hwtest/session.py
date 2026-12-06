@@ -32,6 +32,7 @@ import time
 from . import provenance
 from . import suite
 from .bench import Bench
+from .dual import DualRun, uses_core1
 from .lockstep import Lockstep, TestError, fmt_flags
 from .rsp import RSPError
 from .target import Target, TargetError, find_openocd, log_dir
@@ -181,7 +182,10 @@ class Session:
                 self.q.put({'type': 'hw', 'event': 'summary', 'path': path, 'summary': data})
         for attempt in (1, 2):
             try:
-                if kind == 'bench':
+                if uses_core1(path):
+                    # two cores: one full-speed run, the final state compared (E8)
+                    DualRun(self.target, path, inp, emit, self.stop_flag, info['title']).run()
+                elif kind == 'bench':
                     Bench(self.target, path, inp, emit, self.stop_flag, info['title']).run()
                 else:
                     Lockstep(self.target, path, inp, max_steps, stop_on_diff, emit,
