@@ -2,6 +2,7 @@
 labels in the listing, readable load errors, auto-reload, Step over and the
 level-1 option that hides the built-in OS, and Step back."""
 
+import json
 import os
 import re
 import shutil
@@ -880,9 +881,19 @@ class StreamedWalkthroughTest(unittest.TestCase):
                 self.assertEqual(first[0]['start'], 0)
                 self.assertFalse(first[0]['done'])
                 pages = self.collect(s, kind, 7)
-            steps = [st for p in pages for st in p['steps']]
             self.assertEqual([p['start'] for p in pages], [sum(len(q['steps']) for q in pages[:i]) for i in range(len(pages))])
+            # each encoding comes once, by id (review panel E7); put back as walk_panel.gd does
+            sent = len(json.dumps(pages))
+            table, steps = {}, []
+            for p in pages:
+                self.assertFalse(set(p['encodings']) & set(table))       # never sent twice
+                table.update(p['encodings'])
+                for st in p['steps']:
+                    st = dict(st)
+                    st['encoding'] = table.get(st.pop('enc', None))
+                    steps.append(st)
             self.assertEqual(steps, whole['steps'])
+            self.assertLess(sent, 0.8 * len(json.dumps(whole['steps'])))
             self.assertEqual(pages[-1]['stopped'], whole['stopped'])
             self.assertEqual(len(steps), 500)
 

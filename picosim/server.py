@@ -208,6 +208,21 @@ def heat_model_name(model):
     return MACHINE_NAMES['m0plus' if model == 'm0plus' else 'multicycle']
 
 
+def changed_bytes(before, after, base=0, block=256):
+    """{base + i} for every i where the byte strings differ (same length).
+    Compares whole blocks first and looks byte by byte only inside the
+    blocks that differ: SRAM is 264 KB, so a plain loop took ~13 ms per
+    Step back (review panel E5)."""
+    if before == after:
+        return set()
+    out = set()
+    for a in range(0, len(after), block):
+        x, y = before[a:a + block], after[a:a + block]
+        if x != y:
+            out.update(base + a + i for i in range(len(y)) if x[i] != y[i])
+    return out
+
+
 class Server:
     def __init__(self, port, token=None):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -215,6 +230,7 @@ class Server:
         self.sock.bind(('127.0.0.1', port))
         self.sock.listen(4)
         self.port = self.sock.getsockname()[1]
+        self._pins_sent = None       # the GPIO list in the last state sent (_send_state_now)
         # the secret the GUI must send first (module docstring); made here
         # unless the launcher made one
         self.token = token or secrets.token_hex(32)
@@ -636,7 +652,6 @@ class Server:
             'hexview': {'addr': hx_addr, 'data': self.mem_hex(hx_addr, hx_len)},
             'stack': self.stack_view(),
             'mem_access': [] if self.running else self.mem_accesses(),
-            'gpio': pins,
             'gpio_changed': gpio_changed,
             'gpio_source': 'board' if self.board_live() else 'sim',
             'mode': self.mode,
@@ -648,7 +663,12 @@ class Server:
             'exceptions': self.exception_view(),
             'sleeping': c.sleeping,
             'dual': self.dual_view(),
+            # the 30 pins only when they differ from the last state sent: up
+            # to 30 states a second, and the list was a third of each (review
+            # panel E6).  The GUI keeps the last list it got (backend.gd).
+            **({} if pins == self._pins_sent else {'gpio': pins}),
         })
+        self._pins_sent = pins
 
     def exception_view(self):
         """Mode, pending/active exceptions, SysTick, TIMER and the stack
@@ -1724,8 +1744,7 @@ class Server:
         self.changed = {REG_NAMES[i] for i in range(16) if nc.regs[i] != before_regs[i]}
         self.changed |= {f for f in 'NZCV' if getattr(nc, f) != before_flags[f]}
         after = nc.get_memory()             # SRAM: what a program can change
-        self.mem_changed = {SRAM_BASE + i for i in range(len(after)) if after[i] != before_mem[i]} \
-            if after != before_mem else set()
+        self.mem_changed = changed_bytes(before_mem, after, SRAM_BASE)
         self._console_out, self._console_n = [], 0         # replaced by the reset below
         shown = printed if len(printed) <= CONSOLE_RESEND else \
             f"[… {len(printed) - CONSOLE_RESEND:,} earlier characters not shown …]\n" + printed[-CONSOLE_RESEND:]
@@ -2277,11 +2296,34 @@ class Server:
         ready = len(steps) - job['sent']
         if done or (job['sent'] == 0 and ready >= WALK_FIRST) or ready >= WALK_PAGE:
             w = job['w']
-            self.send(dict(job['head'], steps=steps[job['sent']:], start=job['sent'], done=done, compact=True,
+            page, encs = self._enc_table(steps[job['sent']:], job.setdefault('encs', {}))
+            self.send(dict(job['head'], steps=page, encodings=encs, start=job['sent'], done=done, compact=True,
                            stopped=w.stopped if done else '', output=w.output if done else ''))
             job['sent'] = len(steps)
         if done:
             self.walk_job = None
+
+    @staticmethod
+    def _enc_table(steps, seen):
+        """A streamed page with each step's encoding sent once (review panel
+        E7: a loop's rows repeat the same few, and they were a third of the
+        bytes).  Each step gets 'enc', an id, in place of 'encoding'; the
+        returned {id: encoding} holds the ones no earlier page of this
+        walkthrough sent (`seen`: canonical JSON → id, kept across pages).
+        Ids are by value, not address, so code that changes still shows
+        what ran.  walk_panel.gd puts 'encoding' back as each page arrives."""
+        page, new = [], {}
+        for st in steps:
+            st = dict(st)
+            enc = st.pop('encoding', None)
+            if enc is not None:
+                k = json.dumps(enc, sort_keys=True)
+                if k not in seen:
+                    seen[k] = str(len(seen))
+                    new[seen[k]] = enc
+                st['enc'] = seen[k]
+            page.append(st)
+        return page, new
 
     # ── the C view: a .c program's C next to the compiler's instructions ─────
 

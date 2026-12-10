@@ -145,9 +145,35 @@ def build_core1_rom_elf(verbose=False):
 def _has_lines(elf_path):
     from .sim import source_lines
     try:
-        return bool(source_lines(elf_path, 'os.s'))
+        return bool(_cached(source_lines, elf_path, 'os.s'))
     except Exception:
         return False
+
+
+# The OS and core 1 ROM ELFs do not change while a process runs (their paths
+# carry a digest of their sources), yet every load parsed them again: about a
+# third of a load (review panel E8).  Results are kept per (function, file,
+# size, mtime, args); callers get a shallow copy, so a change they make to a
+# returned dict or Image does not reach the next load.
+_ELF_CACHE = {}
+
+
+def _cached(fn, path, *args):
+    st = os.stat(path)
+    key = (fn.__name__, os.path.abspath(path), st.st_size, st.st_mtime_ns, args)
+    if key not in _ELF_CACHE:
+        _ELF_CACHE[key] = fn(path, *args)
+    return _copy(_ELF_CACHE[key])
+
+
+def _copy(v):
+    if isinstance(v, tuple):
+        return tuple(_copy(x) for x in v)
+    if isinstance(v, dict):
+        return dict(v)
+    if isinstance(v, Image):
+        return v.copy()
+    return v
 
 
 def _source_map(elf_path, s_path):
@@ -254,7 +280,7 @@ def load_program(path, trace=False, verbose=False, include_dir=None, opt=None):
         input_file = elf_out
 
     try:
-        os_memory, os_entry, os_asm, os_syms = load_elf(os_elf_path)
+        os_memory, os_entry, os_asm, os_syms = _cached(load_elf, os_elf_path)
     except (SimulatorError, FileNotFoundError) as e:
         raise LoadError(f"loading OS ELF: {e}")
     try:
@@ -284,13 +310,13 @@ def load_program(path, trace=False, verbose=False, include_dir=None, opt=None):
     memory[MAIN_PTR:MAIN_PTR + 4] = struct.pack('<I', user_entry | 1)
 
     # The vector table, in ROM where VTOR points after reset
-    os_names = elf_names(os_elf_path)
+    os_names = _cached(elf_names, os_elf_path)
     notes = build_vector_table(memory, os_entry, os_names.get('isr_unhandled', os_entry) | 1,
                                elf_isr_symbols(input_file))
 
     # Core 1's wait loop, in ROM after the vector table (Stage 5 T2)
     try:
-        c1_memory, _, c1_asm, c1_syms = load_elf(build_core1_rom_elf(verbose))
+        c1_memory, _, c1_asm, c1_syms = _cached(load_elf, build_core1_rom_elf(verbose))
     except (SimulatorError, FileNotFoundError) as e:
         raise LoadError(f"loading core 1's ROM loop: {e}")
     c1_bytes = bytes(c1_memory.rom[CORE1_BOOT:CORE1_BOOT + 0x100])
@@ -317,7 +343,7 @@ def load_program(path, trace=False, verbose=False, include_dir=None, opt=None):
     label_map = {name: addr for addr, name in sym_map.items() if addr in asm_map}
     label_map.update({name: addr for name, addr in names.items() if addr in asm_map})
 
-    source = _source_map(os_elf_path, os.path.join(_script_dir(), 'os.s'))
+    source = _cached(_source_map, os_elf_path, os.path.join(_script_dir(), 'os.s'))
     if s_source and compiler is not None:
         source.update(_c_source_map(input_file, s_source, user_asm))
     elif s_source:

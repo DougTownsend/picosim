@@ -631,7 +631,9 @@ func _draw_alu(y0: float) -> float:
 		if fl.has(k):
 			flag_txt += "%s=%d " % [k, int(fl[k])]
 	var top := _values(y0, ["ALUK = %s" % data["op"],
-		"a = %s (from the %s)   b = %s" % [Backend.hex32(vals[0]), str(data.get("a_from", "ALU A input register")), Backend.hex32(vals[1])],
+		# one value a line: the card is narrow, and a line in this font does not wrap
+		"a = %s (from the %s)" % [Backend.hex32(vals[0]), str(data.get("a_from", "ALU A input register"))],
+		"b = %s" % Backend.hex32(vals[1]),
 		"result = %s   flags it makes: %s" % [Backend.hex32(data["out"]), flag_txt if flag_txt != "" else "none"]])
 	# input a's select (decoded from ALUK=PASS and SR1, no signal of its own)
 	if str(data.get("a_select", "")) != "":

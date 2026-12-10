@@ -364,6 +364,28 @@ func _show_inside_controls() -> void:
 	inside_toggle.text = "Inside: hide the gates ▾" if on else "Inside: show the gates ▸"
 	# keep the card's own title and summary visible above the gates
 	card_text.custom_minimum_size.y = 110.0 * text_scale if on else 0.0
+	if on:
+		_fit_card_text.call_deferred()
+
+
+## With the gates shown, the card's text gets about 110 px: cut where a line
+## ends, so no line shows half hidden under the Inside button (the rest
+## scrolls).  After layout, when the text's line positions are known.
+func _fit_card_text() -> void:
+	if not inside_view.visible:
+		return
+	var cap := 110.0 * text_scale
+	var full := float(card_text.get_content_height())
+	if full <= cap:
+		card_text.custom_minimum_size.y = full
+		return
+	var best := 0.0
+	for i in range(1, card_text.get_line_count()):
+		var off := float(card_text.get_line_offset(i))
+		if off > cap:
+			break
+		best = off
+	card_text.custom_minimum_size.y = best if best > 0.0 else cap
 
 
 func _on_inside_toggled(_on: bool) -> void:

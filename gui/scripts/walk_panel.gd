@@ -45,6 +45,7 @@ var body: VBoxContainer
 var is_open := true
 
 var _wt: Dictionary = {}              # the compact walkthrough message
+var _encs: Dictionary = {}            # id → encoding, from the pages of _wt so far (server _enc_table)
 var _want := ""                       # what the walkthrough on hand was asked for (path|machine|keys)
 var _waiting := false
 var _req := 0                         # the walkthrough asked for last; older pages are dropped
@@ -244,6 +245,14 @@ func _on_walkthrough(data: Dictionary) -> void:
 	if data.get("req") != null and int(data["req"]) != _req:
 		return                      # a page of a walkthrough no longer wanted
 	_waiting = false
+	# a streamed page sends each distinct encoding once ("encodings", by id)
+	# and each step its id ("enc"): put the encoding back on the step
+	if int(data.get("start", 0)) == 0:
+		_encs = {}
+	_encs.merge(data.get("encodings", {}))
+	for st in data.get("steps", []):
+		if st.has("enc"):
+			st["encoding"] = _encs.get(str(st["enc"]))
 	if int(data.get("start", 0)) == 0:
 		_wt = data
 		_build_tree()
@@ -459,7 +468,9 @@ static func _tidy(insn: String) -> String:
 	var sp := insn.find(" ")
 	if sp < 0:
 		return insn
-	return insn.substr(0, sp).rpad(6) + insn.substr(sp).strip_edges()
+	# a space after a first word that fills the column ("SysTick exception entry")
+	var m := insn.substr(0, sp)
+	return (m.rpad(6) if m.length() < 6 else m + " ") + insn.substr(sp).strip_edges()
 
 
 static func _esc(s: String) -> String:

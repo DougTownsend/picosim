@@ -162,10 +162,10 @@ func _ready() -> void:
 	Backend.serial_ports_listed.connect(_on_ports)
 	Backend.flash_finished.connect(_on_flash_done)
 	Backend.machine_waiting.connect(_on_machine_wait)
-	Backend.connected.connect(func():
-		_set_status("Connected to simulator", false)
-		_send_options())
+	Backend.connected.connect(_on_backend_connected)
+	Backend.state_changed.connect(_restart_note_shown)
 	Backend.disconnected.connect(func(): _set_status("Simulator backend disconnected", true))
+	Backend.restarting.connect(func(_left): _set_status("Simulator backend stopped: starting a new one…", true))
 	_set_status("Connecting to simulator…", false)
 	Palette.changed.connect(_on_palette)
 	Level.changed.connect(_on_level_changed)
@@ -1261,6 +1261,36 @@ func _step_cycle() -> void:
 
 ## Level 1 hides the built-in OS: programs start at main and a call into the
 ## OS (bl putchar) is one step.  From level 2 every instruction is shown.
+## Said in the console once the program is loaded again after a restart
+## (after the load's own console reset, so it stays).
+var _restart_note := ""
+
+
+func _restart_note_shown(st: Dictionary) -> void:
+	if _restart_note != "" and st.get("loaded", false) and str(st.get("path", "")) == str(Backend.program.get("path", "")):
+		console_panel.append_system(_restart_note)
+		_restart_note = ""
+
+
+func _on_backend_connected() -> void:
+	_send_options()
+	if not Backend.restarted:
+		_set_status("Connected to simulator", false)
+		return
+	# a new server replaced one that stopped: load the program that was open
+	# again (its run starts over: the old machine's state went with the server)
+	Backend.restarted = false
+	var path := str(Backend.program.get("path", ""))
+	_set_status("Simulator backend restarted", true)
+	_restart_note = "[the simulator backend stopped, so a new one was started%s]\n" % (
+		": %s was loaded again from the start; values you changed by hand and the run so far are lost" % path.get_file() if path != "" else "")
+	if path != "":
+		Backend.send("load", {"path": path})
+	else:
+		console_panel.append_system(_restart_note)
+		_restart_note = ""
+
+
 func _send_options() -> void:
 	if Backend.online:
 		var hide := Level.current == 1

@@ -13,6 +13,8 @@ extends Node
 
 signal connected
 signal disconnected
+## The backend stopped and a new one is being started (restarts left after this one).
+signal restarting(left: int)
 signal state_changed(state: Dictionary)
 signal program_loaded(program: Dictionary)
 signal console_output(text: String, source: String)
@@ -44,6 +46,7 @@ var tcp := StreamPeerTCP.new()
 var port := 0
 var buf := PackedByteArray()
 var state: Dictionary = {}
+var _last_gpio: Array = []       # the last "gpio" list a state carried
 var facts: Dictionary = {}       # from picosim/teaching.py; empty until the server sends them
 var program: Dictionary = {}
 ## Which core printed the console text being emitted (0, 1), or -1 (the
@@ -55,6 +58,13 @@ var _server_pid := -1
 var _retry := 0.0
 var _connect_attempts := 0
 var _token := ""                 # this run's secret (PICOSIM_TOKEN)
+## A server that stops (a crash in the core, the GUI stalled past the
+## server's send timeout) is replaced by a new one, at most this many times
+## a session, so one that dies at once cannot restart for ever.
+const MAX_RESTARTS := 3
+var restarts := 0                # servers started to replace one that stopped
+var restarted := false           # the server now connected replaced one (main.gd reloads)
+var _quitting := false
 
 
 func _ready() -> void:
@@ -91,6 +101,25 @@ func _spawn_server() -> void:
 		OS.set_environment("PYTHONPATH", old_path)
 
 
+## Start a new server in place of the one that stopped and connect to it.
+## The machine's state is lost; main.gd loads the program again (`restarted`).
+func _restart_server() -> void:
+	if _quitting or restarts >= MAX_RESTARTS:
+		return
+	restarts += 1
+	restarting.emit(MAX_RESTARTS - restarts)
+	if _server_pid > 0:
+		OS.kill(_server_pid)         # ours, if it is still there but not answering
+	_server_pid = -1
+	buf.clear()
+	_spawn_server()
+	if _server_pid <= 0:
+		return                       # no Python here: stay disconnected
+	restarted = true
+	_connect_attempts = 0
+	_retry = 0.3
+
+
 func _try_connect() -> void:
 	tcp = StreamPeerTCP.new()
 	tcp.connect_to_host("127.0.0.1", port)
@@ -111,6 +140,7 @@ func _process(delta: float) -> void:
 		if online:
 			online = false
 			disconnected.emit()
+			_restart_server()
 		elif _connect_attempts < 100:
 			_retry -= delta
 			if _retry <= 0.0:
@@ -141,6 +171,12 @@ func _handle(msg: Variant) -> void:
 		return
 	match msg.get("type", ""):
 		"state":
+			# a loaded state leaves out "gpio" when the pins are the same as
+			# in the last one the server sent (server.py, review panel E6)
+			if msg.has("gpio"):
+				_last_gpio = msg["gpio"]
+			elif msg.get("loaded", false):
+				msg["gpio"] = _last_gpio
 			state = msg
 			state_changed.emit(msg)
 		"program":
@@ -195,7 +231,13 @@ func send(cmd: String, args: Dictionary = {}) -> void:
 	tcp.put_data((JSON.stringify(d) + "\n").to_utf8_buffer())
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_quitting = true
+
+
 func _exit_tree() -> void:
+	_quitting = true
 	if _server_pid > 0:
 		OS.kill(_server_pid)
 

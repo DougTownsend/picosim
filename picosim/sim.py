@@ -830,6 +830,9 @@ def run_gui(input_file):
     # read (a command line they can); the GUI sends it first (server.py).
     from .server import TOKEN_ENV
     env = dict(os.environ, **{TOKEN_ENV: srv.token})
+    # if this server stops, the GUI starts a new one (backend.gd): with this
+    # Python, which has picosim's packages, not whatever python3 is on PATH
+    env.setdefault('PICOSIM_PYTHON', sys.executable)
     proc = subprocess.run([godot, '--path', gui_dir, '--', '--port', str(srv.port)], env=env)
     return proc.returncode
 

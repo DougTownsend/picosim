@@ -503,7 +503,8 @@ On the multi-cycle teaching datapath (Level 3) every instruction takes
 several clock cycles. See [docs/cycles.md](docs/cycles.md) for the count
 and state sequence of each instruction.
 
-Run the tests with `python3 -m unittest discover tests`.
+Run the tests with `python3 -m unittest discover tests`, or several modules
+at once (faster on a multi-core machine) with `python3 tools/run_tests.py`.
 
 
 ## Licence

@@ -1035,7 +1035,7 @@ func _add_topics() -> void:
 			["[code]invalid offset, value too big[/code]", "A load or store offset that is too big, negative or not a multiple of the size; or, on an [code]ldr rX, =…[/code] line, a literal pool too far away (put [code].ltorg[/code] after a [code]b[/code] or [code]pop[/code]). See " + _link("loadstore", "Loads and stores") + "."],
 		] if Level.at_least(2) else []), 1) + \
 		_sub("\"Simulator backend disconnected\"") + \
-		"The Python backend stopped. Close picosim and start it again with [code]picosim --gui[/code].\n"
+		"The Python backend stopped. picosim starts a new one by itself (up to 3 times) and loads your program again from the start; values you changed and the run so far are lost. If the message stays, close picosim and start it again with [code]picosim --gui[/code].\n"
 	if Level.at_least(2):
 		tr += "\n[font_size=%d][b]Pins[/b][/font_size]\n" % roundi(21 * text_scale) + \
 			_sub("A pin will not respond to clicks") + \
