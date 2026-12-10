@@ -104,7 +104,7 @@ SIM_COMMANDS = frozenset({
     'set_options', 'run_to_main', 'step_over', 'set_machine', 'set_speed', 'pause', 'set_bp',
     'clear_bp', 'toggle_bp', 'set_reg', 'set_flag', 'write_mem', 'view_mem', 'gpio_set',
     'console_input', 'state', 'perf', 'heat', 'heat_baseline', 'walkthrough', 'inside',
-    'pipe_walkthrough', 'set_mode', 'hw_info', 'hw_discover_status', 'hw_discover_detail',
+    'pipe_walkthrough', 'set_mode', 'hw_info', 'explain_cycle', 'hw_discover_status', 'hw_discover_detail',
     'hw_discover_open_case', 'cores'})
 SIM_COMMANDS |= {'c_view', 'step_c_line', 'step_back_c_line'}   # the C view (cview.py)
 FILE_COMMANDS = frozenset({'load', 'set_settings', 'heat_export', 'hw_export'})
@@ -136,6 +136,7 @@ ARG_TYPES = {
     'step_c_line': {'limit': _NUM},
     'heat': {'layer': _TEXT},
     'inside': {'block': _TEXT, 'bit': _NUM, 'cycle': _NUM, 'what_if': _NUM},
+    'explain_cycle': {'index': _NUM},
 }
 
 # The RP2040 has two cores (Stage 5).  These commands read or change one
@@ -167,6 +168,8 @@ def _arg_problem(cmd, msg):
             return f"'{key}' must be {want}"
     return None
 
+# A call to the OS's console functions, as `symbolic` shows it ("bl putchar").
+_CONSOLE_CALL = re.compile(r'^bl\s+(putchar|getchar)$')
 _BRANCH = re.compile(r'^(b|bl|b(?:eq|ne|hs|cs|lo|cc|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al))(\s+)#(0x[0-9a-f]+|\d+)$')
 
 
@@ -793,6 +796,7 @@ class Server:
         c = self.core
         listing = []
         uses_io = False          # a literal of the program's own is a peripheral address
+        uses_console = False     # the program's own code calls putchar or getchar (G3-a)
         addrs = sorted(p.asm_map)
         for i, addr in enumerate(addrs):
             text = p.asm_map[addr]
@@ -810,15 +814,17 @@ class Server:
                 wide = c.is_32bit_thumb(hw)
                 raw = f"{hw:04X}" + (f" {c.read16(addr + 2):04X}" if wide else '')
             line, src = p.source.get(addr, (0, ''))
+            shown = symbolic(text, p.sym_map)
+            uses_console |= not in_os(addr) and _CONSOLE_CALL.search(shown) is not None
             if text.startswith('.') and not src.startswith('.'):
                 line, src = 0, ''          # a literal pool: not the ldr line that made it
             listing.append({'addr': addr, 'raw': raw, 'text': text,
-                            'shown': symbolic(text, p.sym_map),
+                            'shown': shown,
                             'label': p.sym_map.get(addr, ''), 'line': line, 'source': tidy_source(src),
                             'os': in_os(addr)})
         self.send({'type': 'program', 'path': p.path, 'main': p.main_addr,
                    'listing': listing, 'settings': prog_settings.describe(p.path),
-                   'regions': self.regions(), 'uses_io': uses_io,
+                   'regions': self.regions(), 'uses_io': uses_io, 'uses_console': uses_console,
                    'challenge': self.challenge and {'task': self.challenge['task'],
                                                     'checks': [t for t, _ in self.challenge['checks']],
                                                     'hint': self.challenge.get('hint', ''),
@@ -2064,6 +2070,12 @@ class Server:
         if not probes and c is not None and self.history:
             v['why'] = 'Step a cycle (F11) or an instruction to look inside this block.'
         self.send({'type': 'inside', **v})
+
+    def cmd_explain_cycle(self, msg):
+        """G1-a: Explain's words for an earlier cycle of the instruction on
+        hand ({index}, as the cycle inspector numbers them, from 0)."""
+        e = explain.past_cycle(self, int(msg.get('index', -1)))
+        self.send({'type': 'explain_cycle', 'index': msg.get('index'), 'explain': e})
 
     def cmd_view_mem(self, msg):
         n = int(msg.get('len', HEX_DEFAULT[1]))

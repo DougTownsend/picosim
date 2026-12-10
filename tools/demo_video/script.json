@@ -908,8 +908,8 @@
    ]
   },
   {
-   "say": "Under the pipeline, each stage says what it holds, which row of the datasheet's timing table applies, and why it waits or refills.",
-   "highlight": "caption_panel"
+   "say": "Explain this step tells the pipeline cycle: what each stage holds, which row of the datasheet's timing table applies, and why it waits or refills.",
+   "highlight": "explain_panel"
   },
   {
    "chapter": "Performance and the heat map",

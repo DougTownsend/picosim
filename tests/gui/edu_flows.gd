@@ -101,8 +101,10 @@ func _run() -> void:
 	await level_changes_keep_the_cpu()
 	await streamed_walkthrough()
 	await inside_views()
+	await one_narrator()
 	await stretch_goals()
 	await review_fixes()
+	await console_strip()
 	await console_fit()
 	await console_trim()
 	print("done: %d failing" % fails)
@@ -486,6 +488,46 @@ func inside_views() -> void:
 	d.select_component("")
 
 
+# ── G1-a: Explain owns the words and the one step counter ───────────────────
+
+func one_narrator() -> void:
+	L.set_level(3)
+	await frames(2)
+	# partway through an instruction, at least two cycles in
+	for i in 12:
+		if st().get("in_insn", false) and int(st().get("cycle_index", 0)) >= 2:
+			break
+		var c := int(st()["cycles"])
+		B.send("step_cycle")
+		await until(func(): return int(st()["cycles"]) != c)
+	await frames(3)
+	var ep = main.explain_panel
+	if not ep.is_open:
+		ep.set_open(true)
+		await frames(2)
+	check("G1-a: Explain's header counts the step and its cycles", ep.hint.text.begins_with("step ") and ep.hint.text.contains("datapath cycles done"), ep.hint.text)
+	check("G1-a: the Registers panel keeps only the next state", main.regs_panel.info_label.text.begins_with("Next state:") and not main.regs_panel.info_label.text.contains("\n"), main.regs_panel.info_label.text)
+	var cp = main.cycle_panel
+	check("G1-a: the inspector shows register transfers, not prose", not cp.desc.text.contains(" phase. "), cp.desc.text)
+	var got := {}
+	var on_past := func(m: Dictionary): got.merge(m, true)
+	B.explain_cycle_received.connect(on_past)
+	cp.selected = 0
+	cp.follow_latest = false
+	cp._show_selected()
+	await until(func(): return got.has("explain"))
+	await frames(2)
+	check("G1-a: clicking an earlier cycle makes Explain tell it", ep.body.text.contains("Looking back"), ep.body.text.left(120))
+	var c2 := int(st()["cycles"])
+	B.send("step_cycle")
+	await until(func(): return int(st()["cycles"]) != c2)
+	await frames(3)
+	check("G1-a: a step brings Explain back to the live step", not ep.body.text.contains("Looking back") and ep._past.is_empty())
+	B.explain_cycle_received.disconnect(on_past)
+	var line: String = main.pipe_view.get_script().caption_line({"cycle": 7, "E": {"text": "adds r2, r0, r1"}})
+	check("G1-a: the pipeline caption is one line", not line.contains("\n") and line.contains("Pipeline cycle 7"), line)
+
+
 # ── Stretch goals in the challenge strip ────────────────────────────────────
 
 func stretch_goals() -> void:
@@ -671,6 +713,36 @@ func console_trim() -> void:
 
 
 # ── the serial console fits at its smallest ─────────────────────────────────
+
+# ── G3-a: the console is one line until the program prints ──────────────────
+
+func console_strip() -> void:
+	var cp = main.console_panel
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return loaded("04_memory.s"))
+	await frames(3)
+	check("G3-a: a program that never prints shows the console as one line", cp.folded and cp.strip.visible and not cp.body.visible)
+	check("G3-a: …that takes little room", cp.size.y < 60, cp.size.y)
+	await key(KEY_SPACE)
+	await until(func(): return st().get("halted", false) and not st().get("running", false))
+	await frames(2)
+	check("G3-a: running it to the end leaves it folded", cp.folded)
+	B.send("load", {"path": ex_dir.path_join("01_hello.s")})
+	await until(func(): return loaded("01_hello.s"))
+	await frames(2)
+	check("G3-a: a program that calls putchar opens it when loaded", not cp.folded and cp.body.visible)
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return loaded("04_memory.s"))
+	await frames(2)
+	check("G3-a: another program folds it again", cp.folded)
+	cp.strip.pressed.emit()
+	await frames(2)
+	check("G3-a: clicking the strip opens it", not cp.folded and cp.body.visible)
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return int(st().get("steps", -1)) == 0)
+	await frames(2)
+	check("G3-a: …and it stays open when the same program is loaded again", not cp.folded)
+
 
 func console_fit() -> void:
 	var cp = main.console_panel
