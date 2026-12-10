@@ -298,7 +298,8 @@
   {
    "id": "picosim.sio.divider",
    "value": "not modelled: picosim/gpio.py covers SIO 0x000-0x03F only (no DIV_* registers)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: not modelled (no DIV_* registers; sio.py covers CPUID, the FIFOs and the spinlocks). The next recording replaces this."
   },
   {
    "id": "picosim.sio.interpolators",
@@ -308,12 +309,14 @@
   {
    "id": "picosim.sio.spinlocks",
    "value": "not modelled (no SPINLOCKn / SPINLOCK_ST)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: SPINLOCK0-31 and SPINLOCK_ST (sio.py). The next recording replaces this."
   },
   {
    "id": "picosim.sio.fifo",
    "value": "not modelled (no FIFO_ST/FIFO_RD/FIFO_WR; there is no core 1)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: FIFO_ST, FIFO_WR and FIFO_RD between the two cores, SIO_IRQ_PROC0/1 (sio.py). The next recording replaces this."
   }
  ],
  "divider": [
@@ -8859,6 +8862,7 @@
   "gpio_input_synchroniser": "not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)",
   "syscfg": "not modelled (no SYSCFG block)",
   "pad_keeper": "not modelled: pull-up and pull-down together read as a pull-up",
-  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core"
+  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core",
+  "_dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: see each picosim.* fact's \"dated\" note. The next recording replaces this."
  }
 }

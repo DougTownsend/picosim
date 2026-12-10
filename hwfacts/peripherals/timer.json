@@ -66,12 +66,14 @@
    "id": "timer.differences",
    "value": [],
    "source": "measured",
-   "compared_with": "datasheet predictions (picosim does not model the timer; see the picosim.timer fact)"
+   "compared_with": "datasheet predictions (picosim does not model the timer; see the picosim.timer fact)",
+   "dated": "Dated: this describes picosim at the recorded commit (2a7b32f). picosim has changed since; on 2026-12-09 it says: datasheet predictions (picosim models the timer in timer.py; see the picosim.timer fact). The next recording replaces this."
   },
   {
    "id": "picosim.timer",
    "value": "not modelled",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (2a7b32f). picosim has changed since; on 2026-12-09 it says: modelled: picosim/timer.py (alarm IRQ TIMER_IRQ_DELAY cycles after the tick). The next recording replaces this."
   }
  ],
  "results": {

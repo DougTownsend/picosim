@@ -95,27 +95,32 @@
   {
    "id": "picosim.gpio_inover",
    "value": "not modelled: gpio.py stores INOVER in CTRL but GPIO_IN ignores it",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: INOVER applies before GPIO_IN (gpio.py). The next recording replaces this."
   },
   {
    "id": "picosim.gpio_status_intr",
    "value": "not modelled: IO_BANK0 GPIOn_STATUS and INTR0-3 read 0",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: STATUS, INTR0-3 and PROCn/DORMANT INTE/INTF/INTS (gpio.py); the interrupt reaches the NVIC as IO_IRQ_BANK0 (IRQ 13) GPIO_IRQ_DELAY cycles after the change. The next recording replaces this."
   },
   {
    "id": "picosim.gpio_input_synchroniser",
    "value": "not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: GPIO_IN sees a pin SYNC_CYCLES (2) cycles late, and a pull change PULL_RISE_CYCLES/PULL_FALL_CYCLES late (gpio.py). The next recording replaces this."
   },
   {
    "id": "picosim.syscfg",
    "value": "not modelled (no SYSCFG block)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled (gpio.py): PROC_IN_SYNC_BYPASS skips the synchroniser on the SIO GPIO_IN path; the other SYSCFG registers are stored. The next recording replaces this."
   },
   {
    "id": "picosim.pad_keeper",
    "value": "not modelled: pull-up and pull-down together read as a pull-up",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: pull-up and pull-down together hold the last level; a floating pin holds it too (gpio.py). The next recording replaces this."
   }
  ],
  "pulls": {
@@ -1193,6 +1198,7 @@
   "gpio_input_synchroniser": "not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)",
   "syscfg": "not modelled (no SYSCFG block)",
   "pad_keeper": "not modelled: pull-up and pull-down together read as a pull-up",
-  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core"
+  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core",
+  "_dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: see each picosim.* fact's \"dated\" note. The next recording replaces this."
  }
 }

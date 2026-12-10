@@ -45,7 +45,7 @@ Output: peripherals/sio.json, peripherals/gpio.json, peripherals/systick.json
 (and from flashed_part: peripherals/timer.json, peripherals/uart.json,
 peripherals/gpio_flashed.json).  Each fact that disagrees with
 interp_model, the datasheet or the SDK headers counts as a difference;
-what picosim does not model is listed as such.
+each picosim.* fact says whether picosim models it.
 """
 
 import os
@@ -1294,17 +1294,27 @@ def analyse_systick(cases, recs):
 # ── the campaign ────────────────────────────────────────────────────────────
 
 NOT_MODELLED = {
-    'divider': 'not modelled: picosim/gpio.py covers SIO 0x000-0x03F only (no DIV_* registers)',
+    'divider': 'not modelled (no DIV_* registers; sio.py covers CPUID, the FIFOs and the spinlocks)',
     'interpolators': 'not modelled (no INTERP0/1 registers)',
-    'spinlocks': 'not modelled (no SPINLOCKn / SPINLOCK_ST)',
-    'fifo': 'not modelled (no FIFO_ST/FIFO_RD/FIFO_WR; there is no core 1)',
+    'spinlocks': 'modelled: SPINLOCK0-31 and SPINLOCK_ST (sio.py)',
+    'fifo': 'modelled: FIFO_ST, FIFO_WR and FIFO_RD between the two cores, SIO_IRQ_PROC0/1 (sio.py)',
     'gpio_inover': 'modelled: INOVER applies before GPIO_IN (gpio.py)',
-    'gpio_status_intr': 'modelled: STATUS, INTR0-3 and PROCn/DORMANT INTE/INTF/INTS (gpio.py); no interrupt reaches the core yet (Stage 4)',
-    'gpio_input_synchroniser': 'not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)',
-    'syscfg': 'stored (gpio.py): PROC_IN_SYNC_BYPASS has no effect until the synchroniser is modelled',
+    'gpio_status_intr': 'modelled: STATUS, INTR0-3 and PROCn/DORMANT INTE/INTF/INTS (gpio.py); the interrupt '
+                        'reaches the NVIC as IO_IRQ_BANK0 (IRQ 13) GPIO_IRQ_DELAY cycles after the change',
+    'gpio_input_synchroniser': 'modelled: GPIO_IN sees a pin SYNC_CYCLES (2) cycles late, and a pull change '
+                               'PULL_RISE_CYCLES/PULL_FALL_CYCLES late (gpio.py)',
+    'syscfg': 'modelled (gpio.py): PROC_IN_SYNC_BYPASS skips the synchroniser on the SIO GPIO_IN path; '
+              'the other SYSCFG registers are stored',
     'pad_keeper': 'modelled: pull-up and pull-down together hold the last level; a floating pin holds it too (gpio.py)',
-    'systick': 'modelled in the stand-in (hwtest/standin.py), not in picosim\'s core',
+    'systick': "modelled in picosim's core, one per core (picosim_core.cpp), and in the stand-in (hwtest/standin.py)",
+    'timer': 'modelled: picosim/timer.py (alarm IRQ TIMER_IRQ_DELAY cycles after the tick)',
+    'uart': 'modelled: picosim/uart.py (UART0 on GP0/GP1)',
 }
+
+
+def _modelled_source(key):
+    """'derived' when picosim models (or stores) it, else 'not modelled'."""
+    return 'derived' if NOT_MODELLED[key].startswith(('modelled', 'stored')) else 'not modelled'
 
 
 def sio_facts(ctx, cases, recs, states):
@@ -1344,7 +1354,7 @@ def sio_facts(ctx, cases, recs, states):
           FX.fact('sio.interp.extras_disagree', extra_bad)]
     for k, v in NOT_MODELLED.items():
         if k in ('divider', 'interpolators', 'spinlocks', 'fifo'):
-            fs.append(FX.fact(f"picosim.sio.{k}", v, source='not modelled'))
+            fs.append(FX.fact(f"picosim.sio.{k}", v, source=_modelled_source(k)))
     prov = ctx.provenance(states.get('sio'), campaign='G')
     path = ctx.write_facts('peripherals/sio.json', 'peripherals-sio', prov, fs,
                              divider=div_rows, divider_timing=timing_raw, divider_dirty=dirty,
@@ -1437,8 +1447,7 @@ def run(ctx):
           FX.fact('gpio.synchroniser_cycles', sync_diff, unit='cycles',
                   prediction={'value': 2, 'from': 'datasheet §2.3.1.2 (2-flop synchroniser on GPIO inputs)'})]
     for k in ('gpio_inover', 'gpio_status_intr', 'gpio_input_synchroniser', 'syscfg', 'pad_keeper'):
-        fs.append(FX.fact(f"picosim.{k}", NOT_MODELLED[k],
-                          source='derived' if NOT_MODELLED[k].startswith(('modelled', 'stored')) else 'not modelled'))
+        fs.append(FX.fact(f"picosim.{k}", NOT_MODELLED[k], source=_modelled_source(k)))
     prov = ctx.provenance(states.get('gpio'), campaign='G')
     paths.append(ctx.write_facts('peripherals/gpio.json', 'peripherals-gpio', prov, fs, pulls=pulls,
                                  inover=inover, debugger=pad_rows, overrides=overrides, sync=sync, drive=drive,
@@ -1448,7 +1457,7 @@ def run(ctx):
     st, st_bad = analyse_systick(cases['systick'], recs['systick'])
     fs = [FX.fact(f"systick.{k.replace(' ', '_')}", v.get('agrees'), detail=v) for k, v in st.items()]
     fs.append(FX.fact('systick.debugger_read_clears_countflag', dbg_cf.get('debugger_read_clears'), detail=dbg_cf))
-    fs.append(FX.fact('picosim.systick', NOT_MODELLED['systick'], source='not modelled'))
+    fs.append(FX.fact('picosim.systick', NOT_MODELLED['systick'], source=_modelled_source('systick')))
     prov = ctx.provenance(states.get('systick'), campaign='G')
     paths.append(ctx.write_facts('peripherals/systick.json', 'peripherals-systick', prov, fs, systick=st,
                                  debugger_countflag=dbg_cf))
@@ -1573,8 +1582,8 @@ def flashed_part(ctx, target, clocks=None):
         if 'error' in res:
             fs.append(FX.fact(f"{name}.error", res['error']))
         fs.append(FX.fact(f"{name}.differences", d, compared_with=DIFFERENCES_COMPARED_WITH[name]))
-        fs.append(FX.fact(f"picosim.{name}", 'not modelled' if name != 'gpio' else NOT_MODELLED['gpio_input_synchroniser'],
-                          source='not modelled'))
+        key = 'gpio_input_synchroniser' if name == 'gpio' else name
+        fs.append(FX.fact(f"picosim.{name}", NOT_MODELLED[key], source=_modelled_source(key)))
         fname = 'gpio_flashed' if name == 'gpio' else name
         paths.append(ctx.write_facts(f'peripherals/{fname}.json', kind, prov, fs, results=res))
     from ..campaign import read_status
@@ -1588,15 +1597,15 @@ def flashed_part(ctx, target, clocks=None):
     # in the cache, keeps the full paths it opens)
     rel = [os.path.relpath(p, FX.root(ctx.kind)) for p in paths]
     return {'paths': rel, 'differences': diffs, 'differences_compared_with': 'datasheet predictions '
-            '(picosim does not model the timer or the UART; see each file\'s picosim.* fact)',
+            '(picosim models the timer and the UART; see each file\'s picosim.* fact)',
             'stages': stages, **out}
 
 
 # What each flashed peripheral's differences list is measured against (every
 # *.differences fact names it; tests/test_review_research.py checks it).
 DIFFERENCES_COMPARED_WITH = {
-    'timer': 'datasheet predictions (picosim does not model the timer; see the picosim.timer fact)',
-    'uart': 'datasheet predictions (picosim does not model the UART; see the picosim.uart fact)',
+    'timer': 'datasheet predictions (picosim models the timer in timer.py; see the picosim.timer fact)',
+    'uart': 'datasheet predictions (picosim models the UART in uart.py; see the picosim.uart fact)',
     'gpio': 'datasheet predictions (a 2-cycle input synchroniser; picosim models it with '
             'gpio.py SYNC_CYCLES)',
 }

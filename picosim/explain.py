@@ -613,6 +613,14 @@ class Explainer:
         fault = None
         whole = None
         waits = False
+        # Asleep after WFE (e.g. core 0 waiting for core 1's SEV): Step waits
+        # for the event and then runs this instruction, so forecast it awake.
+        asleep = None
+        if getattr(c, 'sleeping', False):
+            asleep = 'WFI' if c.read16(addr - 2) == 0xBF30 else 'WFE'
+            if asleep == 'WFE':
+                c.event_reg = 1
+                c.wake()
         try:
             while True:
                 info = c.step_cycle()
@@ -646,6 +654,7 @@ class Explainer:
                 if (a['level'], a['dir']) != (b['level'], b['dir'])]
         run = Run(text, addr, pre, snap(c), cycles, ''.join(out), pins, whole, fault, c.halted, waits=waits)
         run.invstate = bool(c.invstate_pending and c.pc == c.invstate_pc and not c.halted)
+        run.asleep = asleep
         return run
 
     @staticmethod
@@ -1422,6 +1431,9 @@ class Explainer:
                     'why': fault_words(run.fault, will=True) or None,
                     'detail': [], 'timing': []}
         simple = _cap(self.say(run, future=True))
+        if getattr(run, 'asleep', None) == 'WFE':
+            simple = ("The processor is asleep after WFE: Step waits until an event wakes it (another "
+                      "core's SEV, or an interrupt), then runs this instruction. " + simple)
         b = run.post['regs'][15] & ~1
         size = 4 if any(cy['info']['state'] == 'FETCH2_IR' for cy in run.cycles) else 2
         cond = _cond(_mnemonic(run.text))
@@ -1747,6 +1759,16 @@ def build(srv):
                'detail': [[1, "Values that changed:"]] + [[lv, "  • " + t] for lv, t in _changed_values(srv, before['snap'])]}
     elif kind == 'edit':
         now = _edit_now(srv)
+    elif kind in ('insn', 'step', 'cycle') and before is not None and c.halted and srv.fault is None \
+            and not srv.waiting_input and c.cycles == before['cycles']:
+        # A step after the program ended: nothing ran, and the PC sits on the
+        # OS's halt loop, which never ran either.  Keep explaining the last
+        # instruction that did run (the BKPT, or main's return at Level 1).
+        last = (srv.explanation or {}).get('now') or {'head': '', 'simple': '', 'detail': []}
+        said = "The program has already finished, so this step did nothing. Press Reload to start it over."
+        simple = last.get('simple', '')
+        now = dict(last, simple=simple if simple.startswith(said) else
+                   f"{said} The last step was: {simple}".strip())
     elif kind in ('insn', 'step', 'cycle') and before is not None and \
             (srv.waiting_input or c.cycles == before['cycles']):
         now = {'head': ex.head(before['pc'], srv.prog.asm_map.get(before['pc'], '')),

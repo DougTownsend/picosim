@@ -217,7 +217,8 @@
   {
    "id": "picosim.systick",
    "value": "modelled in the stand-in (hwtest/standin.py), not in picosim's core",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled in picosim's core, one per core (picosim_core.cpp), and in the stand-in (hwtest/standin.py). The next recording replaces this."
   }
  ],
  "systick": {

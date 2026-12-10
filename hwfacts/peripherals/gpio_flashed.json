@@ -120,7 +120,8 @@
   {
    "id": "picosim.gpio",
    "value": "not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (2a7b32f). picosim has changed since; on 2026-12-09 it says: modelled: GPIO_IN sees a pin SYNC_CYCLES (2) cycles late, and a pull change PULL_RISE_CYCLES/PULL_FALL_CYCLES late (gpio.py). The next recording replaces this."
   }
  ],
  "results": {

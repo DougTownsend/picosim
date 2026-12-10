@@ -49,6 +49,39 @@ class ForecastTest(unittest.TestCase):
                 with self.subTest(name=name, level=level):
                     self.check(name, level)
 
+    def test_forecast_on_two_cores(self):
+        # The two-core examples at Level 2.  Skipped: a Step in which core 0
+        # also ran instructions inside core 1's LDM/POP (the T3 limit: the
+        # walkthrough's `also` rows); the forecast shows one instruction.
+        # A Step from WFE sleep waits for core 1's SEV and then runs the
+        # instruction: the forecast used to say the branch went nowhere.
+        for name in ('15_two_cores_hello.s', '16_race.s', '17_race_fixed.s', '18_fifo_pingpong.s',
+                     '19_producer_consumer.s', '20_bank_conflict.s'):
+            with self.subTest(name=name):
+                s = server(os.path.join(EX, name))
+                c = s.core
+                checked = asleep = 0
+                for i in range(400):
+                    if c.halted:
+                        break
+                    run = s.explainer.forecast(c, s.prog.cpu.gpio, s.inp, False, s.prog.cpu)
+                    if run.waits:
+                        break
+                    asleep += run.asleep == 'WFE'
+                    before = c.steps
+                    s.cmd_step_insn({})
+                    drive(s)
+                    if c.steps - before != 1:
+                        continue
+                    where = f"{name} step {i + 1} ({run.text})"
+                    self.assertEqual(run.post['regs'], list(c.regs), where)
+                    self.assertEqual(run.post['flags'], {k: getattr(c, k) for k in 'NZCV'}, where)
+                    self.assertEqual(run.halted, c.halted, where)
+                    checked += 1
+                self.assertGreater(checked, 150, name)
+                if name in ('15_two_cores_hello.s', '20_bank_conflict.s'):
+                    self.assertGreater(asleep, 0, name)
+
     def test_forecast_leaves_the_machine_alone(self):
         s = server(os.path.join(EX, '05_blink_led.s'))
         c = s.core
@@ -76,6 +109,23 @@ class ExplanationTest(unittest.TestCase):
             if not s.core.halted:
                 self.assertTrue(e['next']['simple'], e)
         return s
+
+    def test_step_after_the_end_names_the_last_instruction(self):
+        # Seen in 11_systick: after the program ended, Step said "b .L_halt ·
+        # Nothing ran" (the OS's halt loop, which never runs).
+        for level in (1, 3):
+            with self.subTest(level=level):
+                s = self.walk('02_add.s', level, steps=500)
+                self.assertTrue(s.core.halted)
+                last = state(s)['explain']['now']
+                for _ in range(2):
+                    s.cmd_step_insn({})
+                    drive(s)
+                    now = state(s)['explain']['now']
+                    self.assertEqual(now['head'], last['head'])
+                    self.assertNotIn('Nothing ran', now['simple'])
+                    self.assertNotIn('L_halt', now['head'])
+                    self.assertEqual(now['simple'].count('already finished'), 1)
 
     def test_every_example_at_every_level(self):
         for name in EXAMPLES + ['06_echo.s']:
@@ -283,8 +333,7 @@ class Stage2Test(unittest.TestCase):
 class DualCoreExplainTest(unittest.TestCase):
     """Stage 5 T7: Explain this step on the two-core examples (15-20): the
     FIFO, spinlock, CPUID, WFE/SEV and bus-wait words, with the run's values.
-    (Their forecasts are not checked by ForecastTest: core 1 runs between
-    core 0's steps, so a FIFO_ST read can change before the step happens.)"""
+    (Their forecasts: ForecastTest.test_forecast_on_two_cores.)"""
 
     def texts(self, name, steps=3000):
         from picosim import explain

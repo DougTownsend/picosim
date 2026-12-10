@@ -115,12 +115,14 @@
    "id": "uart.differences",
    "value": [],
    "source": "measured",
-   "compared_with": "datasheet predictions (picosim does not model the UART; see the picosim.uart fact)"
+   "compared_with": "datasheet predictions (picosim does not model the UART; see the picosim.uart fact)",
+   "dated": "Dated: this describes picosim at the recorded commit (2a7b32f). picosim has changed since; on 2026-12-09 it says: datasheet predictions (picosim models the UART in uart.py; see the picosim.uart fact). The next recording replaces this."
   },
   {
    "id": "picosim.uart",
    "value": "not modelled",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (2a7b32f). picosim has changed since; on 2026-12-09 it says: modelled: picosim/uart.py (UART0 on GP0/GP1). The next recording replaces this."
   }
  ],
  "results": {
