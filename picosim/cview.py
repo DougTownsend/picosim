@@ -223,8 +223,10 @@ def _expr_where(expr, structs, cfa):
             return {'kind': 'stack', 'base': base, 'offset': off,
                     'text': f'on the stack at {slot}'}
         if op.op_name == 'DW_OP_fbreg':
-            return {'kind': 'stack', 'base': None, 'offset': op.args[0],
-                    'text': f'on the stack ({-op.args[0]} bytes below the frame start)'}
+            off = op.args[0]
+            where = (f'{-off} bytes below the frame start' if off < 0 else
+                     f'{off} bytes above the frame start' if off > 0 else 'at the frame start')
+            return {'kind': 'stack', 'base': None, 'offset': off, 'text': f'on the stack ({where})'}
         if op.op_name == 'DW_OP_addr':
             return {'kind': 'global', 'addr': op.args[0], 'text': f'in memory at 0x{op.args[0]:08X}'}
     names = [o.op_name for o in ops]
