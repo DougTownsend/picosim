@@ -30,3 +30,6 @@ docs/internal/
 # the heat map's saved baseline, written next to the program (it holds this
 # computer's paths)
 *.heat-baseline.json
+
+# self-check reports (tools/selfcheck.py)
+reports/
