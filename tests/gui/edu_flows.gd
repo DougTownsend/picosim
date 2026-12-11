@@ -650,7 +650,8 @@ func review_fixes() -> void:
 	await until(func(): return refused[0] or str(st().get("action", "")) == "edit", 3.0)
 	await frames(3)
 	B.error_received.disconnect(on_err)
-	if refused[0]:
+	if refused[0]:   # the Memory tab redraws after the error arrives: wait for it, not a fixed time
+		await until(func(): return mv.inspector.text.contains("Not written"), 3.0)
 		check("A3: a flash edit is refused, and the Memory tab says so", mv.inspector.text.contains("Not written"), mv.inspector.text)
 	else:
 		print("SKIP A3: the backend does not refuse flash edits yet (byte was %d)" % before)

@@ -2373,12 +2373,15 @@ class Server:
         from . import cview
         if not self.path or not cview.is_c(self.path):
             return self.error("set_c_opt: the loaded program is not a C file")
+        old_level, old_prog = cview.opt_level(self.path), self.prog
         try:
             level = cview.set_opt_level(self.path, msg.get('level'))
         except ValueError as e:
             return self.error(f"set_c_opt: {e}")
         self.cmd_load({'path': self.path, 'quiet': True})
-        if self.prog is not None and getattr(self.prog, 'compiler', None):
+        if self.prog is old_prog:      # the build failed: the old program (and its level) stays
+            cview.set_opt_level(self.path, old_level)
+        elif self.prog is not None and getattr(self.prog, 'compiler', None):
             self.console(f"[built again at -{level}: {self.prog.compiler.get('command', '')}]\n",
                          'system')
         self.cmd_c_view({})

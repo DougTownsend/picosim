@@ -48,6 +48,7 @@ var _cur_line := -1               # ▶: the C line core 0 is in
 var _cur_addr := -1
 var _picked := -1                 # the line clicked, lit up in both lists
 var _step_note := ""              # what the last Step C line / ◀ C line did
+var _pending_opt := ""           # a level picked in Build with, saved once a build at it works
 var _asked := {}                  # path -> true: the saved -O level was asked for this session
 var _font: Font
 var _text_scale := 1.0
@@ -56,6 +57,8 @@ var _text_scale := 1.0
 func _ready() -> void:
 	name = "C"
 	_font = Backend.mono_font()
+	# a new backend starts at the default -O level: ask for the saved one again
+	Backend.restarting.connect(func(_left): _asked.clear())
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 6)
 	add_child(top)
@@ -181,6 +184,10 @@ func set_view(msg: Dictionary) -> void:
 		a_items.clear()
 		return
 	var path := str(msg.get("path", ""))
+	if _pending_opt != "":
+		if _pending_opt == str(msg.get("opt", "")):
+			save_opt(path, _pending_opt)      # built at the picked level: remember it
+		_pending_opt = ""                     # (a failed build keeps the old level, saved and shown)
 	var saved := saved_opt(path)
 	if saved != "" and saved != str(msg.get("opt", "")) and not _asked.has(path):
 		_asked[path] = true                   # build it again at the level picked last time
@@ -500,7 +507,7 @@ func _on_opt(i: int) -> void:
 		return
 	var level := str(opts[i]["level"])
 	var path := str(view.get("path", ""))
-	save_opt(path, level)
+	_pending_opt = level                  # saved in set_view, if the build at it works
 	_asked[path] = true
 	_step_note = ""
 	Backend.send("set_c_opt", {"level": level})
