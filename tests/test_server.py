@@ -95,6 +95,31 @@ class ServerTest(unittest.TestCase):
         c.send(cmd='run', cps=0)
         st, _ = c.until(lambda m: m['type'] == 'state' and m['halted'])
 
+    def test_step_back_whole_while_waiting_for_a_key(self):
+        """Levels 1-2 send step_back with whole.  Step instruction into
+        getchar stops the CPU partway through `svc #3` while it waits for a
+        key; Step back must then undo a whole instruction, not one clock
+        cycle (cycles are taught at Level 3).  Without whole (Level 3+) it
+        goes back one cycle."""
+        for whole in (True, False):
+            c = start(os.path.join(ROOT, 'examples', '06_echo.s'))
+            st, _ = c.until(lambda m: m['type'] == 'state')
+            for _ in range(80):
+                c.send(cmd='step_insn')
+                st, _ = c.until(lambda m: m['type'] == 'state')
+                if st['waiting_input'] or st['halted']:
+                    break
+            self.assertTrue(st['waiting_input'] and st['in_insn'], 'waits partway through svc #3')
+            c.send(cmd='step_back', **({'whole': True} if whole else {}))
+            back, _ = c.until(lambda m: m['type'] == 'state')
+            if whole:
+                self.assertFalse(back['in_insn'])
+                self.assertLess(back['steps'], st['steps'])
+            else:
+                self.assertTrue(back['in_insn'])
+                self.assertEqual(back['cycle_index'], st['cycle_index'] - 1)
+            c.close()
+
     def test_console_echo(self):
         c = start(os.path.join(ROOT, 'test_asm_files', 'echo_test.s'))
         c.until(lambda m: m['type'] == 'state')

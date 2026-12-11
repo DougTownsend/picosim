@@ -489,14 +489,9 @@ func _show_detail() -> void:
 	var dim := Palette.hex("dim")
 	var t := ""
 	if here:
-		var where := ", not started yet"
-		if _cur_k > 0 and _pipe():
-			where = ", %d of its %d cycles done" % [_cur_k, s["cycles"].size()]
-		elif _cur_k > 0:
-			# numbered from 0, as Explain and the cycle inspector do
-			where = ", cycle %d just ran (it runs cycles 0–%d)" % [_cur_k - 1, s["cycles"].size() - 1]
-		t += "[color=%s][b]▶ You are here[/b][/color]   [color=%s]step %d of %d%s[/color]\n" % [
-			Palette.hex("changed"), dim, _sel + 1, steps.size(), where]
+		# G1-a: how far through it the cycles are is said once, in Explain's header
+		t += "[color=%s][b]▶ You are here[/b][/color]   [color=%s]step %d of %d[/color]\n" % [
+			Palette.hex("changed"), dim, _sel + 1, steps.size()]
 	else:
 		t += "[color=%s]Step %d of %d[/color]   %s\n" % [dim, _sel + 1, steps.size(),
 			_link("here", "▶ back to where you are") if _cur >= 0 and _cur < steps.size() else ""]
@@ -530,9 +525,7 @@ func _show_detail() -> void:
 			line = "[color=%s] %s %s[/color]" % [Palette.hex(key), "✓" if done else " ", name]
 		else:
 			line = "[url=cyc:%d:%d][color=%s] %s %s[/color][/url]" % [_sel, k, Palette.hex(key), "✓" if done else " ", name]
-		if str(cy.get("what", "")) != "":
-			line += "  [color=%s]%s[/color]" % [dim if not now else Palette.hex("text"), _esc(str(cy["what"]))]
-		t += line + "\n"
+		t += line + "\n"      # G1-a: what the cycle does is Explain's to say
 	t += "\n"
 	var nav := ""
 	if _sel > 0:

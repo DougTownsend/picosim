@@ -12,7 +12,7 @@ const NAMES := ["Basics", "Memory & I/O", "Inside the CPU", "Pipeline & performa
 const ABOUT := [
 	"Run programs one instruction at a time and watch the registers and the serial console",
 	"Adds the Memory tab, the stack and the Raspberry Pi Pico board with its pins",
-	"Adds the CPU diagram: step through every clock cycle on the datapath",
+	"Adds the CPU diagram, where you step through every clock cycle",
 	"Adds the Pico's 2-stage pipeline and the Performance window",
 ]
 const MAX := 4

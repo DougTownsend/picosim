@@ -1,18 +1,23 @@
 extends PanelContainer
-## Cycle inspector: lists the clock cycles of the current instruction,
-## explains the selected one in context (what the datapath does and which
-## state actually changes), and lets you step back through earlier cycles.
+## Cycle inspector: lists the clock cycles of the current instruction and
+## shows the selected one as data (its register transfers, the control
+## signals and which state changes); Explain this step tells it in words
+## (G1-a: clicking an earlier cycle asks the server to explain that one).
 
 const HelpButton := preload("res://scripts/help_button.gd")
 
 signal cycle_selected(info: Dictionary)
 
-const PHASES := ["FETCH", "DECODE", "EVALUATE ADDRESS", "FETCH OPERANDS", "EXECUTE", "STORE RESULT"]
+## EXCEPTION is not one of the instruction cycle's six phases: exception
+## entry and return (Stage 4) run as cycles of their own, and its chip shows
+## only while the cycles listed include one.
+const PHASES := ["FETCH", "DECODE", "EVALUATE ADDRESS", "FETCH OPERANDS", "EXECUTE", "STORE RESULT", "EXCEPTION"]
 const StateInfo := preload("res://scripts/state_info.gd")
 ## Palette key for each phase's color.
 const PHASE_KEYS := {
 	"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
 	"FETCH OPERANDS": "cyan", "EXECUTE": "red", "STORE RESULT": "green",
+	"EXCEPTION": "sel",
 }
 
 var insn_label: Label
@@ -81,7 +86,7 @@ func _ready() -> void:
 	for p in PHASES:
 		var chip := Label.new()
 		chip.text = {"FETCH": "F", "DECODE": "D", "EVALUATE ADDRESS": "EA",
-			"FETCH OPERANDS": "FO", "EXECUTE": "EX", "STORE RESULT": "SR"}[p]
+			"FETCH OPERANDS": "FO", "EXECUTE": "EX", "STORE RESULT": "SR", "EXCEPTION": "EXC"}[p]
 		chip.tooltip_text = p
 		chip.mouse_filter = Control.MOUSE_FILTER_PASS
 		chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -92,6 +97,7 @@ func _ready() -> void:
 		chip.add_theme_stylebox_override("normal", csb)
 		phase_row.add_child(chip)
 		phase_chips[p] = chip
+	phase_chips["EXCEPTION"].visible = false
 
 	list = ItemList.new()
 	list.tooltip_text = "This instruction's clock cycles so far, numbered from 0: click one to see it on the diagram"
@@ -124,7 +130,7 @@ func _ready() -> void:
 	state_label.add_theme_font_override("font", font)
 	state_label.add_theme_font_size_override("font_size", 17)
 	v2.add_child(state_label)
-	desc = _rich(v2, 64)
+	desc = _rich(v2, 44)
 	_heading(v2, "Control signals asserted")
 	signals_text = _rich(v2, 48)
 	_heading(v2, "What changes at the clock edge that ends this cycle")
@@ -206,6 +212,11 @@ func update_state(st: Dictionary) -> void:
 	if key == _key:
 		return   # a Run frame in which this instruction's cycles did not change
 	_key = key
+	# G1-a: a step (a new cycle, or a new instruction) brings the inspector,
+	# the diagram and Explain back to the newest cycle together
+	if st["history"].size() != history.size() or (history.size() > 0 and st["history"].size() > 0 \
+			and int(st["history"][0]["insn_addr"]) != int(history[0]["insn_addr"])):
+		follow_latest = true
 	history = st["history"]
 	var total := int(st["insn_total"])
 	if history.size() > 0:
@@ -232,11 +243,7 @@ func update_state(st: Dictionary) -> void:
 	if history.size() > 0:
 		var a := int(history[0]["insn_addr"])
 		insn_label.text = "%08X:  %s" % [a, _asm_at(a)]
-		# cycles are numbered from 0, as in Explain
-		progress_label.text = ("cycle %d (it runs cycles 0–%d)" % [selected, total - 1] if total > 0 else "cycle %d (the total is known after FETCH_IR)" % selected) if st["in_insn"] \
-			else "done in %d cycles (0–%d), next instruction at %08X" % [history.size(), history.size() - 1, int(st["pc"])]
-		if st.get("fault") != null and not st["in_insn"]:
-			progress_label.text = "CPU fault in cycle %d: see the console" % history.size()
+		_progress()
 	else:
 		var pc := int(st["pc"])
 		# outside the program (core 1's boot ROM loop): the server's own text
@@ -248,6 +255,21 @@ func update_state(st: Dictionary) -> void:
 		if st.get("fault") != null:
 			progress_label.text = "CPU fault: see the console"
 	_show_selected()
+
+
+## G1-a: Explain's header counts the cycles; here only a look back (or the
+## end of the instruction) is said.
+func _progress() -> void:
+	if history.is_empty():
+		return
+	var t := ""
+	if selected < history.size() - 1:
+		t = "looking back at cycle %d: Explain tells it" % selected
+	elif not _st.get("in_insn", false):
+		t = "finished · next instruction at %08X" % int(_st.get("pc", 0))
+		if _st.get("fault") != null:
+			t = "CPU fault in cycle %d: see the console" % history.size()
+	progress_label.text = t
 
 
 func _on_item_selected(i: int) -> void:
@@ -276,6 +298,7 @@ func _next() -> void:
 
 func _show_selected() -> void:
 	btn_prev.disabled = selected <= 0
+	phase_chips["EXCEPTION"].visible = history.any(func(h): return str(h.get("phase", "")) == "EXCEPTION")
 	for p in phase_chips:
 		var chip: Label = phase_chips[p]
 		var csb: StyleBoxFlat = chip.get_theme_stylebox("normal")
@@ -291,6 +314,7 @@ func _show_selected() -> void:
 		cycle_selected.emit({})
 		return
 	list.select(selected)
+	_progress()
 	var h: Dictionary = history[selected]
 	var ph: String = h["phase"]
 	if phase_chips.has(ph):
@@ -301,7 +325,8 @@ func _show_selected() -> void:
 	state_label.text = "%d · %s" % [selected, h["state"]]
 	state_label.add_theme_color_override("font_color", _phase_col(ph))
 	var dim := Palette.hex("dim")
-	var d := "[b]%s[/b] phase.  %s" % [ph.capitalize(), _esc(h["desc"])]
+	# G1-a: the words are Explain's; here the register transfers, as data
+	var d := "[code]%s[/code]" % _esc(str(h["desc"]).replace("<-", "←"))
 	if h["bus"] != null:
 		d += "\n[color=%s]Bus carries[/color] [code]%s[/code]" % [dim, Backend.hex32(h["bus"])]
 	desc.text = d

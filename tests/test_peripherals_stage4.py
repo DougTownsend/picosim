@@ -361,7 +361,7 @@ class Pico2GuardTest(unittest.TestCase):
         with open(s, 'w') as f:
             f.write("main: bx lr\n")
         old = (U.build_uf2, U.shutil.which)
-        U.build_uf2, U.shutil.which = (lambda path: True), (lambda name: tool)
+        U.build_uf2, U.shutil.which = (lambda path, opt=None: True), (lambda name: tool)
         try:
             self.assertFalse(U.flash_uf2(s))
         finally:
