@@ -1,9 +1,9 @@
 extends CenterContainer
 ## Start page shown in place of the panels while no program is loaded: what
-## picosim is, the bundled examples, "Open your own .s file…" and a link to
+## picosim is, the bundled examples, "Open your own .s or .c file…" and a link to
 ## the guide.  main.gd shows it and wires the signals.
 ##
-## examples() reads examples/*.s next to the gui folder; each file starts with
+## examples() reads examples/*.s and examples/c/*.c next to the gui folder; each file starts with
 ## "@ Title:", "@ About:", "@ Level:" and "@ Topics:" lines (the guide
 ## pages it goes with: "@ Topics: Flags and branches; Instructions"; each
 ## opens its page when clicked).  The toolbar's Examples menu
@@ -55,36 +55,47 @@ const TOPICS := {
 	"FIFOs": "fifos",
 	"Spinlocks and races": "spinlocks",
 	"When cores share memory": "sharing",
+	"C and the compiler": "cview",
 }
 
 
-## [{path, title, about, level, topics}] for every examples/*.s, in
-## file-name order.  topics are the guide pages the example goes with, from
-## its "@ Topics: Flags and branches; Instructions" line (the titles of
-## guide.gd pages, separated by ";"); [] when it has none.
+## [{path, title, about, level, topics, c}] for every examples/*.s, then
+## every examples/c/*.c (c: true), each in file-name order.  topics are the
+## guide pages the example goes with, from its "@ Topics: Flags and
+## branches; Instructions" line (the titles of guide.gd pages, separated by
+## ";"); [] when it has none.  A C example's header lines start "// @".
 static func examples() -> Array:
 	var dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
 	var out := []
-	var names := Array(DirAccess.get_files_at(dir)).filter(func(f): return f.ends_with(".s"))
-	names.sort()
-	for f in names:
-		var path := dir.path_join(f)
-		var e := {"path": path, "title": f.get_basename(), "about": "", "level": 1, "topics": []}
-		var fh := FileAccess.open(path, FileAccess.READ)
-		while fh and not fh.eof_reached():
-			var line := fh.get_line().strip_edges()
-			if not line.begins_with("@"):
-				break
-			for key in ["Title", "About", "Level", "Topics"]:
-				var tag := "@ %s:" % key
-				if line.begins_with(tag):
-					var val := line.substr(tag.length()).strip_edges()
-					if key == "Topics":
-						e["topics"] = parse_topics(val)
-					else:
-						e[key.to_lower()] = int(val) if key == "Level" else val
-		out.append(e)
+	for sub in [["", ".s"], ["c", ".c"]]:
+		var d := dir.path_join(sub[0]) if sub[0] != "" else dir
+		var names := Array(DirAccess.get_files_at(d)).filter(func(f): return f.ends_with(sub[1]))
+		names.sort()
+		for f in names:
+			out.append(_read_example(d.path_join(f), sub[1] == ".c"))
 	return out
+
+
+static func _read_example(path: String, c: bool) -> Dictionary:
+	var e := {"path": path, "title": path.get_file().get_basename(), "about": "", "level": 1, "topics": [], "c": c}
+	var fh := FileAccess.open(path, FileAccess.READ)
+	while fh and not fh.eof_reached():
+		var line := fh.get_line().strip_edges()
+		if c:
+			if not line.begins_with("//"):
+				break
+			line = line.substr(2).strip_edges()
+		if not line.begins_with("@"):
+			break
+		for key in ["Title", "About", "Level", "Topics"]:
+			var tag := "@ %s:" % key
+			if line.begins_with(tag):
+				var val := line.substr(tag.length()).strip_edges()
+				if key == "Topics":
+					e["topics"] = parse_topics(val)
+				else:
+					e[key.to_lower()] = int(val) if key == "Level" else val
+	return e
 
 
 ## "Flags and branches; Instructions" -> ["Flags and branches", "Instructions"].
@@ -286,18 +297,55 @@ func _build() -> void:
 	_first = null
 
 	_box.add_child(_label("Welcome to picosim", 30, "text"))
-	_box.add_child(_label("picosim runs assembly programs for the Raspberry Pi Pico and shows you, one step at a time, what the processor does with them. Try anything: nothing here can break, and Reload always starts your program over.", 16, "muted", true))
+	_box.add_child(_label("picosim runs assembly and C programs for the Raspberry Pi Pico and shows you, one step at a time, what the processor does with them. Try anything: nothing here can break, and Reload always starts your program over.", 16, "muted", true))
 
 	_box.add_child(HSeparator.new())
 	_box.add_child(_label("Start with an example", 19, "accent"))
 	_box.add_child(_label("Click an example to run it. To change it, use Edit my copy: picosim saves your own copy and opens it in a text editor. Under each one, Read: links to the guide pages that explain what it shows.", 14, "muted", true))
-	var list := GridContainer.new()
-	list.columns = 4
-	list.add_theme_constant_override("h_separation", 14)
-	list.add_theme_constant_override("v_separation", 6)
-	_box.add_child(list)
+	var grid := _grid()
+	_box.add_child(grid)
+	var all := examples()
+	var asm_ex := all.filter(func(e): return not e.get("c", false))
+	var c_ex := all.filter(func(e): return e.get("c", false))
+	_add_examples(grid, asm_ex)
+	if not c_ex.is_empty():
+		_box.add_child(_label("In C: what the compiler makes", 17, "accent"))
+		_box.add_child(_label("The same programs written in C. picosim builds them with the real ARM compiler and shows each C line beside the instructions it became; what runs is those instructions.", 14, "muted", true))
+		var cgrid := _grid()
+		_box.add_child(cgrid)
+		_add_examples(cgrid, c_ex)
 	var dir := copies_dir()
-	for e in examples():
+	_box.add_child(_label("Your copies are saved in %s." % shown_dir(dir), 13, "dim", true))
+
+	_box.add_child(HSeparator.new())
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	_box.add_child(row)
+	var open := _button("Open your own .s or .c file…", "Open an assembly (.s) or C (.c) file (Ctrl/Cmd+O)")
+	open.pressed.connect(func(): open_file_requested.emit())
+	row.add_child(open)
+	var guide := _button("Read the guide (F1)", "How to use picosim, starting with your first five minutes")
+	guide.pressed.connect(func(): guide_requested.emit())
+	row.add_child(guide)
+
+	_box.add_child(_label("You are on Level %s. Raise the Level (top right) when your class gets to memory, the Pico's pins or the inside of the CPU: each level shows a little more. Keys: Tab moves between buttons, Enter or Space presses one." % Level.title(Level.current), 14, "dim", true))
+	if had_focus:
+		_focus_first()
+
+
+func _grid() -> GridContainer:
+	var g := GridContainer.new()
+	g.columns = 4
+	g.add_theme_constant_override("h_separation", 14)
+	g.add_theme_constant_override("v_separation", 6)
+	return g
+
+
+## One row per example in `list`: its button, what it is about (and its
+## guide pages), Edit my copy, its level.
+func _add_examples(list: GridContainer, examples_list: Array) -> void:
+	var dir := copies_dir()
+	for e in examples_list:
 		var file := str(e["path"]).get_file()
 		var b := _button(str(e["title"]), "Run %s here as it is: nothing to set up, and the original stays unchanged" % file)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -348,19 +396,3 @@ func _build() -> void:
 		tags.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		tags.add_child(tag)
 		list.add_child(tags)
-	_box.add_child(_label("Your copies are saved in %s." % shown_dir(dir), 13, "dim", true))
-
-	_box.add_child(HSeparator.new())
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	_box.add_child(row)
-	var open := _button("Open your own .s file…", "Open an assembly (.s) file (Ctrl/Cmd+O)")
-	open.pressed.connect(func(): open_file_requested.emit())
-	row.add_child(open)
-	var guide := _button("Read the guide (F1)", "How to use picosim, starting with your first five minutes")
-	guide.pressed.connect(func(): guide_requested.emit())
-	row.add_child(guide)
-
-	_box.add_child(_label("You are on Level %s. Raise the Level (top right) when your class gets to memory, the Pico's pins or the inside of the CPU: each level shows a little more. Keys: Tab moves between buttons, Enter or Space presses one." % Level.title(Level.current), 14, "dim", true))
-	if had_focus:
-		_focus_first()

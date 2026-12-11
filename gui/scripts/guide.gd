@@ -551,6 +551,8 @@ func _add_topics() -> void:
 
 	_topic("examples2", "Level 2 examples", _examples2())
 
+	_topic("cview", "C and the compiler", _cview())
+
 	_section("Two cores")
 
 	_topic("cores", "Two cores", _cores())
@@ -972,6 +974,7 @@ func _add_topics() -> void:
 	keys += _row("B", "Step back: undo the last step (hold to repeat)")
 	if Level.at_least(2):
 		keys += _row("O", "Step over: run a whole bl call, stop on the line after it")
+		keys += _row("L  /  Shift+L", "a C program: Step C line / step back one C line")
 	if Level.at_least(3):
 		keys += _row("C  or  F11", "Step cycle: one clock cycle (hold to repeat)")
 	keys += _row("Space  or  F5", "Run / Pause")
@@ -2039,6 +2042,28 @@ func _gpio() -> String:
 
 
 ## "The Level 2 examples": each example with what to watch and something to try.
+func _cview() -> String:
+	var t := _h("C and the compiler")
+	t += "Open a [b].c[/b] file (or one of the C examples) and picosim builds it with the real ARM compiler, [code]arm-none-eabi-gcc[/code], the one a Pico program is built with. The processor never sees C: it runs the Thumb instructions the compiler made. picosim runs exactly those, on the same registers, memory, board and datapath as an assembly program.\n"
+	t += _sub("The C tab")
+	t += "A C program gets a [b]C[/b] tab next to Disassembly. On the left is your C; on the right, every instruction the compiler made, in the order they are in memory, each under the C line it came from. A line and its instructions share a colour. Click a C line to light up its instructions, or click an instruction to find its line. ▶ marks where the program is in both lists.\n"
+	t += "• " + _k("Step C line ▶") + " runs every instruction of the current line and stops at the next line. Above the lists it says how many instructions the line took and how many cycles they cost. A call to putchar or getchar counts as part of the line.\n"
+	t += "• " + _k("◀ C line") + " undoes the line that ran last.\n"
+	t += "• Keys: " + _k("L") + " steps a C line, " + _k("Shift+L") + " steps one back.\n"
+	t += "• The toolbar's " + _k("Step instruction") + " still runs one instruction, so you can go through a line one instruction at a time.\n"
+	t += "• [b]Variables[/b] (under the lists) says where each local variable is kept just now: a register (with its value), a place on the stack, or nowhere at all.\n"
+	t += _sub("-O0, -Og and -O2")
+	t += "The [b]Build with[/b] menu tells the compiler how hard to work. The C stays the same; the instructions do not.\n"
+	t += "• [code]-O0[/code]: no optimisation. Every variable lives on the stack, and every line has instructions of its own. Easy to follow, and slow.\n"
+	t += "• [code]-Og[/code] (the default): optimised for debugging. Variables stay in registers, and the lines stay in order.\n"
+	t += "• [code]-O2[/code]: fully optimised. Lines merge and move, some variables disappear, and small functions are copied into their callers. A line number in [color=%s]yellow[/color] is a line the compiler moved or merged: hover over it for why.\n" % _c("yellow")
+	t += "picosim builds the file again when you pick a level, and remembers your choice for that file. Compare the instruction count and the cycles in the Performance window at each level.\n"
+	t += _note("Why the compiler's name and flags are shown", "Another version of gcc, or other flags, can make different instructions from the same C. The line above the lists says exactly how this build was made, so anyone can make the same one.", "accent")
+	t += _sub("What your C can use")
+	t += "There is no C library: [code]#include \"picosim.h\"[/code] gives you [code]putchar[/code] and [code]getchar[/code] (the same OS functions an assembly program calls with [code]bl[/code]), plus the Pico's register names. [code]main[/code] is started by the OS, as in assembly. Inline [code]asm(...)[/code] works too, and the C tab marks the lines that use it.\n"
+	return t
+
+
 func _examples2() -> String:
 	var t := _h("Level 2 examples")
 	t += "Open each one from " + _k("Examples") + ". Every file starts with its own [i]What to watch[/i] comment. The values below are what picosim really shows.\n"

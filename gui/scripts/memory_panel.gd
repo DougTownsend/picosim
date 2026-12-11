@@ -24,7 +24,11 @@ var font: Font
 
 const MemoryView := preload("res://scripts/memory_view.gd")
 const SioView := preload("res://scripts/sio_view.gd")
+const CPanel := preload("res://scripts/c_panel.gd")
+const C_TAB := 3
 var mem_view
+var c_panel                 # the C tab (c_panel.gd): a .c program's C beside its instructions
+var _c_path := ""           # the C file the C tab was last opened for
 var sio_view                # Stage 5 T6: the SIO tab (Levels 3-4, once core 1 is launched)
 var cur1_item: TreeItem = null   # core 1's ▶ row (orange), Levels 3-4 with two cores
 var _dual := false
@@ -71,6 +75,11 @@ func _ready() -> void:
 	tabs.set_tab_title(2, "SIO")
 	tabs.set_tab_tooltip(2, "The two cores' FIFOs and spinlocks (the SIO block)")
 	tabs.set_tab_hidden(2, true)
+	c_panel = CPanel.new()
+	tabs.add_child(c_panel)
+	tabs.set_tab_title(C_TAB, "C")
+	tabs.set_tab_tooltip(C_TAB, "Your C, beside the instructions the compiler made for it")
+	tabs.set_tab_hidden(C_TAB, true)
 	# the Memory tab is kept up to date only while it is open
 	# (the hint under the Disassembly comes back when its tab does)
 	tabs.tab_changed.connect(func(_t):
@@ -90,7 +99,7 @@ func _ready() -> void:
 ## The Memory tab, the Raw column and the OS rows appear from level 2
 ## (Memory & I/O); level 1 shows only the student's own program.
 func set_level(n: int) -> void:
-	if n < 2:
+	if n < 2 and tabs.current_tab == 1:
 		tabs.current_tab = 0
 	tabs.set_tab_hidden(1, n < 2)
 	_show_sio_tab()
@@ -119,9 +128,27 @@ func _show_sio_tab() -> void:
 	tabs.set_tab_hidden(2, not on)
 
 
+## The C tab: shown for a .c program, and opened when that file is opened
+## (not on every rebuild, so a student on another tab stays there).
+func _show_c_tab(path: String) -> void:
+	var c := path.to_lower().ends_with(".c")
+	tabs.set_tab_hidden(C_TAB, not c)
+	if not c:
+		if tabs.current_tab == C_TAB:
+			tabs.current_tab = 0
+		c_panel.set_view({"c": false})
+		_c_path = ""
+		return
+	Backend.send("c_view")
+	if path != _c_path:
+		_c_path = path
+		tabs.current_tab = C_TAB
+
+
 func _on_text_scale(s: float) -> void:
 	mem_view.set_text_scale(s)
 	sio_view.set_text_scale(s)
+	c_panel.set_text_scale(s)
 	_text_scale = s
 	_size_columns()
 
@@ -205,6 +232,7 @@ func _build_hex() -> Control:
 func set_program(prog: Dictionary) -> void:
 	if prog != _prog:
 		mem_view.set_program(prog)
+	_show_c_tab(str(prog.get("path", "")))
 	_prog = prog
 	tree.clear()
 	items.clear()
@@ -324,6 +352,7 @@ func update_state(st: Dictionary) -> void:
 	if follow_item != null and follow.button_pressed:
 		tree.scroll_to_item(follow_item, true)
 	_show_mem_hint(st)
+	c_panel.update_state(st)
 	btn_main.visible = Level.at_least(2) and st.get("at_boot", false) and not st.get("running", false)
 	_update_memory(st)
 

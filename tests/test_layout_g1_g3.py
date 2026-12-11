@@ -31,7 +31,8 @@ def _server(name):
 class UsesConsoleTest(unittest.TestCase):
     def test_programs_that_print_or_read(self):
         for name, want in [('01_hello.s', True), ('06_echo.s', True), ('04_memory.s', False),
-                           ('05_blink_led.s', False), ('11_systick.s', True)]:
+                           ('05_blink_led.s', False), ('11_systick.s', True),
+                           ('c/03_count_loop.c', True), ('c/04_memory.c', False)]:
             s, sent = _server(name)
             prog = [m for m in sent if m.get('type') == 'program'][-1]
             self.assertIs(prog['uses_console'], want, name)

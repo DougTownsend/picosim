@@ -141,6 +141,7 @@ var _demo_core := 0              # --demo-core=1: pick core 1's tab before the s
 var _demo_cycles := 0
 var _demo_steps := 0              # --demo-steps N: press Step N times
 var _demo_back := 0               # --demo-back N: then Step back N times
+var _demo_c_lines := 0            # --demo-c-lines N: Skip to main, then Step C line N times
 var _demo_run := -1               # --demo-run CPS: press Run at that speed (0 = Max)
 var _demo_click_pin := 0
 var _demo_component := ""
@@ -194,6 +195,8 @@ func _ready() -> void:
 			_demo_steps = int(args[i + 1])
 		if args[i] == "--demo-back" and i + 1 < args.size():
 			_demo_back = int(args[i + 1])
+		if args[i] == "--demo-c-lines" and i + 1 < args.size():
+			_demo_c_lines = int(args[i + 1])
 		if args[i] == "--demo-run" and i + 1 < args.size():
 			_demo_run = int(args[i + 1])
 		if args[i] == "--demo-click-pin" and i + 1 < args.size():
@@ -249,6 +252,11 @@ func _process(_delta: float) -> void:
 			Backend.send("step_back")
 		_demo_steps = 0
 		_demo_back = 0
+	if _demo_c_lines > 0 and Backend.state.get("loaded", false) and not mem_panel.c_panel.view.is_empty():
+		Backend.send("run_to_main")
+		for i in _demo_c_lines:
+			Backend.send("step_c_line")
+		_demo_c_lines = 0
 	if _demo_goto != "" and walk_panel._items.size() > 0:
 		walk_panel._goto(int(_demo_goto.get_slice(":", 0)), int(_demo_goto.get_slice(":", 1)))
 		_demo_goto = ""
@@ -480,7 +488,7 @@ func _build_ui() -> void:
 	file_dialog = FileDialog.new()
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	file_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	file_dialog.filters = PackedStringArray(["*.s ; ARM assembly", "*.elf ; ELF binary"])
+	file_dialog.filters = PackedStringArray(["*.s ; ARM assembly", "*.c ; C (picosim compiles it and shows the instructions)", "*.elf ; ELF binary"])
 	file_dialog.use_native_dialog = true
 	file_dialog.title = "Open assembly program"
 	file_dialog.file_selected.connect(func(p): Backend.send("load", {"path": p}))
@@ -835,10 +843,13 @@ func _fill_examples() -> void:
 		var e: Dictionary = list[i]
 		var tag := "" if Level.at_least(int(e["level"])) else "   (Level %d)" % int(e["level"])
 		var ch := Welcome.topic_tag(e)   # the guide page it mostly teaches
+		if e.get("c", false) and (i == 0 or not list[i - 1].get("c", false)):
+			pop.add_separator("In C: what the compiler makes")
 		pop.add_item(str(e["title"]) + ("   · " + ch if ch != "" else "") + tag, i)
 		var tip := Welcome.topic_tip(e)
-		pop.set_item_tooltip(i, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
-		pop.set_item_metadata(i, e["path"])
+		var at := pop.get_item_index(i)
+		pop.set_item_tooltip(at, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
+		pop.set_item_metadata(at, e["path"])
 	if list.is_empty():
 		pop.add_item("no examples folder found")
 		pop.set_item_disabled(0, true)
@@ -1543,12 +1554,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
-## S, B, O, C and Space (the letter keys for stepping).  True if it was one.
+## S, B, O, C, L and Space (the letter keys for stepping).  True if it was one.
 func _step_key(k: InputEventKey) -> bool:
 	var plain := not (k.is_command_or_control_pressed() or k.alt_pressed)
-	if not plain or not Backend.state.get("loaded", false) or not k.keycode in [KEY_S, KEY_O, KEY_C, KEY_B, KEY_SPACE]:
+	if not plain or not Backend.state.get("loaded", false) or not k.keycode in [KEY_S, KEY_O, KEY_C, KEY_B, KEY_L, KEY_SPACE]:
 		return false
-	if k.echo and not k.keycode in [KEY_S, KEY_C, KEY_B]:
+	if k.keycode == KEY_L and mem_panel.c_panel.view.is_empty():
+		return false                    # L is a C program's key only
+	if k.echo and not k.keycode in [KEY_S, KEY_C, KEY_B, KEY_L]:
 		return true                     # held: no repeats, but the key is still ours
 	if mode_select.selected != 0:
 		return false
@@ -1561,6 +1574,10 @@ func _step_key(k: InputEventKey) -> bool:
 			if Level.at_least(2) and not btn_over.disabled: Backend.send("step_over")
 		KEY_C:
 			if Level.at_least(3) and not btn_cycle.disabled: _step_cycle()
+		KEY_L:   # the C view: Step C line, Shift+L ◀ C line
+			var cp = mem_panel.c_panel
+			var b: Button = cp.btn_back if k.shift_pressed else cp.btn_step
+			if not b.disabled: b.pressed.emit()
 		KEY_SPACE:
 			if not btn_run.disabled or Backend.state.get("running", false): _toggle_run()
 	return true
@@ -1909,6 +1926,7 @@ func _update_controls() -> void:
 	btn_back.disabled = not (loaded and sim) or not st.get("can_back", false) or blocked
 	btn_run.disabled = not (loaded and sim) or halted or blocked
 	btn_run.text = "Pause" if st.get("running", false) else "Run"
+	mem_panel.c_panel.set_buttons(not btn_insn.disabled and not st.get("running", false), not btn_back.disabled)
 	var pico_ctl := not sim and Level.at_least(2)
 	_dim_for_board(pico_ctl)
 	sim_controls.visible = not pico_ctl
