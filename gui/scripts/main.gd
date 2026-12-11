@@ -1936,4 +1936,5 @@ func _update_controls() -> void:
 	btn_flash.visible = pico_ctl
 	hw_help.visible = pico_ctl and guide != null
 	btn_connect.text = "Disconnect" if st.get("serial") != null else "Connect"
-	btn_flash.disabled = not loaded or not str(st.get("path", "")).ends_with(".s")
+	var flash_path := str(st.get("path", "")).to_lower()
+	btn_flash.disabled = not loaded or not (flash_path.ends_with(".s") or flash_path.ends_with(".c"))

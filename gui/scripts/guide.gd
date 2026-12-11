@@ -704,7 +704,7 @@ func _add_topics() -> void:
 	_section("Hardware", 2)
 
 	_topic("hardware", "Running on a real Pico", _h("Running on a real Pico") +
-		"The same [code].s[/code] file that runs in the simulator can run on a real Raspberry Pi Pico (or any RP2040 board) plugged into your computer by USB. picosim turns it into a [code].uf2[/code] file, the format the Pico loads programs from, and copies it to the board. This is called [b]flashing[/b], because the program is stored in the board's flash memory and stays there after you unplug it.\n" +
+		"The same [code].s[/code] or [code].c[/code] file that runs in the simulator can run on a real Raspberry Pi Pico (or any RP2040 board) plugged into your computer by USB. picosim turns it into a [code].uf2[/code] file, the format the Pico loads programs from, and copies it to the board. This is called [b]flashing[/b], because the program is stored in the board's flash memory and stays there after you unplug it.\n" +
 		_sub("What you need") +
 		"• The board and a USB cable that carries data (some cables only charge).\n" +
 		"• The tools from [code]installation.md[/code]: the ARM compiler, git and, ideally, [code]picotool[/code]. Your teacher has probably installed them already.\n" +
@@ -717,7 +717,8 @@ func _add_topics() -> void:
 		_sub("What is different on the board") +
 		"• The build defines [code]PICOSIM_HARDWARE[/code], so a program can use bigger delays on the board ([code].ifdef PICOSIM_HARDWARE[/code], as the LED examples do): the real chip runs millions of instructions a second.\n" +
 		"• Your " + _k("⚙ Settings") + " values (pins and wiring) are built in.\n" +
-		"• Your [code]main:[/code] is renamed [code]asm_main[/code] and called by the Pico SDK after it has started USB. When [code]main[/code] returns, the board does not halt: it waits, with USB still running, so its last output stays in the console and the next Flash works.\n" +
+		"• A C program is built at the [b]Build with[/b] level you chose in the " + _link("cview", "C tab") + ", so the board runs the instructions you stepped through. It can test [code]#ifdef PICOSIM_HARDWARE[/code].\n" +
+		"• Your [code]main:[/code] (or a C program's [code]main[/code]) is renamed [code]asm_main[/code] and called by the Pico SDK after it has started USB. When [code]main[/code] returns, the board does not halt: it waits, with USB still running, so its last output stays in the console and the next Flash works.\n" +
 		"• Stepping, the registers, the Memory tab and the CPU diagram work only in [b]Simulator[/b] mode. Switch back to it to debug.\n" +
 		_sub("If Flash fails") +
 		"The status text says [i]Flash failed — see console[/i]; the console shows why:\n" +
@@ -725,7 +726,7 @@ func _add_topics() -> void:
 			["[code]picotool could not find or access the Pico[/code] or [code]Put the Pico in BOOTSEL mode[/code]", "Unplug the board, hold BOOTSEL, plug it back in, let go, and click Flash again."],
 			["[code]'picotool' was not found and no RPI-RP2 volume is mounted[/code]", "No picotool: put the board in BOOTSEL mode as above, so its drive appears."],
 			["[code]git is not on PATH[/code], [code]ARM GNU C/C++ compiler was not found[/code] or [code]has no C library (newlib)[/code]", "A tool is missing: see [code]installation.md[/code] or ask your teacher."],
-			["an assembler error", "Your program does not assemble: fix it in the Simulator first."],
+			["an assembler or compiler error", "Your program does not build: fix it in the Simulator first."],
 		], 1), 2)
 
 	_topic("testing", "Testing: picosim vs. RP2040", _h("Testing: picosim vs. a real RP2040") +
@@ -2061,6 +2062,8 @@ func _cview() -> String:
 	t += _note("Why the compiler's name and flags are shown", "Another version of gcc, or other flags, can make different instructions from the same C. The line above the lists says exactly how this build was made, so anyone can make the same one.", "accent")
 	t += _sub("What your C can use")
 	t += "There is no C library: [code]#include \"picosim.h\"[/code] gives you [code]putchar[/code] and [code]getchar[/code] (the same OS functions an assembly program calls with [code]bl[/code]), plus the Pico's register names. [code]main[/code] is started by the OS, as in assembly. Inline [code]asm(...)[/code] works too, and the C tab marks the lines that use it.\n"
+	t += _sub("On a real Pico")
+	t += _k("Flash") + " works for a C program too (" + _link("hardware", "Running on a real Pico") + "). The board gets the same instructions the C tab shows: picosim builds your file at the level in [b]Build with[/b], with the same compiler. Only the calls are different: on the board, [code]putchar[/code] and [code]getchar[/code] are the Pico SDK's, over USB.\n"
 	return t
 
 

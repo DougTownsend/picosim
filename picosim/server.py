@@ -2638,20 +2638,23 @@ class Server:
             self.send_state()
 
     def cmd_flash(self, msg):
-        if not self.path or not self.path.endswith('.s'):
-            return self.error("flashing needs a loaded .s file")
+        from . import cview
+        if not self.path or not (self.path.endswith('.s') or cview.is_c(self.path)):
+            return self.error("flashing needs a loaded .s or .c file")
         if self.flash_thread and self.flash_thread.is_alive():
             return self.error("flash already in progress")
         self.close_serial()
         self.console(f"[building and flashing {os.path.basename(self.path)}...]\n", 'system')
         path = prog_settings.effective_source(self.path)   # with the student's settings
+        # a C program is built at the -O level chosen in picosim (the C tab)
+        opt = cview.opt_level(self.path) if cview.is_c(self.path) else None
 
         def work():
             from .uf2 import flash_uf2
             buf = io.StringIO()
             try:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    ok = flash_uf2(path)
+                    ok = flash_uf2(path, opt)
             except Exception as e:     # report, don't kill the server
                 buf.write(f"{e}\n")
                 ok = False

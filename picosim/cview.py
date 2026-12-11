@@ -34,6 +34,9 @@ OPT_ABOUT = {
 }
 MACHINE_FLAGS = ('-mcpu=cortex-m0plus', '-mthumb')
 C_FLAGS = ('-ffreestanding', '-nostdlib', '-g')
+# On a Pico the SDK links the program, so only the flags that change the code
+# the compiler makes go with it (uf2.py): the same instructions as in picosim.
+C_FLAGS_HARDWARE = ('-ffreestanding',)
 
 _ASM = re.compile(r'\b(?:__asm__|__asm|asm)\b\s*(?:volatile|__volatile__|goto|inline)?\s*\(')
 
