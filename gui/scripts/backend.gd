@@ -4,9 +4,17 @@ extends Node
 ## Normally `picosim --gui` starts the server and passes `--port N` after
 ## Godot's `--` separator.  When the project is run straight from the editor
 ## there is no port, so we start `python3 -m picosim.server` ourselves.
+##
+## The connection is private: whoever starts the server makes a secret for
+## this run and passes it in the environment variable PICOSIM_TOKEN (not on
+## the command line, which other users can read).  The first line we send is
+## {"cmd": "hello", "token": …}; the server ignores everything until then
+## and closes a connection without it (picosim/server.py).
 
 signal connected
 signal disconnected
+## The backend stopped and a new one is being started (restarts left after this one).
+signal restarting(left: int)
 signal state_changed(state: Dictionary)
 signal program_loaded(program: Dictionary)
 signal console_output(text: String, source: String)
@@ -27,17 +35,36 @@ signal settings_error(message: String)
 signal facts_received
 ## Testing (picosim vs. a real RP2040): every {"type": "hw"} message.
 signal hw_message(msg: Dictionary)
+## The 2-stage pipeline was asked for partway through an instruction: it
+## starts between instructions, so the machine did not change (picosim/server.py
+## cmd_set_machine).  {machine, insn, done, total}
+signal machine_waiting(msg: Dictionary)
+## Inside a datapath block (picosim/inside.py): gates and truth table for one bit.
+signal inside_received(data: Dictionary)
 
 var tcp := StreamPeerTCP.new()
 var port := 0
 var buf := PackedByteArray()
 var state: Dictionary = {}
+var _last_gpio: Array = []       # the last "gpio" list a state carried
 var facts: Dictionary = {}       # from picosim/teaching.py; empty until the server sends them
 var program: Dictionary = {}
+## Which core printed the console text being emitted (0, 1), or -1 (the
+## server did not say: system notes, the Pico, UART).  Stage 5 T6 (E7).
+var console_core := -1
+var load_error: Dictionary = {}   # the last load_error message, kept while the build is stale
 var online := false
 var _server_pid := -1
 var _retry := 0.0
 var _connect_attempts := 0
+var _token := ""                 # this run's secret (PICOSIM_TOKEN)
+## A server that stops (a crash in the core, the GUI stalled past the
+## server's send timeout) is replaced by a new one, at most this many times
+## a session, so one that dies at once cannot restart for ever.
+const MAX_RESTARTS := 3
+var restarts := 0                # servers started to replace one that stopped
+var restarted := false           # the server now connected replaced one (main.gd reloads)
+var _quitting := false
 
 
 func _ready() -> void:
@@ -45,6 +72,9 @@ func _ready() -> void:
 	for i in args.size():
 		if args[i] == "--port" and i + 1 < args.size():
 			port = int(args[i + 1])
+	_token = OS.get_environment("PICOSIM_TOKEN")
+	# keep it out of the programs the GUI starts (the text editor)
+	OS.unset_environment("PICOSIM_TOKEN")
 	if port == 0:
 		_spawn_server()
 	_try_connect()
@@ -52,12 +82,42 @@ func _ready() -> void:
 
 func _spawn_server() -> void:
 	port = 47000 + randi() % 2000
+	_token = Crypto.new().generate_random_bytes(32).hex_encode()
 	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
 	var python := OS.get_environment("PICOSIM_PYTHON")
 	if python == "":
-		python = "python3"
-	_server_pid = OS.create_process("/usr/bin/env", ["PYTHONPATH=" + repo, python,
-		"-m", "picosim.server", "--port", str(port)])
+		python = "python" if OS.get_name() == "Windows" else "python3"
+	# the server inherits the secret and PYTHONPATH from our environment, only
+	# for its start (no /usr/bin/env, which Windows does not have)
+	var old_path := OS.get_environment("PYTHONPATH")
+	OS.set_environment("PICOSIM_TOKEN", _token)
+	var sep := ";" if OS.get_name() == "Windows" else ":"
+	OS.set_environment("PYTHONPATH", repo if old_path == "" else repo + sep + old_path)
+	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", str(port)])
+	OS.unset_environment("PICOSIM_TOKEN")
+	if old_path == "":
+		OS.unset_environment("PYTHONPATH")
+	else:
+		OS.set_environment("PYTHONPATH", old_path)
+
+
+## Start a new server in place of the one that stopped and connect to it.
+## The machine's state is lost; main.gd loads the program again (`restarted`).
+func _restart_server() -> void:
+	if _quitting or restarts >= MAX_RESTARTS:
+		return
+	restarts += 1
+	restarting.emit(MAX_RESTARTS - restarts)
+	if _server_pid > 0:
+		OS.kill(_server_pid)         # ours, if it is still there but not answering
+	_server_pid = -1
+	buf.clear()
+	_spawn_server()
+	if _server_pid <= 0:
+		return                       # no Python here: stay disconnected
+	restarted = true
+	_connect_attempts = 0
+	_retry = 0.3
 
 
 func _try_connect() -> void:
@@ -72,12 +132,15 @@ func _process(delta: float) -> void:
 	if st == StreamPeerTCP.STATUS_CONNECTED:
 		if not online:
 			online = true
+			# the hello comes first: until it arrives the server does nothing
+			tcp.put_data((JSON.stringify({"cmd": "hello", "token": _token}) + "\n").to_utf8_buffer())
 			connected.emit()
 		_read()
 	elif st == StreamPeerTCP.STATUS_ERROR or st == StreamPeerTCP.STATUS_NONE:
 		if online:
 			online = false
 			disconnected.emit()
+			_restart_server()
 		elif _connect_attempts < 100:
 			_retry -= delta
 			if _retry <= 0.0:
@@ -108,19 +171,33 @@ func _handle(msg: Variant) -> void:
 		return
 	match msg.get("type", ""):
 		"state":
+			# a loaded state leaves out "gpio" when the pins are the same as
+			# in the last one the server sent (server.py, review panel E6)
+			if msg.has("gpio"):
+				_last_gpio = msg["gpio"]
+			elif msg.get("loaded", false):
+				msg["gpio"] = _last_gpio
 			state = msg
 			state_changed.emit(msg)
 		"program":
 			program = msg
+			load_error = {}
 			program_loaded.emit(msg)
 		"console":
+			var core = msg.get("core")
+			console_core = int(core) if core != null else -1
 			console_output.emit(msg["text"], msg["source"])
 		"console_reset":
 			console_reset.emit(msg.get("note", ""), msg.get("text", ""))
 		"error":
 			error_received.emit(msg["message"])
 		"load_error":
+			load_error = msg
 			load_failed.emit(msg["path"], msg["message"], msg.get("errors", []))
+		"machine_wait":
+			machine_waiting.emit(msg)
+		"inside":
+			inside_received.emit(msg)
 		"serial_ports":
 			serial_ports_listed.emit(msg["ports"])
 		"flash_done":
@@ -154,7 +231,13 @@ func send(cmd: String, args: Dictionary = {}) -> void:
 	tcp.put_data((JSON.stringify(d) + "\n").to_utf8_buffer())
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_quitting = true
+
+
 func _exit_tree() -> void:
+	_quitting = true
 	if _server_pid > 0:
 		OS.kill(_server_pid)
 
@@ -169,7 +252,7 @@ static func set_text(c: Control, s: String) -> void:
 		c.text = s
 
 
-## Override a theme colour only when it differs (an override change makes the
+## Override a theme color only when it differs (an override change makes the
 ## control and its container lay themselves out again).
 static func set_color(c: Control, item: StringName, col: Color) -> void:
 	if not c.has_theme_color_override(item) or c.get_theme_color(item) != col:
@@ -206,9 +289,10 @@ static func in_os(a: int) -> bool:
 	return a >= FLASH_BASE and a < OS_END
 
 
-## An address as picosim shows it: 8 hex digits, no 0x (10000104).
+## An address as picosim shows it: 0x and 8 hex digits (0x10000104), so it
+## is never read as a decimal number.
 static func addr(a: Variant) -> String:
-	return "%08X" % int(a)
+	return "0x%08X" % int(a)
 
 
 static func hex32(v: Variant) -> String:
@@ -219,6 +303,9 @@ static func hex16(v: Variant) -> String:
 	return "0x%04X" % int(v)
 
 
+## A value typed for a register: 0x… hex, 0b… binary, digits (or #digits)
+## decimal, else bare hex.  Go to in the Memory tab reads an address, so
+## there bare digits are hex (memory_view.gd _on_goto) before this is tried.
 static func parse_number(text: String) -> Variant:
 	var t := text.strip_edges().to_lower().replace("_", "")
 	if t.begins_with("0x"):

@@ -29,7 +29,7 @@ import struct
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
-from ..memmap import (FLASH_BASE, OS_END, USER_BASE, MAIN_PTR, SRAM_BASE, SRAM_END,
+from ..memmap import (FLASH_BASE, USER_BASE, MAIN_PTR, SRAM_BASE,
                       STACK_TOP, fmt)
 
 CODE_HW = 0x20020000          # where the chip holds picosim's flash (0x10000000)
@@ -40,7 +40,7 @@ BENCH_TABLE = 0x2001E000      # chip address of os_hw.s's SysTick table
 BENCH_MAX = 250
 DATA_LIMIT = BENCH_TABLE      # the program's .data and .bss must end below this
 STACK_KEEP = 0x4000           # the top 16 KiB of SRAM (the stack) is cleared and compared
-OS_CALLS = ('putchar', 'getchar', 'bench_start', 'bench_stop')
+OS_CALLS = ('putchar', 'getchar', 'bench_start', 'bench_stop', 'isr_unhandled', 'launch_core1')
 OFFSET = CODE_OFF             # (older name)
 
 

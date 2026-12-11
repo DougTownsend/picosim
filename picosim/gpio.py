@@ -27,8 +27,8 @@ One pin, as the RP2040 builds it (datasheet §2.19, IO_BANK0 STATUS names):
            -> CTRL.INOVER -> INTOPERI = what GPIO_IN reads
   irq:     INTR's level and edge bits follow CTRL.IRQOVER applied to
            INFROMPAD (measured: INOVER does not reach INTR, IRQOVER does);
-           PROCn_INTS = (INTR | PROCn_INTF) & PROCn_INTE.  Nothing interrupts
-           the core yet (Stage 4); a program can poll the bits.
+           PROCn_INTS = (INTR | PROCn_INTF) & PROCn_INTE.  PROC0_INTS drives
+           IO_IRQ_BANK0 (IRQ 13) to core 0's NVIC (irq_lines).
 
 Time (GPIO.clock: the core's live RP2040 cycle count, CPUCore.m0_cycles):
   a pull change moves the pin PULL_RISE_CYCLES / PULL_FALL_CYCLES after the
@@ -82,11 +82,22 @@ _PADS_SWCLK_RESET, _PADS_SWD_RESET = 0xDA, 0x5A     # SVD reset values
 # measured by campaign F on 2026-11-17 (hwfacts/peripherals/gpio_flashed.json):
 # GP2 of a Pico W on a breadboard, nothing wired to it, clk_sys 125 MHz.
 # With the synchroniser bypassed the load first saw the rise at 5 + 49 and
-# the fall at 5 + 67 cycles; with it on, at 5 + 52 and 5 + 70.  A pin with
+# the fall at 5 + 67 cycles; with it on, at 5 + 52 and 5 + 69.  A pin with
 # more wiring on it (more capacitance) takes longer.  None would mean "at once".
 PULL_RISE_CYCLES = 54        # synchroniser bypassed
 PULL_FALL_CYCLES = 72
-SYNC_CYCLES = 3              # the synchroniser's own delay (datasheet: 2; measured: 3, rise and fall)
+SYNC_CYCLES = 2              # the synchroniser's own delay, as the datasheet says.  Measured 2026-12-01 by
+                             # the driven-edge sweep (discover/cases/peripherals.py _flashed_gpio_drive,
+                             # --pins 2; 10 repeats per delay, run 20261201-153411): 2 cycles on both the
+                             # rise and the fall.  Campaign F's pull sweep (3 rise, 2 fall) could not
+                             # resolve it, because the slow analog pulls left D unsteady on both edges.
+GPIO_IRQ_DELAY = 6           # a pin's change (the SIO store's cycle) -> IO_IRQ_BANK0 at the NVIC.
+                             # Measured 2026-12-03 (discover gpioirq --pins 2, peripherals/gpio_irq.json):
+                             # SIO store to the handler's first load is 20 cycles, spinning or in WFI,
+                             # with or without PROC_IN_SYNC_BYPASS (which only bypasses the SIO GPIO_IN
+                             # path); picosim gave 17 from WFI, the line held only by the 2-cycle
+                             # STORE_PEND_DELAY.  Fitted on the WFI case.  INTR itself still latches at
+                             # the change.
 
 # IO_BANK0 GPIOn_STATUS bits
 ST_OUTFROMPERI, ST_OUTTOPAD = 1 << 8, 1 << 9
@@ -116,6 +127,16 @@ def _override(mode, value):
     return (bool(value), not value, False, True)[mode & 3]
 
 
+def _bits(mask):
+    """The pin numbers whose bits are set in `mask`."""
+    out = []
+    while mask:
+        low = mask & -mask
+        out.append(low.bit_length() - 1)
+        mask ^= low
+    return out
+
+
 class GPIO(MemoryBlock):
     """Simulated RP2040 GPIO peripheral block.
 
@@ -126,13 +147,17 @@ class GPIO(MemoryBlock):
 
     # State a copy of the machine needs (explain.py's forecast): copy_from().
     _STATE = ('_oe', '_out', '_resets', '_resets_done', '_pads_written')
-    _LISTS = ('_ext', '_ctrl', '_pads', '_base', '_irq_in', '_edges', '_syscfg')
+    _LISTS = ('_ext', '_ctrl', '_pads', '_base', '_irq_in', '_edges', '_syscfg', '_line_at')
 
     def __init__(self):
         super().__init__()                  # no single base/size; handles() overrides
         self._oe  = 0                       # SIO output-enable bitmask
         self._out = 0                       # SIO output-level bitmask
         self._ext = [None] * NUM_PINS       # external drive: None=Z, True=1, False=0
+        # reads of an input register (GPIO_IN, GPIO_HI_IN, GPIOn_STATUS, INTR,
+        # INTS): a program that reads input is not scored on Stretch goals
+        # (challenge.measure), since its count can change from run to run
+        self.input_reads = 0
         self._ctrl = [0x1F] * NUM_PINS      # IO_BANK0 CTRL (FUNCSEL + overrides)
         # PADS_BANK0 registers (GPIO0-29, then SWCLK and SWD).  The pulls a pin
         # has come from here; _pads_written marks the pins a program has
@@ -152,6 +177,7 @@ class GPIO(MemoryBlock):
         self._gin = 0                       # GPIO_IN while nothing moves (set by _update)
         self._irq_in = [False] * NUM_PINS   # the level INTR follows (IRQOVER applied)
         self._edges = [0] * NUM_PINS        # latched EDGE_LOW / EDGE_HIGH bits
+        self._line_at = [0] * NUM_PINS      # the pin's INTS reaches IO_IRQ_BANK0 from this cycle
         self._int = {g: [[0] * 4, [0] * 4] for g in _INT_GROUPS.values()}   # INTE, INTF
         self._syscfg = [_SYSCFG[o][0] for o in sorted(_SYSCFG)]
         # RESETS: as the Pico SDK leaves them before main() runs, IO_BANK0
@@ -159,6 +185,7 @@ class GPIO(MemoryBlock):
         # program that waits for RESET_DONE works in both places.
         out = (1 << 5) | (1 << 8)
         self._resets = 0x01FFFFFF & ~out
+        self.on_change = None               # called after a pin changes from outside (cpu.CPU: IRQs)
         self._resets_done = out
 
     def copy_from(self, other):
@@ -225,18 +252,30 @@ class GPIO(MemoryBlock):
         if alias:
             old = self.read32(addr)
             val = (old ^ val, old | val, old & ~val & 0xFFFFFFFF)[alias - 1]
+        # Only the pins a write can change are worked out again (plus any pin
+        # still on its way somewhere): a blink loop's GPIO_OUT_XOR touches one
+        # pin, not all 30 (review panel E1).  None means every pin.
+        pins = None
         off = addr - _SIO_BASE
         if 0 <= off < 0x40:
+            out0, oe0 = self._out, self._oe
             self._sio_write(off, val)
+            pins = _bits((self._out ^ out0) | (self._oe ^ oe0))
         elif 0 <= addr - _IO_BANK0_BASE < 0x800:
-            self._io_bank0_write(addr - _IO_BANK0_BASE, val)
+            o = addr - _IO_BANK0_BASE
+            self._io_bank0_write(o, val)
+            if o < 8 * NUM_PINS:
+                pins = (o // 8,)                     # GPIOn_STATUS / GPIOn_CTRL
         elif 0 <= addr - _PADS_BANK0_BASE < 0x100:
-            self._pads_write(addr - _PADS_BANK0_BASE, val)
+            o = addr - _PADS_BANK0_BASE
+            self._pads_write(o, val)
+            if 4 <= o < 4 + 4 * NUM_PINS:
+                pins = ((o - 4) // 4,)               # GPIOn pad (offset 0 is VOLTAGE_SELECT)
         elif 0 <= addr - _SYSCFG_BASE < 0x100:
             self._syscfg_write(addr - _SYSCFG_BASE, val)
         elif 0 <= addr - _RESETS_BASE < 0x100:
             self._resets_write(addr - _RESETS_BASE, val)
-        self._update()
+        self._update(pins)
 
     # ── one pin, output side ──────────────────────────────────────────────────
     # FUNCSEL picks which peripheral drives the pin.  Only SIO (5) is
@@ -312,13 +351,30 @@ class GPIO(MemoryBlock):
         """GPIO_IN's bit: INTOPERI through the processor's synchroniser."""
         return self._in_to_peri(i, now - SYNC_CYCLES if self._synced(i) else now)
 
+    def _fold(self, i, now):
+        """Fold pin i's changes that can no longer be looked at into _base.
+        Nothing looks further back than the synchroniser (GPIO_IN sees the
+        level SYNC_CYCLES ago; STATUS, INTR and the board view see it now)
+        and time only goes forward, so a change at or before
+        now - SYNC_CYCLES - 1 is history: the level at every time anything
+        will ask about is the same with it folded.  The one rule for both
+        _advance and _update, so a long run that never reads a GPIO
+        register keeps only the changes still on their way (PERF-01)."""
+        h = self._hist[i]
+        cut = now - SYNC_CYCLES - 1
+        n = 0
+        while n < len(h) and h[n][0] <= cut:
+            n += 1
+        if n:
+            self._base[i] = h[n - 1][1]
+            del h[:n]
+
     def _advance(self, now):
         """Latch the INTR edges of every change up to `now`, and fold the
         history that can no longer be looked at into _base."""
         for i in list(self._moving):
             h = self._hist[i]
-            while h and h[0][0] <= now - SYNC_CYCLES - 1:
-                self._base[i] = h.pop(0)[1]
+            self._fold(i, now)
             self._latch(i, now)
             if not h:
                 # Settled: GPIO_IN's cached bit was computed while the pin
@@ -331,12 +387,22 @@ class GPIO(MemoryBlock):
         if irq != self._irq_in[i]:
             self._edges[i] |= EDGE_HIGH if irq else EDGE_LOW
             self._irq_in[i] = irq
+            # when the pin changed: its latest change at or before now (older
+            # ones are folded, and any time that old is already past the delay)
+            when = [w for w, _ in self._hist[i] if w <= now]
+            edge = when[-1] if when else now - SYNC_CYCLES - 1
+            self._line_at[i] = max(self._line_at[i], edge + GPIO_IRQ_DELAY)
 
-    def _update(self):
-        """After any change: where each pin is going, and the edges INTR latches."""
+    def _update(self, pins=None):
+        """After any change: where each pin is going, and the edges INTR latches.
+        `pins`: the only pins the change can affect (None: all of them).  A
+        pin still on its way (in _moving) is always looked at again."""
         now = self.clock()
-        for i in range(NUM_PINS):
+        todo = range(NUM_PINS) if pins is None else sorted(set(pins) | self._moving)
+        for i in todo:
             h = self._hist[i]
+            if h:
+                self._fold(i, now)                   # keeps the history bounded (see _fold)
             self._latch(i, now)                      # what happened before this change
             level, delay = self._target(i)
             if h and h[-1][0] > now:                 # a change still on its way ...
@@ -348,7 +414,11 @@ class GPIO(MemoryBlock):
             if h:
                 self._moving.add(i)
             self._latch(i, now)
-        self._gin = self._gpio_in_all(now)
+        if pins is None:
+            self._gin = self._gpio_in_all(now)
+        else:
+            for i in todo:
+                self._gin = self._gin & ~(1 << i) | (int(self._gpio_in_bit(i, now)) << i)
 
     def pin_level(self, i):
         """The board view's level on pin i: True/False, or None when floating (Z)."""
@@ -379,6 +449,8 @@ class GPIO(MemoryBlock):
     # ── SIO ───────────────────────────────────────────────────────────────────
 
     def _sio_read(self, off):
+        if off in (0x04, 0x08):
+            self.input_reads += 1
         if off == 0x04: return self._gpio_in()
         if off == 0x10: return self._out & _PIN_MASK
         if off == 0x20: return self._oe  & _PIN_MASK
@@ -430,8 +502,11 @@ class GPIO(MemoryBlock):
     def _io_bank0_read(self, off):
         if off < 8 * NUM_PINS:
             pin = off >> 3
+            if off & 7 == 0:
+                self.input_reads += 1
             return self._ctrl[pin] if off & 7 == 4 else self.status(pin) if off & 7 == 0 else 0
         if _INTR <= off < _INTR + 0x10:
+            self.input_reads += 1
             reg = (off - _INTR) >> 2
             return sum(self.intr(i) << 4 * (i % 8) for i in self._pins_of(reg))
         for base, group in _INT_GROUPS.items():
@@ -439,6 +514,7 @@ class GPIO(MemoryBlock):
                 kind, reg = (off - base) >> 4, (off >> 2) & 3
                 if kind < 2:
                     return self._int[group][kind][reg]
+                self.input_reads += 1
                 return sum(self._ints(group, i) << 4 * (i % 8) for i in self._pins_of(reg))
         return 0
 
@@ -523,6 +599,80 @@ class GPIO(MemoryBlock):
             raise ValueError(f"GP{pin} is configured as an output")
         self._ext[pin] = None if value is None else bool(value)
         self._update()
+        if self.on_change:
+            self.on_change()
+
+    # ── the interrupt line ────────────────────────────────────────────────────
+    irq = True
+    irq_per_core = True              # IRQ 13 is PROC0_INTS on core 0, PROC1_INTS on core 1
+
+    def irq_lines(self, core=0):
+        """IO_IRQ_BANK0 (IRQ 13) while any pin's PROCn_INTS bit is set, n =
+        `core`: each core's NVIC has its own IRQ 13 line."""
+        grp = 'proc1' if core else 'proc0'
+        inte, intf = self._int[grp]
+        if not any(inte):
+            return 0
+        now = self.clock()
+        self._advance(now)
+        for i in range(NUM_PINS):
+            if self._ints(grp, i):
+                sh = 4 * (i % 8)
+                forced = intf[i // 8] >> sh & inte[i // 8] >> sh & 0xF     # INTF: at once
+                if forced or now >= self._line_at[i]:                    # INTR: GPIO_IRQ_DELAY after the edge
+                    return 1 << 13
+        return 0
+
+    def advance(self, now):
+        self._advance(now)
+
+    def irq_rise(self, now, core=0):
+        """Read-only (interrupt-timing-plan step 2b): (the first cycle after
+        `now` at which IO_IRQ_BANK0 rises for a change that is latched or
+        still in a pin's history, 1 << 13), for core `core`'s line; (NEVER,
+        0) if none.  Changes nothing."""
+        grp = 'proc1' if core else 'proc0'
+        inte, intf = self._int[grp]
+        if not any(inte):
+            return (1 << 64) - 1, 0
+        best = (1 << 64) - 1
+        for i in range(NUM_PINS):
+            en = inte[i // 8] >> 4 * (i % 8) & 0xF
+            if not en:
+                continue
+            if self._line_at[i] > now and self._ints(grp, i):
+                best = min(best, self._line_at[i])
+            level = self._irq_in[i]
+            for when, _ in self._hist[i]:              # changes not latched yet, in order
+                irq = _override(self._ctrl[i] >> 28, self._in_from_pad(i, when))
+                if irq == level:
+                    continue
+                level = irq
+                hit = en & ((LEVEL_HIGH | EDGE_HIGH) if irq else (LEVEL_LOW | EDGE_LOW))
+                t_line = when + GPIO_IRQ_DELAY
+                if hit and t_line > now:
+                    best = min(best, t_line)
+                    break
+        return (best, 1 << 13) if best != (1 << 64) - 1 else (best, 0)
+
+    def next_event(self, now):
+        """When a pin still on its way (a pull) next changes: its INTR edge
+        can raise IO_IRQ_BANK0, and a sleeping core's time moves on to it."""
+        nxt = (1 << 64) - 1
+        for i in self._moving:
+            for when, _ in self._hist[i]:
+                if when > now:
+                    nxt = min(nxt, when)
+                    break
+        for grp in ('proc0', 'proc1'):
+            if any(self._int[grp][0]):
+                for i in range(NUM_PINS):            # a latched edge still on its way to an NVIC
+                    if self._line_at[i] > now and self._ints(grp, i):
+                        nxt = min(nxt, self._line_at[i])
+        return nxt
+
+    def funcsel(self, pin):
+        return self._ctrl[pin] & 0x1F
 
     # ── display ───────────────────────────────────────────────────────────────
 

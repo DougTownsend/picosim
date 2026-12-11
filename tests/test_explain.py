@@ -14,7 +14,8 @@ except ImportError:                     # run from inside tests/
     from test_friction import server, drive, EX
 
 EXAMPLES = ['01_hello.s', '02_add.s', '03_count_loop.s', '04_memory.s', '05_blink_led.s',
-            '07_function.s', '08_button_led.s']
+            '07_function.s', '08_button_led.s', '09_watch_alu.s', '10_bytes_words.s',
+            '13_datapath_tour.s', '14_fast_blink.s']
 
 
 def state(s):
@@ -48,6 +49,39 @@ class ForecastTest(unittest.TestCase):
                 with self.subTest(name=name, level=level):
                     self.check(name, level)
 
+    def test_forecast_on_two_cores(self):
+        # The two-core examples at Level 2.  Skipped: a Step in which core 0
+        # also ran instructions inside core 1's LDM/POP (the T3 limit: the
+        # walkthrough's `also` rows); the forecast shows one instruction.
+        # A Step from WFE sleep waits for core 1's SEV and then runs the
+        # instruction: the forecast used to say the branch went nowhere.
+        for name in ('15_two_cores_hello.s', '16_race.s', '17_race_fixed.s', '18_fifo_pingpong.s',
+                     '19_producer_consumer.s', '20_bank_conflict.s'):
+            with self.subTest(name=name):
+                s = server(os.path.join(EX, name))
+                c = s.core
+                checked = asleep = 0
+                for i in range(400):
+                    if c.halted:
+                        break
+                    run = s.explainer.forecast(c, s.prog.cpu.gpio, s.inp, False, s.prog.cpu)
+                    if run.waits:
+                        break
+                    asleep += run.asleep == 'WFE'
+                    before = c.steps
+                    s.cmd_step_insn({})
+                    drive(s)
+                    if c.steps - before != 1:
+                        continue
+                    where = f"{name} step {i + 1} ({run.text})"
+                    self.assertEqual(run.post['regs'], list(c.regs), where)
+                    self.assertEqual(run.post['flags'], {k: getattr(c, k) for k in 'NZCV'}, where)
+                    self.assertEqual(run.halted, c.halted, where)
+                    checked += 1
+                self.assertGreater(checked, 150, name)
+                if name in ('15_two_cores_hello.s', '20_bank_conflict.s'):
+                    self.assertGreater(asleep, 0, name)
+
     def test_forecast_leaves_the_machine_alone(self):
         s = server(os.path.join(EX, '05_blink_led.s'))
         c = s.core
@@ -76,6 +110,23 @@ class ExplanationTest(unittest.TestCase):
                 self.assertTrue(e['next']['simple'], e)
         return s
 
+    def test_step_after_the_end_names_the_last_instruction(self):
+        # Seen in 11_systick: after the program ended, Step said "b .L_halt ·
+        # Nothing ran" (the OS's halt loop, which never runs).
+        for level in (1, 3):
+            with self.subTest(level=level):
+                s = self.walk('02_add.s', level, steps=500)
+                self.assertTrue(s.core.halted)
+                last = state(s)['explain']['now']
+                for _ in range(2):
+                    s.cmd_step_insn({})
+                    drive(s)
+                    now = state(s)['explain']['now']
+                    self.assertEqual(now['head'], last['head'])
+                    self.assertNotIn('Nothing ran', now['simple'])
+                    self.assertNotIn('L_halt', now['head'])
+                    self.assertEqual(now['simple'].count('already finished'), 1)
+
     def test_every_example_at_every_level(self):
         for name in EXAMPLES + ['06_echo.s']:
             for level in (1, 2):
@@ -87,6 +138,28 @@ class ExplanationTest(unittest.TestCase):
         e = state(s)['explain']
         self.assertEqual(e['kind'], 'cycle')
         self.assertIn('Clock cycle', e['now']['simple'])
+
+    def test_exception_entry_cycles(self):
+        """A cycle of an exception entry is named as the entry (as the
+        walkthrough's row is), not as a cycle of the interrupted instruction,
+        which runs after the handler returns."""
+        for name, exc in (('11_systick.s', 'SysTick'), ('12_timer_blink.s', 'IRQ 0')):
+            with self.subTest(name):
+                s = server(os.path.join(EX, name))
+                for _ in range(5000):
+                    s.cmd_step_cycle({})
+                    if s.history and s.history[0].get('exception'):
+                        break
+                e = state(s)['explain']
+                self.assertTrue(e['now']['head'].startswith(exc), e['now'])
+                self.assertIn('exception entry   · cycle 0 (of 0–20)', e['now']['head'])
+                self.assertNotIn('of this instruction', e['now']['simple'])
+                self.assertIn('runs after the handler returns', e['now']['simple'])
+                self.assertIn('exception entry   · cycle 1', e['next']['head'])
+                self.assertIn('finish the entry', e['next']['goes'])
+                while s.core.in_insn:
+                    s.cmd_step_cycle({})
+                self.assertIn('last cycle of the entry', state(s)['explain']['now']['simple'])
 
     def test_hello_level_1(self):
         s = server(os.path.join(EX, '01_hello.s'), skip_boot=True, step_over_os=True)
@@ -192,7 +265,7 @@ class MemoryTabDataTest(unittest.TestCase):
         self.assertEqual([m['name'] for m in r['memories']], ['ROM', 'Flash', 'SRAM'])
         kinds = {k for _, _, k in r['runs']}
         self.assertEqual(kinds, {'insn', 'lit'})
-        self.assertEqual(r['os_code_end'], 0x1000001C)   # _start, putchar, getchar, bench_start/stop
+        self.assertEqual(r['os_code_end'], 0x1000008A)   # _start, putchar, getchar, bench_start/stop, isr_unhandled, launch_core1
 
     def test_loads_and_stores(self):
         s = server(os.path.join(EX, '04_memory.s'), skip_boot=True, step_over_os=True)
@@ -255,3 +328,43 @@ class Stage2Test(unittest.TestCase):
         shown = {st['shown'] for st in wt['steps'] if 'shown' in st}
         self.assertIn('bl       twice', shown)
         self.assertIn('bl       putchar', shown)
+
+
+class DualCoreExplainTest(unittest.TestCase):
+    """Stage 5 T7: Explain this step on the two-core examples (15-20): the
+    FIFO, spinlock, CPUID, WFE/SEV and bus-wait words, with the run's values.
+    (Their forecasts: ForecastTest.test_forecast_on_two_cores.)"""
+
+    def texts(self, name, steps=3000):
+        from picosim import explain
+        s = server(os.path.join(EX, name))
+        c = s.core
+        out = []
+        for _ in range(steps):
+            if c.halted:
+                break
+            s.cmd_step_insn({})
+            drive(s)
+            e = explain.build(s)
+            now = e['now'] or {}
+            out.append(now.get('simple', '') + ' ' + ' '.join(t for _, t in now.get('detail', [])))
+        self.assertTrue(c.halted, name)
+        return '\n'.join(out)
+
+    def test_cpuid_fifo_and_events(self):
+        t = self.texts('15_two_cores_hello.s')
+        self.assertIn('CPUID tells each core which one it is: this is core 0.', t)
+        self.assertIn('FIFO_WR sends the word to core 1', t)
+        self.assertIn('FIFO_ST = 3 (binary 0011): a word is waiting (VLD = 1)', t)
+        self.assertIn('Sent an event to the other core', t)
+        self.assertIn('so WFE cleared it to 0 and went straight on', t)
+
+    def test_spinlock_claim_and_release(self):
+        t = self.texts('17_race_fixed.s', 30000)
+        self.assertIn('lock 0 is already held, so the read gave 0', t)
+        self.assertIn('Lock 0 was free, so the read gave its bit (0x1)', t)
+        self.assertIn('Any write to a spinlock releases it: lock 0 is free again', t)
+
+    def test_bus_wait(self):
+        t = self.texts('20_bank_conflict.s', 5000)
+        self.assertIn('It waited 1 Pico cycle for the bus: the other core was using SRAM0, the same SRAM bank', t)

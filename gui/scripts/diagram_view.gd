@@ -24,7 +24,7 @@ const W := 1000.0
 const H := 640.0
 const BUS_Y := 290.0
 
-## Drawing colours: each comes from this palette key (see _load_colors).
+## Drawing colors: each comes from this palette key (see _load_colors).
 const COLOR_KEYS := {
 	"C_BG": "surface", "C_BOX": "box", "C_BOX_ACTIVE": "box_active", "C_EDGE": "edge",
 	"C_EDGE_ACTIVE": "accent", "C_WIRE": "wire", "C_WIRE_ACTIVE": "accent", "C_TEXT": "text",
@@ -49,6 +49,7 @@ var C_GLOW_HEAD: Color
 var C_SEL: Color
 
 const ComponentInfo := preload("res://scripts/component_info.gd")
+const InsideView := preload("res://scripts/inside_view.gd")
 const HeatOverlay := preload("res://scripts/heat_overlay.gd")
 const HelpButton := preload("res://scripts/help_button.gd")
 
@@ -75,12 +76,12 @@ const BOXES := {
 	"adder": [95, 180, 130, 36, "ADDRESS ADDER", "adder",
 		"Adds base + offset to form an effective address or a branch target. It is separate from the ALU."],
 	"pcmux": [360, 30, 110, 30, "PCMUX", "mux",
-		"Chooses the next PC: PC + 2 (sequential), the address adder (branch target) or the bus through CLR THUMB BIT (BX, BLX, POP {PC}, MOV/ADD PC). The FSM picks the input and asserts LD.PC."],
+		"Chooses the next PC: the incrementer (sequential), the address adder (branch target) or the bus through CLR THUMB BIT (BX, BLX, POP {PC}, MOV/ADD PC). The FSM picks the input and asserts LD.PC."],
 	"pc": [360, 100, 110, 40, "PC", "reg",
 		"Program Counter: address of the next halfword to fetch."],
-	"inc": [490, 100, 50, 40, "+2", "incr",
-		"Incrementer: PC + 2, used during fetch to step to the next halfword. PCINC selects the increment."],
-	"clrt": [560, 170, 90, 30, "CLR THUMB", "box",
+	"inc": [490, 100, 50, 40, "+2/+0", "incr",
+		"Incrementer: PC + 2 during fetch, to step to the next halfword. PCINC selects the increment: +0 when a conditional branch is not taken, so the PC reloads its own value."],
+	"clrt": [560, 170, 90, 30, "CLR THUMB BIT", "box",
 		"Clears bit 0 of a value loaded into PC from the bus (BX, BLX, POP {PC}, MOV/ADD PC) to form the halfword-aligned fetch address."],
 	"ir": [665, 30, 130, 36, "IR", "reg",
 		"Instruction Register: the 16-bit instruction (or first halfword) being executed. Its bits drive the FSM."],
@@ -91,9 +92,9 @@ const BOXES := {
 	"ext": [830, 100, 115, 34, "IMM / OFFSET", "box",
 		"Extracts immediates and offsets from IR/IR2 and zero- or sign-extends and scales them."],
 	"cond": [830, 170, 115, 34, "COND EVAL", "box",
-		"Evaluates a branch condition (IR[11:8]) against the NZCV flags and sends BranchTaken to the FSM. If it is 1 the FSM selects PCMUX=ADDER and asserts LD.PC; if 0 the PC keeps its sequential value."],
+		"Evaluates a branch condition (IR[11:8]) against the NZCV flags and sends BranchTaken to the FSM. If it is 1 the FSM selects PCMUX=ADDER; if 0 it selects the incrementer with PCINC=+0, so the PC reloads its sequential value. LD.PC is asserted either way."],
 	"vec": [665, 205, 110, 30, "VECTOR ADDR", "box",
-		"Supplies the SVCall exception-vector address (0x0000002C) to the bus through gateVector on SVC entry. picosim then runs the supervisor call directly (simplified exception model)."],
+		"Supplies the SVCall exception-vector address (0x0000002C) to the bus through GateVEC on SVC entry. picosim then runs the supervisor call directly (simplified exception model)."],
 	"mar": [30, 340, 115, 40, "MAR", "reg",
 		"Memory Address Register: the address for the next memory or I/O access."],
 	"marinc": [170, 344, 44, 32, "+4", "incr",
@@ -103,19 +104,19 @@ const BOXES := {
 	"mdr": [290, 430, 115, 40, "MDR", "reg",
 		"Memory Data Register: data just read from memory, or data about to be written."],
 	"loadext": [290, 340, 115, 32, "LOAD EXT", "box",
-		"Selects the byte/halfword lanes of a loaded value and zero- or sign-extends it to 32 bits. Its output reaches the bus through the gateMDR tri-state buffer."],
+		"Selects the byte/halfword lanes of a loaded value and zero- or sign-extends it to 32 bits. Its output reaches the bus through the GateMDR tri-state buffer."],
 	"storealign": [425, 340, 115, 32, "STORE ALIGN", "box",
 		"Places store data in the correct byte lanes and sets the byte enables for STRB/STRH."],
 	"regfile": [560, 325, 230, 165, "REGISTER FILE", "regfile",
 		"R0–R12, SP and LR. Two read ports (SR1, SR2) feed the ALU and the address muxes; the write port (DR) is loaded from the bus at the clock edge when LD.REG (or LD.SP / LD.LR) is asserted."],
-	"sett": [825, 325, 115, 30, "SET THUMB", "box",
+	"sett": [825, 325, 115, 30, "SET THUMB BIT", "box",
 		"Sets bit 0 of a return address before it is written to LR (BL, BLX)."],
 	"flags": [825, 420, 115, 40, "N Z C V", "flags",
 		"Condition flags, loaded from the ALU when LD.CC is asserted (instructions ending in S, and CMP/CMN/TST)."],
 	"sr2mux": [650, 505, 95, 26, "SR2MUX", "mux",
 		"Chooses the ALU's B input: the second register read port (SR2) or an immediate from IR."],
 	"alu": [560, 548, 185, 52, "ALU", "alu",
-		"Arithmetic Logic Unit: ADD, SUB, AND, ORR, EOR, shifts, MUL… or PASS (forwards a register, e.g. store data or a BX target). Its operands are loaded into the ALU A / ALU B input latches (LD.ALUA, LD.ALUB) at the end of FETCH_OPERANDS; ALUK selects the operation."],
+		"Arithmetic Logic Unit: ADD, SUB, AND, ORR, EOR, shifts, MUL… or PASS (forwards a register, e.g. store data or a BX target). Its operands are loaded into the ALU A / ALU B input registers (LD.ALUA, LD.ALUB) at the end of FETCH_OPERANDS; ALUK selects the operation. Input A has a select in front of it: for PASS in the same cycle as an SR1 read (store data) it takes the SR1 read port directly, otherwise ALU A. That select is decoded from ALUK and SR1, so it has no signal of its own."],
 }
 
 ## [id, points, activating signals, tag]
@@ -136,8 +137,8 @@ const WIRES := [
 	["ir_fsm", [[730, 66], [730, 100]], ["@DECODE", "@FETCH2_ADDR"], "decode"],
 	["ir_ext", [[785, 66], [785, 84], [860, 84], [860, 100]], ["@DECODE", "SR2MUX=IMM", "ADDR2MUX=Z", "ADDR2MUX=S"], "decode"],
 	["ir2_ext", [[900, 66], [900, 100]], ["#WIDE&@DECODE", "#WIDE&ADDR2MUX=S"], "decode"],
-	["pc_inc", [[470, 120], [490, 120]], ["PCINC=+2"], ""],
-	["inc_pcmux", [[540, 120], [552, 120], [552, 18], [440, 18], [440, 30]], ["PCMUX=PC+2"], ""],
+	["pc_inc", [[470, 120], [490, 120]], ["PCINC="], ""],
+	["inc_pcmux", [[540, 120], [552, 120], [552, 18], [440, 18], [440, 30]], ["PCMUX=INC"], ""],
 	["pcmux_pc", [[415, 60], [415, 100]], ["LD.PC"], ""],
 	["adder_pcmux", [[200, 216], [200, 228], [330, 228], [330, 12], [392, 12], [392, 30]], ["PCMUX=ADDER"], ""],
 	["bus_clrt", [[605, BUS_Y], [605, 200]], ["PCMUX=BUS"], ""],
@@ -172,7 +173,7 @@ const ORIENT := {"inc": "right", "marinc": "left"}
 
 ## Tri-state buffers onto the bus: id → [wire it sits on, control signal,
 ## component that feeds it, side its control input enters (-1 left, +1 right)].
-## Students see each one by its control signal's name (GatePC …), as in the textbook.
+## Students see each one by its control signal's name (GatePC …), as the guide does.
 const GATES := {
 	"gatePC": ["pc_bus", "GatePC", "pc", -1],
 	"gateAdder": ["adder_bus", "GateADDR", "adder", 1],
@@ -197,6 +198,13 @@ const CTRLS := {
 }
 
 var cycle: Dictionary = {}
+var inside_toggle: Button
+var inside_bits: HBoxContainer
+var inside_bit: SpinBox
+var inside_view: Control
+var inside_scroll: ScrollContainer   # the gates scroll when the card is shorter than they are
+var _what_if := -1                   # the truth-table row clicked (what if), -1: this cycle
+var _demo_what_if := -1              # --inside-what-if N (screenshots)
 var st: Dictionary = {}
 var values: Dictionary = {}      # register/datapath values after the shown cycle
 var font: Font
@@ -303,6 +311,124 @@ func _build_card() -> void:
 	card_text.add_theme_font_size_override("bold_font_size", 14)
 	card_text.add_theme_font_size_override("mono_font_size", 13)
 	v.add_child(card_text)
+	# "Inside this block": the block's gates for one bit, live (Stage 3)
+	inside_toggle = Button.new()
+	inside_toggle.text = "Inside: show the gates ▸"
+	inside_toggle.toggle_mode = true
+	inside_toggle.focus_mode = Control.FOCUS_NONE
+	inside_toggle.tooltip_text = "What this block is made of: its gates for one bit, with this cycle's values, and its truth table (the guide's Building blocks page explains each kind)"
+	inside_toggle.toggled.connect(_on_inside_toggled)
+	v.add_child(inside_toggle)
+	inside_bits = HBoxContainer.new()
+	var bl := Label.new()
+	bl.text = "Bit"
+	inside_bits.add_child(bl)
+	inside_bit = SpinBox.new()
+	inside_bit.min_value = 0
+	inside_bit.max_value = 31
+	inside_bit.tooltip_text = "Which of the 32 bits to draw (each bit is its own copy of these gates)"
+	inside_bit.value_changed.connect(func(b): _ask_inside(int(b)))
+	inside_bits.add_child(inside_bit)
+	v.add_child(inside_bits)
+	inside_view = InsideView.new()
+	inside_view.mono = mono
+	inside_view.row_clicked.connect(func(r: int):
+		_what_if = r
+		_ask_inside(int(inside_bit.value), true))
+	inside_view.back_to_now.connect(func(): _ask_inside(int(inside_bit.value)))
+	inside_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inside_scroll = ScrollContainer.new()
+	inside_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	inside_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	inside_scroll.add_child(inside_view)
+	v.add_child(inside_scroll)
+	Backend.inside_received.connect(_on_inside)
+	var uargs := OS.get_cmdline_user_args()
+	if "--show-inside" in uargs:   # screenshots: open with the gates shown
+		inside_toggle.set_pressed_no_signal(true)
+	var wi := uargs.find("--inside-what-if")
+	if wi >= 0 and wi + 1 < uargs.size():
+		_demo_what_if = int(uargs[wi + 1])
+	_show_inside_controls()
+
+
+func _show_inside_controls() -> void:
+	var has := InsideView.BLOCKS.has(selected_id)
+	inside_toggle.visible = has
+	var on := has and inside_toggle.button_pressed
+	inside_bits.visible = on
+	inside_view.visible = on
+	inside_scroll.visible = on
+	# the gates get the card's spare height; the text above keeps a few lines
+	card_text.size_flags_vertical = Control.SIZE_FILL if on else Control.SIZE_EXPAND_FILL
+	inside_toggle.text = "Inside: hide the gates ▾" if on else "Inside: show the gates ▸"
+	# keep the card's own title and summary visible above the gates
+	card_text.custom_minimum_size.y = 110.0 * text_scale if on else 0.0
+	if on:
+		_fit_card_text.call_deferred()
+
+
+## With the gates shown, the card's text gets about 110 px: cut where a line
+## ends, so no line shows half hidden under the Inside button (the rest
+## scrolls).  After layout, when the text's line positions are known.
+func _fit_card_text() -> void:
+	if not inside_view.visible:
+		return
+	var cap := 110.0 * text_scale
+	var full := float(card_text.get_content_height())
+	if full <= cap:
+		card_text.custom_minimum_size.y = full
+		return
+	var best := 0.0
+	for i in range(1, card_text.get_line_count()):
+		var off := float(card_text.get_line_offset(i))
+		if off > cap:
+			break
+		best = off
+	card_text.custom_minimum_size.y = best if best > 0.0 else cap
+
+
+func _on_inside_toggled(_on: bool) -> void:
+	_show_inside_controls()
+	if inside_view.visible:
+		inside_view.show_data({})
+		_ask_inside(-1)
+	_layout_card()
+
+
+## Ask the backend for the Inside view (bit -1: let it pick the bit where
+## the inputs differ).  Anything but a row click (a step, another bit or
+## block, Back to now) ends a what-if.
+func _ask_inside(bit: int, what_if := false) -> void:
+	if not what_if:
+		_what_if = -1
+	if not inside_view.visible:
+		return
+	var m := {"block": selected_id}
+	if int(st.get("view_core", 0)) == 1:   # the core tab shown (main.gd's _view_state)
+		m["core"] = 1
+	if bit >= 0:
+		m["bit"] = bit
+	if _what_if >= 0:
+		m["what_if"] = _what_if
+	Backend.send("inside", m)
+
+
+func _on_inside(d: Dictionary) -> void:
+	if str(d.get("block", "")) != selected_id or not inside_view.visible:
+		return
+	if d.get("ok", false) and _demo_what_if >= 0:   # screenshots: as if row N was clicked
+		_what_if = _demo_what_if
+		_demo_what_if = -1
+		_ask_inside(int(d["bit"]), true)
+	if d.get("ok", false):
+		inside_bit.max_value = int(d.get("width", 32)) - 1
+		inside_bit.set_value_no_signal(int(d["bit"]))
+	inside_view.show_data(d)
+	# a tri-state buffer's card: keep its "This cycle" line in view above the gates
+	if GATES.has(selected_id) and inside_view.visible:
+		card_text.scroll_to_line(maxi(0, card_text.get_line_count() - 1))
+	_layout_card()
 
 
 ## Open the info card for a component id (a BOXES or GATES key, or "bus");
@@ -325,6 +451,8 @@ func select_component(id: String) -> void:
 			names[k] = GATES[k][1]
 		card_text.text = ComponentInfo.bbcode(id, names, roundi(17 * text_scale)) + _live_status(id)
 		card_text.scroll_to_line(0)
+		_show_inside_controls()
+		_ask_inside(-1)
 		_layout_card()
 		# the text's height is known once it has been laid out at the card's width
 		await get_tree().process_frame
@@ -340,6 +468,8 @@ func _live_status(id: String) -> String:
 	var sig: String = GATES[id][1]
 	var head := Palette.hex("accent")
 	var t := "\n\n[color=%s][b]This cycle[/b][/color]\n" % head
+	if int(st.get("view_core", 0)) == 1:
+		return t + "Core 1 has no cycle-by-cycle view: it runs whole instructions. The Core 0 tab shows each cycle."
 	if cycle.is_empty():
 		return t + "No cycle has run yet. Press Step cycle (F11)."
 	var src: String = BOXES[GATES[id][2]][4]
@@ -366,7 +496,17 @@ func _layout_card() -> void:
 		return
 	var w := minf(clampf(size.x * 0.42, 280.0 * text_scale, 480.0 * text_scale), size.x - 16.0)
 	var chrome := 58.0 * text_scale
-	var h := minf(card_text.get_content_height() + chrome, size.y - 16.0)
+	var extra := 0.0
+	if inside_toggle and inside_toggle.visible:
+		extra += 34.0
+		if inside_view.visible:   # the gates first: the text above them scrolls
+			extra += 36.0 + inside_view.custom_minimum_size.y
+	var text_h := card_text.get_content_height()
+	if extra > 100.0:
+		text_h = minf(text_h, 120.0 * text_scale)
+	var h := minf(text_h + chrome + extra, size.y - 16.0)
+	if inside_view and inside_view.visible:
+		h = size.y - 16.0          # the gates are tall: use the diagram's height, they scroll in it
 	h = maxf(h, minf(200.0, size.y - 16.0))
 	# put the card on the side away from the selected component
 	var cx := 0.0
@@ -463,9 +603,12 @@ func _process(delta: float) -> void:
 
 
 func update_state(s: Dictionary) -> void:
+	var tab_changed: bool = int(s.get("view_core", 0)) != int(st.get("view_core", 0))
 	st = s
 	if not s.get("loaded", false):
 		return
+	if tab_changed and selected_id != "":
+		select_component(selected_id)   # its "This cycle" and Inside follow the core tab
 	# The cycle panel announces a cycle before this state arrives, so plan
 	# again with it (without restarting the animation).
 	if not cycle.is_empty():
@@ -484,6 +627,8 @@ func show_cycle(info: Dictionary) -> void:
 		_start_anim()
 		if GATES.has(selected_id):
 			select_component(selected_id)   # refresh its "This cycle" section
+		elif inside_view and inside_view.visible:
+			_ask_inside(int(inside_bit.value))  # the gates follow the cycle
 	queue_redraw()
 
 
@@ -1068,7 +1213,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 			if op == "":
 				_text(r.position + Vector2(0, 30) * _scale, "ALU", 13, title_col, null, bw)
 			else:
-				# "ALU" in the title colour, the operation in yellow, centred as one line
+				# "ALU" in the title color, the operation in yellow, centred as one line
 				var fs := _fs(13)
 				var w1 := font.get_string_size("ALU  ", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				var w2 := mono.get_string_size(op, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
@@ -1177,10 +1322,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 	for id in GATES:
 		if _gate_rect(id).has_point(at_position):
 			return "%s — tri-state buffer\nConnects %s to the bus while %s = 1; otherwise it is off (Z).\n(click for details)" % [
-				id, BOXES[GATES[id][2]][4], GATES[id][1]]
+				GATES[id][1], BOXES[GATES[id][2]][4], GATES[id][1]]
 	for id in BOXES:
 		if _rect(id).has_point(at_position):
 			return "%s\n%s\n(click for details)" % [BOXES[id][4], BOXES[id][6]]
 	if abs(at_position.y - _p(0, BUS_Y).y) < 8 * _scale:
-		return "BUS\nThe single shared 32-bit bus. At most one tri-state buffer (gatePC, gateAdder, gateALU, gateMDR, gateVector) drives it in any cycle; any register whose LD signal is asserted captures it at the clock edge.\n(click for details)"
+		return "BUS\nThe single shared 32-bit bus. At most one tri-state buffer (GatePC, GateADDR, GateALU, GateMDR, GateVEC) drives it in any cycle; any register whose LD signal is asserted captures it at the clock edge.\n(click for details)"
 	return ""

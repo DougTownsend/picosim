@@ -1,6 +1,6 @@
 # Proposal: collecting the hardware data for Level 5
 
-**Status:** proposal only. Nothing in it has been built. Written 2026-11-03.
+**Status:** the proposal as written on 2026-11-03, kept as the design record. It was built from 2026-11-04 on; what exists now is described in [level5-discovery.md](level5-discovery.md).
 **Asks you for:** approval, and the decisions in §11.
 
 ---

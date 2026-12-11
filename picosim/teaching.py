@@ -10,7 +10,7 @@ from . import cycles
 
 def cycle_counts():
     """{cycle-table row name: clock cycles}, e.g. {'B label': 5, …}."""
-    return {name: n for name, n, _, _ in cycles.rows()}
+    return {row[0]: row[1] for row in cycles.rows()}
 
 
 def facts():

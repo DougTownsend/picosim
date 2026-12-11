@@ -156,6 +156,9 @@ class Context:
                              openocd=self.t.openocd_version() if self.t else None,
                              swd_khz=getattr(self.opts, 'speed', None), extra=kw)
         p['chip_label'] = self.label
+        if state and state.get('repeat') and state['repeat'].get('disagree'):
+            # agreed: false says only that the runs differed; keep where
+            p['repeat'] = state['repeat']
         if self.offline:
             p['rebuilt_offline'] = {'date': time.strftime('%Y-%m-%d %H:%M:%S'), 'picosim': R.picosim_commit(),
                                     'note': 'measured on the date above; compared with picosim again from '

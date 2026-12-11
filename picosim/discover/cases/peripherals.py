@@ -45,9 +45,10 @@ Output: peripherals/sio.json, peripherals/gpio.json, peripherals/systick.json
 (and from flashed_part: peripherals/timer.json, peripherals/uart.json,
 peripherals/gpio_flashed.json).  Each fact that disagrees with
 interp_model, the datasheet or the SDK headers counts as a difference;
-what picosim does not model is listed as such.
+each picosim.* fact says whether picosim models it.
 """
 
+import os
 import random
 import time
 
@@ -1293,17 +1294,27 @@ def analyse_systick(cases, recs):
 # ── the campaign ────────────────────────────────────────────────────────────
 
 NOT_MODELLED = {
-    'divider': 'not modelled: picosim/gpio.py covers SIO 0x000-0x03F only (no DIV_* registers)',
+    'divider': 'not modelled (no DIV_* registers; sio.py covers CPUID, the FIFOs and the spinlocks)',
     'interpolators': 'not modelled (no INTERP0/1 registers)',
-    'spinlocks': 'not modelled (no SPINLOCKn / SPINLOCK_ST)',
-    'fifo': 'not modelled (no FIFO_ST/FIFO_RD/FIFO_WR; there is no core 1)',
+    'spinlocks': 'modelled: SPINLOCK0-31 and SPINLOCK_ST (sio.py)',
+    'fifo': 'modelled: FIFO_ST, FIFO_WR and FIFO_RD between the two cores, SIO_IRQ_PROC0/1 (sio.py)',
     'gpio_inover': 'modelled: INOVER applies before GPIO_IN (gpio.py)',
-    'gpio_status_intr': 'modelled: STATUS, INTR0-3 and PROCn/DORMANT INTE/INTF/INTS (gpio.py); no interrupt reaches the core yet (Stage 4)',
-    'gpio_input_synchroniser': 'not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)',
-    'syscfg': 'stored (gpio.py): PROC_IN_SYNC_BYPASS has no effect until the synchroniser is modelled',
+    'gpio_status_intr': 'modelled: STATUS, INTR0-3 and PROCn/DORMANT INTE/INTF/INTS (gpio.py); the interrupt '
+                        'reaches the NVIC as IO_IRQ_BANK0 (IRQ 13) GPIO_IRQ_DELAY cycles after the change',
+    'gpio_input_synchroniser': 'modelled: GPIO_IN sees a pin SYNC_CYCLES (2) cycles late, and a pull change '
+                               'PULL_RISE_CYCLES/PULL_FALL_CYCLES late (gpio.py)',
+    'syscfg': 'modelled (gpio.py): PROC_IN_SYNC_BYPASS skips the synchroniser on the SIO GPIO_IN path; '
+              'the other SYSCFG registers are stored',
     'pad_keeper': 'modelled: pull-up and pull-down together hold the last level; a floating pin holds it too (gpio.py)',
-    'systick': 'modelled in the stand-in (hwtest/standin.py), not in picosim\'s core',
+    'systick': "modelled in picosim's core, one per core (picosim_core.cpp), and in the stand-in (hwtest/standin.py)",
+    'timer': 'modelled: picosim/timer.py (alarm IRQ TIMER_IRQ_DELAY cycles after the tick)',
+    'uart': 'modelled: picosim/uart.py (UART0 on GP0/GP1)',
 }
+
+
+def _modelled_source(key):
+    """'derived' when picosim models (or stores) it, else 'not modelled'."""
+    return 'derived' if NOT_MODELLED[key].startswith(('modelled', 'stored')) else 'not modelled'
 
 
 def sio_facts(ctx, cases, recs, states):
@@ -1343,7 +1354,7 @@ def sio_facts(ctx, cases, recs, states):
           FX.fact('sio.interp.extras_disagree', extra_bad)]
     for k, v in NOT_MODELLED.items():
         if k in ('divider', 'interpolators', 'spinlocks', 'fifo'):
-            fs.append(FX.fact(f"picosim.sio.{k}", v, source='not modelled'))
+            fs.append(FX.fact(f"picosim.sio.{k}", v, source=_modelled_source(k)))
     prov = ctx.provenance(states.get('sio'), campaign='G')
     path = ctx.write_facts('peripherals/sio.json', 'peripherals-sio', prov, fs,
                              divider=div_rows, divider_timing=timing_raw, divider_dirty=dirty,
@@ -1436,8 +1447,7 @@ def run(ctx):
           FX.fact('gpio.synchroniser_cycles', sync_diff, unit='cycles',
                   prediction={'value': 2, 'from': 'datasheet §2.3.1.2 (2-flop synchroniser on GPIO inputs)'})]
     for k in ('gpio_inover', 'gpio_status_intr', 'gpio_input_synchroniser', 'syscfg', 'pad_keeper'):
-        fs.append(FX.fact(f"picosim.{k}", NOT_MODELLED[k],
-                          source='derived' if NOT_MODELLED[k].startswith(('modelled', 'stored')) else 'not modelled'))
+        fs.append(FX.fact(f"picosim.{k}", NOT_MODELLED[k], source=_modelled_source(k)))
     prov = ctx.provenance(states.get('gpio'), campaign='G')
     paths.append(ctx.write_facts('peripherals/gpio.json', 'peripherals-gpio', prov, fs, pulls=pulls,
                                  inover=inover, debugger=pad_rows, overrides=overrides, sync=sync, drive=drive,
@@ -1447,7 +1457,7 @@ def run(ctx):
     st, st_bad = analyse_systick(cases['systick'], recs['systick'])
     fs = [FX.fact(f"systick.{k.replace(' ', '_')}", v.get('agrees'), detail=v) for k, v in st.items()]
     fs.append(FX.fact('systick.debugger_read_clears_countflag', dbg_cf.get('debugger_read_clears'), detail=dbg_cf))
-    fs.append(FX.fact('picosim.systick', NOT_MODELLED['systick'], source='not modelled'))
+    fs.append(FX.fact('picosim.systick', NOT_MODELLED['systick'], source=_modelled_source('systick')))
     prov = ctx.provenance(states.get('systick'), campaign='G')
     paths.append(ctx.write_facts('peripherals/systick.json', 'peripherals-systick', prov, fs, systick=st,
                                  debugger_countflag=dbg_cf))
@@ -1479,6 +1489,37 @@ FLASHED_SYNC_COARSE = range(0, 8001, 32)
 FLASHED_SYNC_FINE = 40                     # D from first_coarse - FINE to first_coarse + 2
 FLASHED_SYNC_REPEATS = 3
 FLASHED_SYNC_SETTLE = 250000               # cycles (2 ms at 125 MHz) between the rise and the fall
+# The sweep a chip capture runs: every D above, with both synchroniser
+# settings (476 calls each on 2026-11-17).  Never reduced on a chip.
+PHYSICAL_SWEEP = {'name': 'physical', 'coarse': FLASHED_SYNC_COARSE, 'fine': FLASHED_SYNC_FINE,
+                  'repeats': FLASHED_SYNC_REPEATS, 'settle': FLASHED_SYNC_SETTLE, 'call_timeout': 2.0,
+                  'budget_s': None}
+# The stand-in's routine run (no board; PERF-03): a few D below, across and
+# well past the chip's edges (rise 49-52, fall 67-69), the fine sweep and a
+# repeat as on the chip but narrower, and a shorter settle (the stand-in's
+# pull model settles in under 100 cycles; 2 ms is for the real pad, and at
+# about 100k emulated cycles a second it made one call take 5.5 s, past the
+# 2 s timeout, so every call timed out).  A time budget bounds the whole
+# sweep; calls it leaves out are listed in the result's coverage.
+STANDIN_SWEEP = {'name': 'stand-in smoke', 'coarse': (0, 16, 32, 48, 64, 80, 96, 128, 8000), 'fine': 16,
+                 'repeats': 2, 'settle': 1000, 'call_timeout': 2.0, 'budget_s': 60.0}
+
+
+NOT_FACTS = ('error', 'calls', 'coverage')    # kept in a result table, never made facts
+
+
+def stage_outcome(name, res, t0, clock=time.monotonic):
+    """One stage's outcome for campaign F's record: ok, error (and what),
+    or how its coverage ended; and how long it took."""
+    out = {'stage': name, 'seconds': round(clock() - t0, 3)}
+    if isinstance(res, dict) and res.get('error'):
+        out['outcome'] = 'error'
+        out['detail'] = str(res['error'])[:300]
+    elif isinstance(res, dict) and isinstance(res.get('coverage'), dict):
+        out['outcome'] = res['coverage']['status']
+    else:
+        out['outcome'] = 'ok'
+    return out
 
 
 def flashed_part(ctx, target, clocks=None):
@@ -1511,17 +1552,21 @@ def flashed_part(ctx, target, clocks=None):
     clocks = clocks or {}
     ratio = (clocks['clk_sys'] / clocks['clk_peri']) if clocks.get('clk_sys') and clocks.get('clk_peri') else 1.0
     out = {}
+    stages = []
     try:
         m.setup()
         _dw(t, SYST, 0, pins)
         _dw(t, SYST + 4, 0xFFFFFF, pins)
         _dw(t, SYST + 8, 0, pins)
         _dw(t, SYST, 5, pins)
-        for name, fn in (('timer', _flashed_timer), ('uart', _flashed_uart), ('gpio', _flashed_gpio)):
+        for name, fn in (('timer', _flashed_timer), ('uart', _flashed_uart), ('gpio', _flashed_gpio_all)):
+            t0 = time.monotonic()
             try:
                 out[name] = fn(ctx, t, m, ratio)
+                stages.append(stage_outcome(name, out[name], t0))
             except Exception as e:                               # noqa: BLE001 - recorded, the rest goes on
                 out[name] = {'error': str(e)[:300]}
+                stages.append(stage_outcome(name, out[name], t0))
                 ctx.log(f"peripherals (flashed) {name}: {e}")
     finally:
         m.restore()
@@ -1533,12 +1578,12 @@ def flashed_part(ctx, target, clocks=None):
         d = res.pop('_differences', [])
         diffs += len(d)
         fs = [FX.fact(f"{name}.{k.replace(' ', '_')}", v.get('value') if isinstance(v, dict) and 'value' in v else v)
-              for k, v in res.items() if not k.startswith('_') and k != 'error']
+              for k, v in res.items() if not k.startswith('_') and k not in NOT_FACTS]
         if 'error' in res:
             fs.append(FX.fact(f"{name}.error", res['error']))
-        fs.append(FX.fact(f"{name}.differences", d))
-        fs.append(FX.fact(f"picosim.{name}", 'not modelled' if name != 'gpio' else NOT_MODELLED['gpio_input_synchroniser'],
-                          source='not modelled'))
+        fs.append(FX.fact(f"{name}.differences", d, compared_with=DIFFERENCES_COMPARED_WITH[name]))
+        key = 'gpio_input_synchroniser' if name == 'gpio' else name
+        fs.append(FX.fact(f"picosim.{name}", NOT_MODELLED[key], source=_modelled_source(key)))
         fname = 'gpio_flashed' if name == 'gpio' else name
         paths.append(ctx.write_facts(f'peripherals/{fname}.json', kind, prov, fs, results=res))
     from ..campaign import read_status
@@ -1547,7 +1592,23 @@ def flashed_part(ctx, target, clocks=None):
     extra['flashed'] = {'facts': paths, 'differences': diffs, 'when': time.strftime('%Y-%m-%d %H:%M:%S')}
     extra['differences'] = (s.get('differences') or 0) + diffs
     ctx.status(NAME, s.get('state') if s.get('state') == 'done' else 'partial', **extra)
-    return {'paths': paths, 'differences': diffs, **out}
+    # environment.json keeps this dict: name the files relative to the facts
+    # folder, never by this computer's absolute path (status.json, which stays
+    # in the cache, keeps the full paths it opens)
+    rel = [os.path.relpath(p, FX.root(ctx.kind)) for p in paths]
+    return {'paths': rel, 'differences': diffs, 'differences_compared_with': 'datasheet predictions '
+            '(picosim models the timer and the UART; see each file\'s picosim.* fact)',
+            'stages': stages, **out}
+
+
+# What each flashed peripheral's differences list is measured against (every
+# *.differences fact names it; tests/test_review_research.py checks it).
+DIFFERENCES_COMPARED_WITH = {
+    'timer': 'datasheet predictions (picosim models the timer in timer.py; see the picosim.timer fact)',
+    'uart': 'datasheet predictions (picosim models the UART in uart.py; see the picosim.uart fact)',
+    'gpio': 'datasheet predictions (a 2-cycle input synchroniser; picosim models it with '
+            'gpio.py SYNC_CYCLES)',
+}
 
 
 def _wait_edge(c, base_reg, off, prev, cur):
@@ -1810,31 +1871,69 @@ def _flashed_uart(ctx, t, m, ratio):
     return res
 
 
-def pull_latency_code(d):
+def pull_latency_code(d, settle=FLASHED_SYNC_SETTLE):
     """The routine _flashed_gpio runs: pull-up, wait d cycles, read GPIO_IN
     (r4); settle; pull-down, wait d cycles, read GPIO_IN (r5).
     r0 = SIO, r1 = the pad, r2 = PAD_UP, r3 = PAD_DOWN.  From the start of
-    each STR to the start of its LDR: 5 (an APB store) + d cycles."""
+    each STR to the start of its LDR: 5 (an APB store) + d cycles.  `settle`
+    is the chip's 2 ms unless a sweep profile says otherwise (the stand-in's)."""
     c = Code(declare=False)
-    c.str(2, 1).wait_cycles(7, d).ldr(4, 0, GPIO_IN).wait_cycles(7, FLASHED_SYNC_SETTLE)
-    c.str(3, 1).wait_cycles(7, d).ldr(5, 0, GPIO_IN).wait_cycles(7, FLASHED_SYNC_SETTLE)
+    c.str(2, 1).wait_cycles(7, d).ldr(4, 0, GPIO_IN).wait_cycles(7, settle)
+    c.str(3, 1).wait_cycles(7, d).ldr(5, 0, GPIO_IN).wait_cycles(7, settle)
     return c.bkpt(Mini.DONE).assemble()
 
 
-def _flashed_gpio(ctx, t, m, ratio):
+def sweep_profile(ctx):
+    """The pull-latency sweep campaign F runs: PHYSICAL_SWEEP on a chip,
+    always (a capture never gets fewer cases), and STANDIN_SWEEP on the
+    stand-in unless `--sweep physical` asks for every D there too."""
+    want = getattr(ctx.opts, 'sweep', None)
+    if ctx.kind != 'standin':
+        if want not in (None, 'physical'):
+            raise ValueError("the reduced pull-latency sweep is for the stand-in only: "
+                             "a chip capture always runs the physical sweep")
+        return PHYSICAL_SWEEP
+    return PHYSICAL_SWEEP if want == 'physical' else STANDIN_SWEEP
+
+
+def sweep_text(delays):
+    """A delay list in a few words: 0..8000 step 32 (251), or the list."""
+    ds = list(delays)
+    if len(ds) > 12 and len({b - a for a, b in zip(ds, ds[1:])}) == 1:
+        return f"{ds[0]}..{ds[-1]} step {ds[1] - ds[0]} ({len(ds)})"
+    return ', '.join(str(d) for d in ds)
+
+
+def _flashed_gpio(ctx, t, m, ratio, profile=None, clock=time.monotonic):
     """The pull-change latency on SYNC_PIN at the firmware's clocks, with
     the synchroniser on and bypassed (SYSCFG is out of reset in the flashed
-    state), to the cycle: see pull_latency_code."""
+    state), to the cycle: see pull_latency_code.
+
+    `profile` (sweep_profile(ctx) by default) says which D run.  Every call
+    is recorded ('calls': [setting, phase, d, how it ended, ms]) and the
+    result's 'coverage' says what ran: the profile, the calls and how they
+    ended, and, when the profile's time budget ran out (the stand-in's
+    only), the calls left out.  The pad and the bypass are always put back."""
+    profile = profile or sweep_profile(ctx)
     pins = ctx.pins
     pad = pad_addr(SYNC_PIN)
     orig_pad, orig_bypass = _dr(t, pad), _dr(t, SYSCFG_BYPASS)
     if orig_pad is None:
         return {'error': 'PADS_BANK0 is not readable'}
     res, bad = {}, []
+    calls, not_run = [], []
+    started = clock()
+    budget = profile.get('budget_s')
 
-    def once(d, rise, fall, ends):
+    def once(setting, phase, d, rise, fall, ends):
+        if budget is not None and clock() - started > budget:
+            not_run.append([setting, phase, d])
+            return
         _dw(t, pad, PAD_DOWN, pins)
-        r = m.call(pull_latency_code(d), {0: SIO, 1: pad, 2: PAD_UP, 3: PAD_DOWN}, timeout=2.0)
+        t0 = clock()
+        r = m.call(pull_latency_code(d, profile['settle']), {0: SIO, 1: pad, 2: PAD_UP, 3: PAD_DOWN},
+                   timeout=profile['call_timeout'])
+        calls.append([setting, phase, d, r['end'], round((clock() - t0) * 1000)])
         ends[r['end']] = ends.get(r['end'], 0) + 1
         if r['end'] == 'done':
             up = bool(r['regs'][4] >> SYNC_PIN & 1)
@@ -1844,30 +1943,31 @@ def _flashed_gpio(ctx, t, m, ratio):
 
     try:
         for bypass in (False, True):
+            setting = 'bypass' if bypass else 'synchronised'
             if bypass:
                 if orig_bypass is None:
                     res['bypass'] = {'value': None, 'error': 'SYSCFG is not readable'}
                     break
                 _dw(t, SYSCFG_BYPASS, orig_bypass | 1 << SYNC_PIN, pins)
             ends, rise_c, fall_c = {}, {}, {}
-            for d in FLASHED_SYNC_COARSE:
-                once(d, rise_c, fall_c, ends)
+            for d in profile['coarse']:
+                once(setting, 'coarse', d, rise_c, fall_c, ends)
             rise, fall, edges = {}, {}, {}
             for name, coarse in (('rise', rise_c), ('fall', fall_c)):
                 edges[name] = first_from(coarse)
             fine = set()
             for e in edges.values():
                 if e is not None:
-                    fine.update(range(max(0, e - FLASHED_SYNC_FINE), e + 3))
-            for _ in range(FLASHED_SYNC_REPEATS):
+                    fine.update(range(max(0, e - profile['fine']), e + 3))
+            for _ in range(profile['repeats']):
                 for d in sorted(fine):
-                    once(d, rise, fall, ends)
+                    once(setting, 'fine', d, rise, fall, ends)
             value = {'rise_seen_from_d': first_from(rise) if rise else edges['rise'],
                      'fall_seen_from_d': first_from(fall) if fall else edges['fall'],
                      'coarse_rise_from_d': edges['rise'], 'coarse_fall_from_d': edges['fall'],
                      'unsteady_d': sorted(set(d for d, v in list(rise.items()) + list(fall.items()) if v is None)),
                      'store_to_load_cycles': '5 + d', 'clock_ratio': ratio}
-            res['bypass' if bypass else 'synchronised'] = {
+            res[setting] = {
                 'value': value, 'ends': ends, 'rise': rise, 'fall': fall,
                 'coarse_rise': rise_c, 'coarse_fall': fall_c}
         a = res.get('synchronised', {}).get('value', {}) or {}
@@ -1885,5 +1985,145 @@ def _flashed_gpio(ctx, t, m, ratio):
                 _dw(t, SYSCFG_BYPASS, orig_bypass, pins)
         except Exception as e:                                         # noqa: BLE001
             ctx.log(f"GPIO not fully restored: {e}")
+        res['calls'] = calls
+        res['coverage'] = _sweep_coverage(profile, calls, not_run, clock() - started)
+        missing = {k: res[k].get('error', 'not reached') if isinstance(res.get(k), dict) else 'not reached'
+                   for k in ('synchronised', 'bypass') if not (res.get(k) or {}).get('value')}
+        if missing:
+            res['coverage']['settings_not_run'] = missing
+            res['coverage']['status'] += '; not run: ' + ', '.join(f"{k} ({v})" for k, v in missing.items())
+        ctx.log(f"peripherals (flashed) gpio: {res['coverage']['status']}")
     res['_differences'] = bad
     return res
+
+
+# ── the synchroniser with a driven edge (added 2026-11-30) ─────────────────
+# Campaign F's pull sweep (above) times slow analog pull edges, and on
+# 2026-11-17 its one run left unsteady D at both edges (rise 3 cycles, fall
+# 2: within that noise).  Here the core drives SYNC_PIN itself through SIO,
+# so the edge is sharp and digital: OUT set, D cycles, read GPIO_IN; OUT
+# clear, D cycles, read GPIO_IN; with the synchroniser on and bypassed, each
+# D repeated.  synchroniser - bypass is the synchroniser's delay per edge.
+# It drives the pin, so it runs only when --pins names SYNC_PIN.
+SIO_OUT_SET, SIO_OUT_CLR, SIO_OE_SET, SIO_OE_CLR = 0x14, 0x18, 0x24, 0x28
+DRIVE_SWEEP = {'d': range(0, 13), 'repeats': 10, 'settle': 64, 'call_timeout': 2.0}
+
+
+def drive_latency_code(d, settle=DRIVE_SWEEP['settle']):
+    """r0 = SIO, r1 = 1 << SYNC_PIN, r2 = SYNC_PIN's CTRL, r3 = FUNCSEL_SIO,
+    r6 = the CTRL value to put back.  OUT low, FUNCSEL SIO, OE on, settle;
+    OUT set, d cycles, GPIO_IN -> r4; settle; OUT clear, d cycles, GPIO_IN
+    -> r5; then OE off and CTRL put back.  Each STR to SIO is one cycle, so
+    from the start of the STR to the start of the LDR is 1 + d cycles."""
+    c = Code(declare=False)
+    c.str(1, 0, SIO_OUT_CLR).str(3, 2).str(1, 0, SIO_OE_SET).wait_cycles(7, settle)
+    c.str(1, 0, SIO_OUT_SET).wait_cycles(7, d).ldr(4, 0, GPIO_IN).wait_cycles(7, settle)
+    c.str(1, 0, SIO_OUT_CLR).wait_cycles(7, d).ldr(5, 0, GPIO_IN)
+    c.str(1, 0, SIO_OE_CLR).str(6, 2)
+    return c.bkpt(Mini.DONE).assemble()
+
+
+def _flashed_gpio_drive(ctx, t, m, ratio, sweep=None):
+    """The synchroniser's delay on a driven edge (see DRIVE_SWEEP).  Keys:
+    drive_synchronised / drive_bypass ({'value': ..., 'rise': {d: seen},
+    'fall': ...}) and synchroniser_cycles_drive_rise / _fall."""
+    sweep = sweep or DRIVE_SWEEP
+    pins = ctx.pins
+    if SYNC_PIN not in pins:
+        return {'drive_skipped': f'needs --pins {SYNC_PIN}: this measurement drives GP{SYNC_PIN} '
+                                 '(nothing may be wired to it)', '_differences': []}
+    ctrl = ctrl_addr(SYNC_PIN)
+    pad = pad_addr(SYNC_PIN)
+    # the routine's writes, through the same safety check as a debugger write
+    for a, v in ((ctrl, safety.FUNCSEL_SIO), (SIO + SIO_OE_SET, 1 << SYNC_PIN),
+                 (SIO + SIO_OUT_SET, 1 << SYNC_PIN), (SIO + SIO_OUT_CLR, 1 << SYNC_PIN),
+                 (SIO + SIO_OE_CLR, 1 << SYNC_PIN)):
+        safety.check_write(a, 4, v, pins, why='campaign F (driven synchroniser edge)')
+    orig_ctrl, orig_pad, orig_bypass = _dr(t, ctrl), _dr(t, pad), _dr(t, SYSCFG_BYPASS)
+    if orig_ctrl is None or orig_pad is None:
+        return {'drive_error': 'IO_BANK0 or PADS_BANK0 is not readable', '_differences': []}
+    res, bad, calls = {}, [], []
+    regs = {0: SIO, 1: 1 << SYNC_PIN, 2: ctrl, 3: safety.FUNCSEL_SIO, 6: orig_ctrl}
+    try:
+        _dw(t, pad, PAD_NONE, pins)                          # input on, no pulls, output allowed
+        for bypass in (False, True):
+            setting = 'bypass' if bypass else 'synchronised'
+            if bypass:
+                if orig_bypass is None:
+                    res['drive_bypass'] = {'value': None, 'error': 'SYSCFG is not readable'}
+                    break
+                _dw(t, SYSCFG_BYPASS, orig_bypass | 1 << SYNC_PIN, pins)
+            elif orig_bypass is not None:
+                _dw(t, SYSCFG_BYPASS, orig_bypass & ~(1 << SYNC_PIN), pins)
+            rise, fall, ends = {}, {}, {}
+            for _ in range(sweep['repeats']):
+                for d in sweep['d']:
+                    r = m.call(drive_latency_code(d, sweep['settle']), regs, timeout=sweep['call_timeout'])
+                    ends[r['end']] = ends.get(r['end'], 0) + 1
+                    calls.append([setting, d, r['end']])
+                    if r['end'] != 'done':
+                        continue
+                    up = bool(r['regs'][4] >> SYNC_PIN & 1)
+                    down = not r['regs'][5] >> SYNC_PIN & 1
+                    rise[d] = up if rise.get(d, up) == up else None      # None: the repeats disagreed
+                    fall[d] = down if fall.get(d, down) == down else None
+            value = {'rise_seen_from_d': first_from(rise), 'fall_seen_from_d': first_from(fall),
+                     'unsteady_d': sorted(set(d for d, v in list(rise.items()) + list(fall.items()) if v is None)),
+                     'store_to_load_cycles': '1 + d', 'repeats': sweep['repeats'], 'clock_ratio': ratio}
+            res['drive_' + setting] = {'value': value, 'ends': ends, 'rise': rise, 'fall': fall}
+        a = (res.get('drive_synchronised') or {}).get('value') or {}
+        b = (res.get('drive_bypass') or {}).get('value') or {}
+        for edge in ('rise', 'fall'):
+            ka, kb = a.get(f'{edge}_seen_from_d'), b.get(f'{edge}_seen_from_d')
+            if ka is not None and kb is not None:
+                res[f'synchroniser_cycles_drive_{edge}'] = {'value': ka - kb, 'predicted': 2}
+                if ka - kb != 2:
+                    bad.append(f'synchroniser cycles, driven ({edge})')
+    finally:
+        try:
+            _dw(t, ctrl, orig_ctrl, pins)                    # the routine puts it back too
+            _dw(t, pad, orig_pad, pins)
+            if orig_bypass is not None:
+                _dw(t, SYSCFG_BYPASS, orig_bypass, pins)
+        except Exception as e:                                         # noqa: BLE001
+            ctx.log(f"GPIO (driven) not fully restored: {e}")
+        n_bad = sum(1 for c in calls if c[2] != 'done')
+        ctx.log(f"peripherals (flashed) gpio driven edge: {len(calls)} calls, {n_bad} not done")
+    res['drive_calls'] = len(calls)
+    res['_differences'] = bad
+    return res
+
+
+def _flashed_gpio_all(ctx, t, m, ratio):
+    """campaign F's GPIO stage: the pull sweep, then the driven edge."""
+    res = _flashed_gpio(ctx, t, m, ratio)
+    drv = _flashed_gpio_drive(ctx, t, m, ratio)
+    res['_differences'] = res.get('_differences', []) + drv.pop('_differences', [])
+    res.update(drv)
+    return res
+
+
+def _sweep_coverage(profile, calls, not_run, seconds):
+    """What a pull-latency sweep covered, in plain words and numbers."""
+    ends = {}
+    for c in calls:
+        ends[c[3]] = ends.get(c[3], 0) + 1
+    done = ends.get('done', 0)
+    if not_run:
+        status = (f"budget exhausted: {len(not_run)} calls not run after {profile['budget_s']:g} s "
+                  f"({len(calls)} ran, {done} finished)")
+    elif calls and not done:
+        status = f"no call finished ({', '.join(f'{n} {k}' for k, n in sorted(ends.items()))}): no result"
+    elif profile is PHYSICAL_SWEEP or profile.get('name') == 'physical':
+        status = f"complete: {len(calls)} calls, {done} finished"
+    else:
+        status = (f"reduced ({profile['name']}): {len(calls)} calls, {done} finished; coarse D "
+                  f"{sweep_text(profile['coarse'])} of the physical {sweep_text(PHYSICAL_SWEEP['coarse'])}")
+    if calls and done < len(calls) and not not_run and done:
+        status += f"; {len(calls) - done} calls did not finish"
+    return {'status': status, 'profile': profile['name'], 'coarse_d': sweep_text(profile['coarse']),
+            'fine_below_edge': profile['fine'], 'repeats': profile['repeats'],
+            'settle_cycles': profile['settle'], 'call_timeout_s': profile['call_timeout'],
+            'budget_s': profile.get('budget_s'), 'calls': len(calls), 'ends': ends,
+            'seconds': round(seconds, 3), 'not_run': not_run,
+            'slowest_ms': max((c[4] for c in calls), default=None)}

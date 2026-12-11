@@ -6,7 +6,7 @@ extends VBoxContainer
 ##              with your data, free SRAM and the stack (growing down from the
 ##              top); then the I/O registers, with PC and SP marked.  Click a
 ##              part to go there.
-##   Bytes    — 256 bytes, 16 to a row, each coloured by what it is (an
+##   Bytes    — 256 bytes, 16 to a row, each colored by what it is (an
 ##              instruction, a literal or string, data, the stack, free).
 ##              Labels sit above the bytes they name, and registers that hold
 ##              an address (pointers) are tagged where they point.  The bytes
@@ -29,7 +29,7 @@ const ROW := 16
 const MODES := ["Bytes", "Words", "Characters"]
 const SETTINGS := "user://settings.cfg"
 
-## what a byte is: [name, palette colour, tint alpha, words for the inspector]
+## what a byte is: [name, palette color, tint alpha, words for the inspector]
 enum { K_FREE, K_OS_CODE, K_OS, K_INSN, K_LIT, K_DATA, K_BSS, K_STACK, K_POINTER, K_ERASED, K_ROM }
 const KINDS := {
 	K_FREE: ["free SRAM", "", 0.0, "free SRAM: nothing of the program is stored here"],
@@ -75,6 +75,14 @@ var follow_box: CheckBox
 var edit_field: LineEdit
 var edit_btn: Button
 var _dim: Array = []
+var _write_sent := -1.0             # when the last write_mem went (its refusal comes back as an error)
+var _write_text := ""               # what was typed, put back if the write is refused
+var _equs := {}                     # .equ name → value, for Go to
+var _equs_path := ""
+
+## The edit box's tooltip in each mode: [Bytes / Characters, Words].
+const EDIT_TIPS := ["Click a byte, type new bytes in hex (separated by spaces) and press Enter to write them there",
+	"Click a word, type its new value in hex (up to 8 digits, like 00000096) and press Enter to write it there.\nIt is stored lowest byte first, as the CPU's str does."]
 
 
 # ── building ────────────────────────────────────────────────────────────────
@@ -101,10 +109,10 @@ func _ready() -> void:
 	add_child(top)
 	top.add_child(_label("Go to"))
 	goto_edit = LineEdit.new()
-	goto_edit.placeholder_text = "address or label"
+	goto_edit.placeholder_text = "address or name"
 	goto_edit.custom_minimum_size.x = 130
 	goto_edit.add_theme_font_override("font", mono)
-	goto_edit.tooltip_text = "Type an address (like 0x20000000) or a label from your program and press Enter"
+	goto_edit.tooltip_text = "Type an address in hex (like 20000000 or 0x20000000), a label from your program\nor a .equ name, and press Enter"
 	goto_edit.text_submitted.connect(_on_goto)
 	top.add_child(goto_edit)
 	for spec in [["PC", "pc", "The instruction that runs next"], ["SP", "sp", "The top of the stack"],
@@ -128,7 +136,7 @@ func _ready() -> void:
 	follow_box.text = "Follow loads and stores"
 	follow_box.button_pressed = follow
 	follow_box.focus_mode = Control.FOCUS_NONE
-	follow_box.tooltip_text = "After each step, show the bytes it read or wrote"
+	follow_box.tooltip_text = "After each step that loads or stores your program's data, move the view to those bytes.\nIt does not follow ldr rX, =value (a literal-pool read next to the code), push and pop (see the stack\non the right) or the built-in OS. The bytes a step used are outlined wherever they are."
 	follow_box.toggled.connect(_on_follow)
 	top.add_child(follow_box)
 	var gap := Control.new()
@@ -188,13 +196,13 @@ func _ready() -> void:
 	edit_field.placeholder_text = "new bytes"
 	edit_field.custom_minimum_size.x = 130
 	edit_field.add_theme_font_override("font", mono)
-	edit_field.tooltip_text = "Click a byte, type new bytes in hex (separated by spaces) and press Enter to write them there"
+	edit_field.tooltip_text = EDIT_TIPS[0]
 	edit_field.text_submitted.connect(func(_t): _write())
 	edit_field.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	ins.add_child(edit_field)
 	edit_btn = Button.new()
 	edit_btn.text = "Write"
-	edit_btn.tooltip_text = "Write the bytes at the selected address"
+	edit_btn.tooltip_text = "Write them at the selected address (Enter does the same)"
 	edit_btn.pressed.connect(_write)
 	edit_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	ins.add_child(edit_btn)
@@ -203,6 +211,8 @@ func _ready() -> void:
 	_apply_palette()
 	Palette.changed.connect(_apply_palette)
 	Level.changed.connect(func(): _key = null; update_state(Backend.state))
+	Backend.error_received.connect(_on_backend_error)
+	_set_edit_mode()
 	_show_inspector()
 
 
@@ -327,6 +337,8 @@ func set_program(p: Dictionary) -> void:
 
 func update_state(s: Dictionary) -> void:
 	st = s
+	if str(s.get("action", "")) == "edit":
+		_write_sent = -1.0               # the write went through
 	if not s.get("loaded", false):
 		return
 	var hv: Dictionary = s.get("hexview", {})
@@ -344,17 +356,31 @@ func update_state(s: Dictionary) -> void:
 	_show_inspector()
 
 
-## After a step: if the bytes it read or wrote are not in view, move the view there.
+## After a step: if the program's data it read or wrote is not in view, move
+## the view there.  Literal-pool reads (ldr rX, =value), the stack (push,
+## pop, [sp, …]) and the built-in OS are not followed: the stack has its own
+## picture on the right, and a literal sits next to the code.
 func _follow_access() -> void:
 	for acc in st.get("mem_access", []):
 		var a := int(acc["addr"])
-		if not Backend.is_memory(a) or int(acc["insn"]) == a:
+		if not Backend.is_memory(a) or int(acc["insn"]) == a or not _is_data_access(acc):
 			continue
 		var first := view_addr
 		var last := view_addr + _rows_fit() * ROW
 		if a < first or a + int(acc["size"]) > last:
 			_view((a & ~0xF) - 0x20)
 		return
+
+
+## A load or store of the program's own data (see _follow_access).
+func _is_data_access(acc: Dictionary) -> bool:
+	var insn := int(acc["insn"])
+	if Backend.in_os(insn):
+		return false
+	var text := str(rows_by_addr.get(insn, {}).get("text", "")).to_lower()
+	if text.begins_with("push") or text.begins_with("pop") or text.contains("[pc") or text.contains("[sp"):
+		return false
+	return _kind(int(acc["addr"])) not in [K_LIT, K_STACK]
 
 
 func _view(addr: int) -> void:
@@ -370,19 +396,35 @@ func _view(addr: int) -> void:
 		Backend.send("view_mem", {"addr": addr, "len": 256})
 
 
+## Go to: a label or .equ name of the program, or an address.  An address
+## is hex, with or without 0x (20000000 is 0x20000000); #123 is decimal.
 func _on_goto(text: String) -> void:
 	var t := text.strip_edges()
-	var v = Backend.parse_number(t)
-	if v == null and prog.get("labels", {}).has(t):
+	var v = null
+	var equ := ""
+	if prog.get("labels", {}).has(t):
 		v = int(prog["labels"][t])
+	elif _equ_values().has(t):
+		v = int(_equ_values()[t])
+		equ = t
+	else:
+		var h := t.replace("_", "")
+		if h.is_valid_hex_number() and not h.begins_with("-") and not h.begins_with("+") and h.length() <= 8:
+			v = h.hex_to_int()                 # bare digits are an address in hex
+		else:
+			v = Backend.parse_number(t)
 	if v == null:
-		inspector.text = "[color=%s]There is no label [b]%s[/b] in this program (labels are case-sensitive), and it is not a number.[/color]" % [Palette.hex("error"), _esc(t)]
+		inspector.text = "[color=%s]There is no label or .equ name [b]%s[/b] in this program (names are case-sensitive), and it is not an address in hex.[/color]" % [Palette.hex("error"), _esc(t)]
 		return
-	v = int(v)
+	v = int(v) & 0xFFFFFFFF
+	if equ != "" and v < Backend.ROM_END:
+		inspector.text = "[b]%s[/b] is a [code].equ[/code] constant: [b]%d[/b] ([code]0x%08X[/code]). As an address that is in the boot ROM, so it is most likely a number your program uses, not a place in memory." % [_esc(equ), v, v]
+		return
 	if not Backend.is_memory(v):
-		inspector.text = _io_text(v)
+		inspector.text = ("[b]%s[/b] is a [code].equ[/code] name for [code]0x%08X[/code].\n" % [_esc(equ), v] if equ != "" else "") + _io_text(v)
 		return
-	selected = v
+	selected = (v & ~3) if mode == 1 else v
+	_set_edit_mode()
 	_view((v & ~0xF) - 0x20)
 	_show_inspector()
 
@@ -396,6 +438,9 @@ func _goto_special(which: String) -> void:
 		"sp": a = int(st["regs"][13])
 		"main": a = int(prog.get("main", Backend.OS_END))
 	selected = a if Backend.is_memory(a) else -1
+	if mode == 1 and selected >= 0:
+		selected &= ~3
+	_set_edit_mode()
 	_view((a & ~0xF) - 0x40 if which == "sp" else (a & ~0xF) - 0x20)
 	_show_inspector()
 
@@ -403,6 +448,9 @@ func _goto_special(which: String) -> void:
 func _on_mode(i: int) -> void:
 	mode = i
 	_save("memory_mode", i)
+	if mode == 1 and selected >= 0:
+		selected &= ~3                     # Words: a whole word is selected
+	_set_edit_mode()
 	_key = null
 	update_state(st)
 
@@ -421,14 +469,90 @@ func _save(k: String, v: Variant) -> void:
 
 func _write() -> void:
 	if selected < 0:
-		inspector.text = "[color=%s]Click a byte first, then type the new bytes.[/color]" % Palette.hex("dim")
+		inspector.text = "[color=%s]Click a %s first, then type the new %s.[/color]" % [Palette.hex("dim"),
+			"word" if mode == 1 else "byte", "value" if mode == 1 else "bytes"]
 		return
-	var h := edit_field.text.replace(" ", "").replace(",", "").replace("0x", "")
-	if h.is_empty() or h.length() % 2 != 0 or not h.is_valid_hex_number():
-		inspector.text = "[color=%s]Type bytes in hex, two digits each, for example [code]2a 00 00 00[/code].[/color]" % Palette.hex("error")
-		return
+	var h := ""
+	if mode == 1:
+		# Words: one number, stored lowest byte first (as str stores it)
+		var w := edit_field.text.strip_edges().to_lower().replace("_", "").replace(" ", "")
+		if w.begins_with("0x"):
+			w = w.substr(2)
+		if w.is_empty() or w.length() > 8 or not w.is_valid_hex_number() or w.begins_with("-") or w.begins_with("+"):
+			inspector.text = "[color=%s]Type the new word in hex, up to 8 digits, for example [code]00000096[/code].[/color]" % Palette.hex("error")
+			return
+		var b := PackedByteArray()
+		b.resize(4)
+		b.encode_u32(0, w.hex_to_int())
+		h = b.hex_encode()
+	else:
+		h = edit_field.text.replace(" ", "").replace(",", "").replace("0x", "")
+		if h.is_empty() or h.length() % 2 != 0 or not h.is_valid_hex_number() or h.begins_with("-") or h.begins_with("+"):
+			inspector.text = "[color=%s]Type bytes in hex, two digits each, for example [code]2a 00 00 00[/code].[/color]" % Palette.hex("error")
+			return
 	Backend.send("write_mem", {"addr": selected, "data": h})
+	_write_sent = Time.get_ticks_msec() / 1000.0
+	_write_text = edit_field.text
 	edit_field.text = ""
+
+
+## The backend refused the write (flash, say): say why where the student
+## is looking, and give back what they typed.
+func _on_backend_error(message: String) -> void:
+	if _write_sent < 0.0 or Time.get_ticks_msec() / 1000.0 - _write_sent > 3.0:
+		return
+	_write_sent = -1.0
+	var m := message.trim_prefix("write_mem: ")
+	inspector.text = "[color=%s][b]Not written.[/b] %s[/color]" % [Palette.hex("error"), _esc(_first_upper(m))]
+	if edit_field.text == "":
+		edit_field.text = _write_text
+
+
+static func _first_upper(t: String) -> String:
+	return t.left(1).to_upper() + t.substr(1)
+
+
+## The edit box takes bytes, or in Words mode one word.
+func _set_edit_mode() -> void:
+	edit_field.tooltip_text = EDIT_TIPS[1 if mode == 1 else 0]
+	var what := "new word" if mode == 1 else "new bytes"
+	edit_field.placeholder_text = what + (" at " + Backend.addr(selected) if selected >= 0 else "")
+	if selected >= 0:
+		var v := _byte(selected)
+		if v < 0:
+			edit_field.text = ""
+		elif mode == 1:
+			edit_field.text = "%08X" % _word(selected & ~3)
+		else:
+			edit_field.text = "%02X" % v
+
+
+## .equ / .set names of the program and their values.  The backend's program
+## message may carry them ("equs"); otherwise they are read from the .s file
+## and worked out here (each may use the ones before it).
+func _equ_values() -> Dictionary:
+	if prog.get("equs") is Dictionary:
+		return prog["equs"]
+	var path := str(prog.get("path", ""))
+	if path == _equs_path:
+		return _equs
+	_equs_path = path
+	_equs = {}
+	if not path.ends_with(".s") or not FileAccess.file_exists(path):
+		return _equs
+	var re := RegEx.create_from_string("^\\s*\\.(?:equ|set)\\s+([A-Za-z_.$][A-Za-z0-9_.$]*)\\s*,\\s*(.+)$")
+	for line in FileAccess.get_file_as_string(path).split("\n"):
+		var m := re.search(line.get_slice("@", 0).get_slice("//", 0))
+		if m == null:
+			continue
+		var expr := Expression.new()
+		var names := PackedStringArray(_equs.keys())
+		if expr.parse(m.get_string(2).strip_edges(), names) != OK:
+			continue
+		var r = expr.execute(_equs.values(), null, false)
+		if not expr.has_execute_failed() and typeof(r) == TYPE_INT:
+			_equs[m.get_string(1)] = int(r) & 0xFFFFFFFF
+	return _equs
 
 
 # ── what is where ───────────────────────────────────────────────────────────
@@ -550,7 +674,7 @@ func _note_h() -> float:
 
 
 func _addr_w() -> float:
-	return 74.0 * text_scale        # 8 hex digits
+	return 92.0 * text_scale        # 0x and 8 hex digits
 
 
 func _rows_fit() -> int:
@@ -561,14 +685,14 @@ func _rows_fit() -> int:
 	var notes := _notes_by_row()
 	while n < 16:
 		var need := _row_h() + (_note_h() if notes.has(n) else 0.0)
-		if y + need > grid.size.y - _row_h():
+		if y + need > grid.size.y - _legend_h():
 			break
 		y += need
 		n += 1
 	return maxi(n, 1)
 
 
-## Row index → [[column, text, colour key]]: the labels and pointer tags
+## Row index → [[column, text, color key]]: the labels and pointer tags
 ## drawn above that row.
 func _notes_by_row() -> Dictionary:
 	var out := {}
@@ -655,10 +779,13 @@ func _draw_grid(c: Control) -> void:
 				c.draw_rect(cell, wc)
 			if how != "":
 				c.draw_rect(cell.grow(-1), Palette.c("changed") if how == "write" else Palette.c("accent"), false, 2.0)
+			# hover and selection in the text color: orange is the stack's
 			if hover >= a and hover < a + span:
-				c.draw_rect(cell, Palette.c("sel"), false, 1.5)
+				var hc := Palette.c("text")
+				hc.a = 0.7
+				c.draw_rect(cell, hc, false, 1.5)
 			if selected >= a and selected < a + span:
-				c.draw_rect(cell.grow(1), Palette.c("sel"), false, 2.5)
+				c.draw_rect(cell.grow(1), Palette.c("text"), false, 2.5)
 			var col_t := Palette.c("changed") if hot else (txt if not k in [K_FREE, K_OS, K_ERASED, K_ROM] else dim)
 			var s := ""
 			match mode:
@@ -683,21 +810,69 @@ func _draw_grid(c: Control) -> void:
 			c.draw_string(mono, Vector2(_col_x(ROW) + 10 * text_scale, y + rh - 7 * text_scale), line,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, asc)
 		y += rh
-	# the colour key
-	var lx := 4.0
-	var ly := c.size.y - 6 * text_scale
-	for e in [[K_INSN, "instruction"], [K_LIT, "literal / string"], [K_DATA, "data"], [K_STACK, "stack"]]:
-		var sq := Rect2(lx, ly - 11 * text_scale, 11 * text_scale, 11 * text_scale)
-		var t := _tint(e[0])
-		t.a = minf(1.0, t.a * 2.5)
-		c.draw_rect(sq, t)
-		c.draw_string(font, Vector2(lx + 15 * text_scale, ly), e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, dim)
-		lx += font.get_string_size(e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x + 30 * text_scale
-	for e in [["accent", "read"], ["changed", "written"]]:
-		var sq := Rect2(lx, ly - 11 * text_scale, 11 * text_scale, 11 * text_scale)
-		c.draw_rect(sq, Palette.c(e[0]), false, 2.0)
-		c.draw_string(font, Vector2(lx + 15 * text_scale, ly), e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, dim)
-		lx += font.get_string_size(e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x + 30 * text_scale
+	# the color key, on as many lines as it needs
+	var lines := _legend_lines(c.size.x)
+	var ly := c.size.y - 6 * text_scale - (lines.size() - 1) * _legend_line_h()
+	for line in lines:
+		var lx := 4.0
+		for e in line:
+			var sq := Rect2(lx, ly - 11 * text_scale, 11 * text_scale, 11 * text_scale)
+			_legend_swatch(c, sq, e[0])
+			c.draw_string(font, Vector2(lx + 15 * text_scale, ly), e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, dim)
+			lx += _legend_w(e)
+		ly += _legend_line_h()
+
+
+## The color key: [swatch, words].  A swatch is a K_* tint, or "pc",
+## "read", "written", "selected".
+func _legend_items() -> Array:
+	return [[K_INSN, "instruction"], [K_OS_CODE, "OS code"], [K_LIT, "literal / string"], [K_DATA, "data"],
+		[K_BSS, "zeroed data"], [K_POINTER, "main's address"], [K_STACK, "stack"], ["pc", "runs next (PC)"],
+		["read", "read"], ["written", "written"], ["selected", "selected"]]
+
+
+func _legend_swatch(c: Control, sq: Rect2, what: Variant) -> void:
+	match what:
+		"pc":
+			c.draw_rect(sq, Palette.c("pc_bg"))
+		"read":
+			c.draw_rect(sq, Palette.c("accent"), false, 2.0)
+		"written":
+			c.draw_rect(sq, Palette.c("changed"), false, 2.0)
+		"selected":
+			c.draw_rect(sq, Palette.c("text"), false, 2.0)
+		_:
+			var t := _tint(int(what))
+			t.a = minf(1.0, t.a * 2.5)
+			c.draw_rect(sq, t)
+
+
+func _legend_w(e: Array) -> float:
+	return font.get_string_size(e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(13)).x + 30 * text_scale
+
+
+func _legend_line_h() -> float:
+	return 18.0 * text_scale
+
+
+## The key's entries split into lines that fit `width`.
+func _legend_lines(width: float) -> Array:
+	var lines := [[]]
+	var x := 4.0
+	for e in _legend_items():
+		var w := _legend_w(e)
+		if x + w - 16 * text_scale > width and not lines[-1].is_empty():
+			lines.append([])
+			x = 4.0
+		lines[-1].append(e)
+		x += w
+	return lines
+
+
+## The room the key takes under the rows.
+func _legend_h() -> float:
+	var w := grid.size.x if grid else 600.0
+	return _row_h() + (_legend_lines(w).size() - 1) * _legend_line_h()
 
 
 func _col_x(col: int) -> float:
@@ -762,10 +937,7 @@ func _input_grid(c: Control, e) -> void:
 			var a := _grid_hit(e.position)
 			if a >= 0:
 				selected = -1 if a == selected else a
-				if selected >= 0:
-					var v := _byte(a)
-					edit_field.placeholder_text = "new bytes at " + Backend.addr(a)
-					edit_field.text = ("%02X" % v) if v >= 0 and mode != 1 else (("%02X %02X %02X %02X" % [_byte(a), _byte(a + 1), _byte(a + 2), _byte(a + 3)]) if v >= 0 else "")
+				_set_edit_mode()
 				grid.queue_redraw()
 				_show_inspector()
 				c.accept_event()
@@ -794,7 +966,7 @@ func _map_parts() -> Array:
 	var text_end := int(secs.get("text", [Backend.OS_END, Backend.OS_END])[1])
 	var data_end := int(reg.get("data_end", Backend.SRAM_BASE))
 	var parts := []
-	parts.append(["boot ROM", Backend.ROM_BASE, Backend.ROM_END, "", "the Pico's boot ROM, which starts the chip (empty in picosim)", Backend.ROM_BASE])
+	parts.append(["boot ROM", Backend.ROM_BASE, Backend.ROM_END, "", "the Pico's boot ROM, which starts the chip. picosim keeps only the vector tables and core 1's wait loop here", Backend.ROM_BASE])
 	parts.append(["built-in OS", Backend.FLASH_BASE, Backend.OS_END, "cyan", "flash: picosim's OS, _start, putchar, getchar", Backend.FLASH_BASE])
 	parts.append(["your code", Backend.OS_END, text_end, "cyan", "flash: your instructions, then their literal pools and strings", Backend.OS_END])
 	if data_end > Backend.SRAM_BASE:
@@ -873,7 +1045,7 @@ func _draw_map(c: Control) -> void:
 	c.draw_rect(io, ioc, false, 1.0)
 	c.draw_string(font, io.position + Vector2(6, 16 * s), "I/O registers", HORIZONTAL_ALIGNMENT_LEFT, io.size.x - 10, fs, txt)
 	c.draw_string(font, io.position + Vector2(6, 33 * s), "not memory: they", HORIZONTAL_ALIGNMENT_LEFT, io.size.x - 10, fs2, dim)
-	c.draw_string(font, io.position + Vector2(6, 49 * s), "set the pins", HORIZONTAL_ALIGNMENT_LEFT, io.size.x - 10, fs2, dim)
+	c.draw_string(font, io.position + Vector2(6, 49 * s), "control hardware", HORIZONTAL_ALIGNMENT_LEFT, io.size.x - 10, fs2, dim)
 	for a in acc:
 		if not Backend.is_memory(int(a["addr"])):
 			_pill(c, Vector2(io.end.x - 4, io.end.y - 20 * s), "W" if str(a["kind"]) == "write" else "R",
@@ -912,11 +1084,13 @@ func _tip_map(c: Control, at: Vector2) -> String:
 	for r in _map_rects(c):
 		if r[1].has_point(at):
 			return "%s: %s.\nClick to show it." % [r[0][0], r[0][4]]
-	return "The I/O registers are at addresses outside ROM, flash and SRAM. Loads and stores there do not\nchange memory: they read and set the Pico's pins (see the board and the GPIO page)."
+	return "The I/O registers are at 0x40000000 and up, outside ROM, flash and SRAM. Loads and stores there do not\nchange memory: they control the chip's hardware. RESETS releases blocks from reset, PADS_BANK0 sets the\npads' electrical settings, IO_BANK0 picks each pin's function, and SIO reads and sets the pins\n(see the board and the GPIO page)."
 
 
 func _io_text(a: int) -> String:
-	return "[b]0x%08X[/b] is not memory (ROM [code]0x00000000[/code], flash [code]0x10000000[/code] or SRAM [code]0x20000000[/code]): addresses from [code]0x40000000[/code] up are the Pico's [b]I/O registers[/b]. A load or store there reads or sets hardware, such as the pins (SIO at [code]0xD0000000[/code], IO_BANK0 at [code]0x40014000[/code]). Watch the Pico board to see what a store there does." % a
+	if a < 0x40000000:
+		return "[b]0x%08X[/b] is not in any memory, and it is not an I/O register either: nothing is at this address. The memories are the boot ROM ([code]0x00000000[/code]), flash ([code]0x10000000[/code]) and SRAM ([code]0x20000000[/code]); the I/O registers start at [code]0x40000000[/code]. Type addresses in hex." % a
+	return "[b]0x%08X[/b] is not memory (ROM [code]0x00000000[/code], flash [code]0x10000000[/code] or SRAM [code]0x20000000[/code]): addresses from [code]0x40000000[/code] up are the Pico's [b]I/O registers[/b]. A load or store there reads or sets hardware: RESETS ([code]0x4000C000[/code]) releases blocks from reset, PADS_BANK0 ([code]0x4001C000[/code]) sets the pads' electrical settings, IO_BANK0 ([code]0x40014000[/code]) picks each pin's function and SIO ([code]0xD0000000[/code]) reads and sets the pins. Watch the Pico board to see what a store there does." % a
 
 
 # ── the stack picture ───────────────────────────────────────────────────────
@@ -1071,7 +1245,7 @@ func _stack_box(c: Control, r: Rect2, w: Array, hot: bool, how: String, at_sp: b
 		c.draw_rect(r, edge, false, 2.0 if hot or how != "" else 1.0)
 	var col := Palette.c("dim") if ghost else Palette.c("text")
 	c.draw_string(mono, r.position + Vector2(6, 16 * s), Backend.addr(int(w[0])), HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(12), Palette.c("dim"))
-	c.draw_string(mono, r.position + Vector2(74 * s, 16 * s), "0x%08X" % int(w[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(14),
+	c.draw_string(mono, r.position + Vector2(94 * s, 16 * s), "0x%08X" % int(w[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(14),
 		Palette.c("changed") if hot else col)
 	if at_sp:
 		_pill(c, Vector2(r.end.x - 3, r.position.y + 2), "◀ SP", Palette.c("sel"))
@@ -1157,8 +1331,8 @@ func _sentence(insn: int, list: Array) -> String:
 		var name := _io_name(a)
 		var val = first.get("value")
 		var to := (" [code]0x%08X[/code] to" % int(val)) if kind == "write" and val != null else (" from" if kind == "read" else " to")
-		return "%s %s%s the I/O register [b]%s[/b] at [code]0x%08X[/code]. That is not memory: it %s the Pico's pins (look at the board)." % [
-			who, verb, to, name, a, "sets" if kind == "write" else "reads"]
+		return "%s %s%s the I/O register [b]%s[/b] at [code]0x%08X[/code]. That is not memory: %s." % [
+			who, verb, to, name, a, _io_does(a, kind == "write")]
 	if list.size() > 1:
 		var lo := int(list[0]["addr"])
 		var hi := int(list[-1]["addr"]) + int(list[-1]["size"]) - 1
@@ -1203,18 +1377,54 @@ func _sentence(insn: int, list: Array) -> String:
 	return t + "."
 
 
+## What a load or store does at I/O address `a`, by register block.  The
+## APB blocks (RESETS, IO_BANK0, PADS_BANK0) are 16 KB apart; +0x1000,
+## +0x2000 and +0x3000 are their XOR, SET and CLR aliases.
+static func _io_does(a: int, write: bool) -> String:
+	if a >= 0xD0000000 and a < 0xD0000100:          # SIO: the pins themselves
+		var so := a - 0xD0000000
+		if so == 0x04:
+			return "it reads the levels on the pins (1 = high), one bit per pin"
+		if so >= 0x10 and so < 0x20:
+			return "it sets the output pins high or low (look at the board)" if write else "it reads the levels the outputs are set to"
+		if so >= 0x20 and so < 0x30:
+			return "it sets which pins are outputs (look at the board)" if write else "it reads which pins are outputs"
+		return "it %s an SIO register" % ("sets" if write else "reads")
+	var off := a & 0xFFF
+	match a & ~0x3FFF:
+		0x40014000:                                  # IO_BANK0: what drives each pin
+			if off < 0x100 and off & 7 == 4:
+				return "it selects the pin's function: which part of the chip drives the pin (FUNCSEL 5 = SIO)" if write else "it reads which function drives the pin"
+			return "it %s an IO_BANK0 register, which picks each pin's function" % ("sets" if write else "reads")
+		0x4001C000:                                  # PADS_BANK0: the pads' electrical settings
+			return "it sets the pad's electrical settings: input on or off, pull-up or pull-down, drive strength" if write else "it reads the pad's electrical settings"
+		0x4000C000:                                  # RESETS
+			if off == 0x8:
+				return "it reads which blocks are out of reset and ready to use (RESET_DONE)"
+			return "it releases blocks of the chip from reset, so they can be used" if write else "it reads which blocks are held in reset"
+	return "it %s a hardware register" % ("sets" if write else "reads")
+
+
 static func _io_name(addr: int) -> String:
 	const SIO := {0x04: "GPIO_IN", 0x10: "GPIO_OUT", 0x14: "GPIO_OUT_SET", 0x18: "GPIO_OUT_CLR",
 		0x1C: "GPIO_OUT_XOR", 0x20: "GPIO_OE", 0x24: "GPIO_OE_SET", 0x28: "GPIO_OE_CLR", 0x2C: "GPIO_OE_XOR"}
 	if addr >= 0xD0000000 and addr < 0xD0000040:
 		return "SIO " + SIO.get(addr - 0xD0000000, "+0x%X" % (addr - 0xD0000000))
-	if addr >= 0x40014000 and addr < 0x40014800:
-		var off := addr - 0x40014000
-		return "IO_BANK0 GPIO%d_%s" % [off >> 3, "CTRL" if (off & 7) == 4 else "STATUS"]
-	if addr >= 0x4001C000 and addr < 0x4001C100:
-		return "PADS_BANK0 " + ("VOLTAGE_SELECT" if addr == 0x4001C000 else "GPIO%d" % ((addr - 0x4001C004) >> 2))
-	if addr >= 0x4000C000 and addr < 0x4000C100:
-		return "RESETS +0x%X" % (addr - 0x4000C000)
+	var off := addr & 0xFFF
+	var alias: String = ["", " (XOR alias)", " (SET alias)", " (CLR alias)"][(addr >> 12) & 3]
+	match addr & ~0x3FFF:
+		0x40014000:
+			if off < 0xF0:
+				return "IO_BANK0 GPIO%d_%s%s" % [off >> 3, "CTRL" if (off & 7) == 4 else "STATUS", alias]
+			return "IO_BANK0 +0x%X%s" % [off, alias]
+		0x4001C000:
+			if off == 0:
+				return "PADS_BANK0 VOLTAGE_SELECT" + alias
+			if off <= 0x78:
+				return "PADS_BANK0 GPIO%d%s" % [(off - 4) >> 2, alias]
+			return "PADS_BANK0 +0x%X%s" % [off, alias]
+		0x4000C000:
+			return "RESETS " + str({0x0: "RESET", 0x4: "WDSEL", 0x8: "RESET_DONE"}.get(off, "+0x%X" % off)) + alias
 	return "0x%08X" % addr
 
 
@@ -1272,5 +1482,9 @@ func _show_inspector() -> void:
 		t += "\n[color=%s]%s hold%s this address: %s a [b]pointer[/b] to it, so [code]ldr rX, [lb]%s][/code] reads here.[/color]" % [
 			Palette.hex("accent"), ", ".join(ptr[a]), "" if ptr[a].size() > 1 else "s", "each is" if ptr[a].size() > 1 else "it is", str(ptr[a][0]).to_lower()]
 	if a == selected:
-		t += "\n[color=%s]Selected: type new bytes on the right and press Enter to write them here.[/color]" % dim
+		if a >= Backend.FLASH_BASE and a < Backend.FLASH_END:
+			t += "\n[color=%s]Selected. This is flash, where your program is: to change it, edit your .s file and save.[/color]" % dim
+		else:
+			t += "\n[color=%s]Selected: type %s on the right and press Enter to write %s here.[/color]" % [dim,
+				"a new word" if mode == 1 else "new bytes", "it" if mode == 1 else "them"]
 	inspector.text = t

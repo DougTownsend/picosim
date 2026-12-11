@@ -1,11 +1,11 @@
 extends Node
-## Colour schemes for the whole UI (autoload "Palette").
+## Color schemes for the whole UI (autoload "Palette").
 ##
 ##   blue  — the original blue-grey look, on Godot's default control theme
 ##   dark  — neutral greys, near-black backgrounds
 ##   light — soft mid-grey panels, dark text, deep accents for contrast
 ##
-## Panels read colours with c("key") (or hex("key") for BBCode) and listen
+## Panels read colors with c("key") (or hex("key") for BBCode) and listen
 ## for `changed` to restyle.  Dark and light also replace Godot's built-in
 ## control theme (buttons, lists, tabs, …), applied to the root window.
 ## The choice is saved in user://settings.cfg; `--theme=NAME` overrides it.
@@ -22,7 +22,7 @@ const SCHEMES := {
 	"blue": {
 		"bg": "1b1e24", "panel": "22262e", "panel_alt": "2c313a", "surface": "15171c", "card": "1e2229",
 		"box": "262b34", "box_active": "2d3a52", "edge": "444c59", "wire": "3a414d", "bus": "4b5363",
-		"text": "d7dae0", "dim": "7f8794", "muted": "9da5b4",
+		"text": "d7dae0", "dim": "9099a6", "muted": "9da5b4",
 		"accent": "61afef", "purple": "c678dd", "yellow": "e5c07b", "cyan": "56b6c2", "red": "e06c75",
 		"green": "98c379", "changed": "f2cc60", "sel": "ffb86c", "error": "ff7b72", "serial": "9ece6a",
 		"label": "7fd1b9", "bp": "ff6b6b", "focus": "4a78c2", "sp_bg": "3a4f7a", "pc_bg": "5a4a20",
@@ -30,6 +30,7 @@ const SCHEMES := {
 		"glow_head": "ffffff", "shadow": "00000080", "gnd": "6b7280",
 		# pipeline stages + single-series bars (dataviz reference slots 1-3, dark steps)
 		"stage_f": "3987e5", "stage_d": "d95926", "stage_e": "199e70", "on_stage": "ffffff",
+		"core0": "4b9cf5", "core1": "f08a3c",   # Stage 5: core 0 blue, core 1 orange
 	},
 	"dark": {
 		"bg": "141414", "panel": "1d1d1d", "panel_alt": "2a2a2a", "surface": "0e0e0e", "card": "202020",
@@ -41,6 +42,7 @@ const SCHEMES := {
 		"pc_row": "f2cc6033", "sig_bg": "333333", "glow": "bfe6ff", "glow_ctrl": "f0c8ff",
 		"glow_head": "ffffff", "shadow": "00000099", "gnd": "737373",
 		"stage_f": "3987e5", "stage_d": "d95926", "stage_e": "199e70", "on_stage": "ffffff",
+		"core0": "4b9cf5", "core1": "f08a3c",   # Stage 5: core 0 blue, core 1 orange
 		# control theme
 		"btn": "2b2b2b", "btn_hover": "353535", "btn_pressed": "1f3048", "input": "121212",
 		"hover": "2a2a2a", "select": "1f3048", "scroll": "4a4a4a",
@@ -55,6 +57,7 @@ const SCHEMES := {
 		"pc_row": "f2b8244a", "sig_bg": "c5cad1", "glow": "0a3d91", "glow_ctrl": "4c2a99",
 		"glow_head": "0a3069", "shadow": "0000002e",
 		"stage_f": "2a78d6", "stage_d": "eb6834", "stage_e": "1baf7a", "on_stage": "111418",
+		"core0": "0b5cb5", "core1": "b54d00",
 		# control theme
 		"btn": "cbcfd3", "btn_hover": "c0c4c9", "btn_pressed": "b9cce4", "input": "dcdfe2",
 		"hover": "c9cdd1", "select": "b9cce4", "scroll": "9aa1aa",
@@ -122,7 +125,7 @@ func is_light() -> bool:
 	return current == "light"
 
 
-## Sequential heat colour for t in 0..1 (0 = least used).
+## Sequential heat color for t in 0..1 (0 = least used).
 func heat(t: float) -> Color:
 	var steps: Array = SEQ_BLUE if is_light() else SEQ_BLUE.duplicate()
 	if not is_light():
@@ -130,7 +133,7 @@ func heat(t: float) -> Color:
 	return _ramp(steps, clampf(t, 0.0, 1.0))
 
 
-## Diverging colour for t in -1..1: blue below zero, red above, grey at 0.
+## Diverging color for t in -1..1: blue below zero, red above, grey at 0.
 func diverging(t: float) -> Color:
 	t = clampf(t, -1.0, 1.0)
 	var mid := DIV_MID_LIGHT if is_light() else DIV_MID_DARK
@@ -172,7 +175,7 @@ func _apply() -> void:
 	get_tree().root.theme = ui_theme
 
 
-## A rounded panel stylebox in a palette colour.
+## A rounded panel stylebox in a palette color.
 func panel_box(key: String, radius := 6, margin := 8) -> StyleBoxFlat:
 	var sb := _flat(c(key), radius)
 	sb.set_content_margin_all(margin)
@@ -358,7 +361,7 @@ func _build_theme() -> Theme:
 
 
 ## Give every stylebox the same margins as Godot's default theme (used by
-## "blue"), so switching schemes changes colours only, never control sizes
+## "blue"), so switching schemes changes colors only, never control sizes
 ## or the layout.
 func _match_default_metrics(t: Theme) -> void:
 	var d := ThemeDB.get_default_theme()

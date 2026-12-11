@@ -1,7 +1,7 @@
 """
 Cycle timing of three machines that run the same ARMv6-M program.
 
-  multicycle  the course's multi-cycle teaching datapath (the CPU diagram).
+  multicycle  picosim's multi-cycle teaching datapath (the CPU diagram).
               Exact: the cycles the C++ FSM actually clocks.
   m0plus      the RP2040's Cortex-M0+, a 2-stage pipeline (fetch | decode +
               execute).  Cycle counts are RP2040 datasheet Table 81
@@ -33,9 +33,26 @@ alignments, and all 1,600 ordered pairs, took exactly the m0plus cycles
 below: 0 differences, and the pairs add up (no interaction effects).  Not
 covered by D: code fetched from flash through XIP (campaign F) and
 exception entry/return (D4, in hwfacts/exceptions.json: entry 12 cycles
-after the trigger, SVC 13; picosim has no exceptions until Stage 4).
+after the trigger, SVC 13; modelled since Stage 4).
+
+Two cores (Stage 5 T5, measured by campaign I, hwfacts/dual_core.json,
+2026-12-03): when both cores run, a data access may wait for the bus.  The
+rule is in arbiter.py: one access per SRAM bank (or ROM) per cycle, the
+higher BUS_PRIORITY wins a clash and at equal priority the core served
+least recently there wins; the APB bridge takes one access at a time.  It
+reproduces every measured case (tests/test_contention.py).  The waits are
+added to the waiting core's m0_cycles (CPUCore.bus_wait_cycles counts them)
+and are not in the per-instruction numbers below.
 
 Not modelled, and reported instead of guessed:
+  * Two-core contention on instruction fetches and on XIP (flash) data:
+    not measured yet (it needs the flashed state on the board).
+  * XIP cache misses: code in flash is timed as if every fetch hit the XIP
+    cache (zero wait states).  A miss costs more, by an amount that depends
+    on the access pattern (hwfacts/environment.json: a flash loop took 657
+    cycles from a flushed cache and 157 cached; 16 loads from one line 269
+    and 34), so an RP2040 total for code run from flash is a lower bound
+    (summarize's 'flash_insns' says how many instructions that covers).
   * SVC and BKPT: their cost depends on exception entry/return and debug
     configuration (Table 81 note e); picosim also runs SVC calls directly.
   * Encodings that are not ARMv6-M (the simulator refuses to run them, so
@@ -44,7 +61,7 @@ Not modelled, and reported instead of guessed:
 
 from functools import lru_cache
 
-from .memmap import scratch_core
+from .memmap import scratch_core, in_os, FLASH_BASE, FLASH_END
 
 REGIONS = ('memory', 'SIO', 'APB', 'AHB')     # memory: ROM, flash or SRAM
 RG_SIO, RG_APB = 1, 2
@@ -287,11 +304,21 @@ def m0_table():
     return narrow, wide
 
 
+@lru_cache(maxsize=None)
+def _m0_table_args():
+    """m0_table() as the core takes it: the 65,536 codes as uint16 bytes in
+    this computer's own byte order, which the core copies straight into its
+    table (one copy per machine, not 65,536 conversions), and the wide rows
+    as lists."""
+    from array import array
+    narrow, wide = m0_table()
+    return array('H', narrow).tobytes(), [list(w) for w in wide]
+
+
 def install(core, mul_cycles=1):
     """Turn on core.m0_cycles (the RP2040 model's live cycle count)."""
-    narrow, wide = m0_table()
-    core.m0_set_table(list(narrow), [list(w) for w in wide],
-                      APB_LOAD_EXTRA, APB_STORE_EXTRA, mul_cycles)
+    narrow, wide = _m0_table_args()
+    core.m0_set_table(narrow, wide, APB_LOAD_EXTRA, APB_STORE_EXTRA, mul_cycles)
 
 
 def refills(hw1, hw2, e):
@@ -320,9 +347,18 @@ def summarize(profile, mul_cycles=1, wait=0, asm=None):
     data = {'reads': [0, 0, 0, 0], 'writes': [0, 0, 0, 0]}
     branches = {'cond': 0, 'cond_taken': 0, 'pc_writes': 0}
     rows = []
+    # "your code only": the definition Stretch goals use (challenge.measure):
+    # every address outside picosim's built-in OS
+    own = {'insns': 0, 'machines': {m: {'cycles': 0, 'untimed': 0} for m in MACHINES}}
+    flash_insns = 0           # instructions fetched from flash (timed as XIP cache hits)
     for e in profile:
         hw1, hw2, x = e['hw1'], e['hw2'], e['execs']
         insns += x
+        mine = not in_os(e['addr'])
+        if mine:
+            own['insns'] += x
+        if FLASH_BASE <= e['addr'] < FLASH_END:
+            flash_insns += x
         group, row, rule, n, pc_write = pico_row(hw1, hw2)
         groups[group]['insns'] += x
         for i in range(4):
@@ -349,45 +385,97 @@ def summarize(profile, mul_cycles=1, wait=0, asm=None):
             else:
                 out[m]['cycles'] += t
                 groups[group][m] += t
+            if mine and t is None:
+                own['machines'][m]['untimed'] += x
+            elif mine:
+                own['machines'][m]['cycles'] += t
         rows.append({'addr': e['addr'], 'text': asm.get(e['addr'], '?'), 'row': row,
                      'group': group, 'execs': x, 'cycles': row_c})
     for m in MACHINES:
         timed = insns - out[m]['untimed']
         out[m]['cpi'] = out[m]['cycles'] / timed if timed else 0.0
         out[m]['insns_timed'] = timed
+    for m in MACHINES:
+        o = own['machines'][m]
+        timed = own['insns'] - o['untimed']
+        o['cpi'] = o['cycles'] / timed if timed else 0.0
     mc = out['multicycle']['cycles']
+    # the costliest instructions, by the multi-cycle datapath's cycles and by the RP2040's
+    top_m0 = sorted(rows, key=lambda r: -(r['cycles']['m0plus'] or 0))[:8]
     rows.sort(key=lambda r: -(r['cycles']['multicycle'] or 0))
     return {'insns': insns, 'machines': out, 'groups': groups,
             'phases': phases, 'bus_cycles': bus, 'mem_cycles': mem, 'alu_cycles': alu,
             'fetch_reads': fetch_reads, 'data': data, 'branches': branches,
-            'multicycle_total': mc, 'top': rows[:8], 'mul_cycles': mul_cycles, 'wait': wait}
+            'multicycle_total': mc, 'top': rows[:8], 'top_m0plus': top_m0, 'own': own,
+            'flash_insns': flash_insns, 'mul_cycles': mul_cycles, 'wait': wait}
 
 
 # ── pipeline occupancy ───────────────────────────────────────────────────────
+# One convention for every picture of the pipeline (the main window's
+# pipeline view, the Performance window's chart and the guide's tables): an
+# instruction enters each earlier stage in the first cycle that stage is
+# free, which is the cycle the instruction ahead of it moves on, and waits
+# there ('W') until the next stage is free.  On the 2-stage pipeline an
+# instruction is fetched (F) in the first Execute cycle of the one ahead of
+# it, and waits in IF/EX (W) while that one needs more cycles.  After the PC
+# is redirected the pipeline starts again: the target is fetched in the
+# branch's refill cycle.
 
-def schedule(machine, recs, mul_cycles=1, asm=None, next_addr=None, t0=0):
+
+def _restart(s, depth):
+    """Where an instruction that executes from cycle s entered each earlier
+    stage when the pipeline was empty before it (the start, or a redirect)."""
+    return [s - (depth - 1 - k) for k in range(depth - 1)]
+
+
+def _occupy(stages, ent, leave, last=None):
+    """Mark the earlier stages: stage k from ent[k] up to leave[k] - 1 (or
+    `last`, for a flushed instruction): its first cycle F or D, then W."""
+    for k, a in enumerate(ent):
+        b = leave[k] - 1 if k < len(leave) else last
+        if last is not None:
+            b = min(b, last)
+        for u in range(a, b + 1):
+            stages[u] = ('F' if k == 0 else 'D') if u == a else 'W'
+
+
+def pending_stages(enter, t, depth=2):
+    """The earlier-stage cells of the instruction that executes from cycle t,
+    which entered its stages at `enter` (None: an empty pipeline)."""
+    ent = list(enter) if enter is not None else _restart(t, depth)
+    st = {}
+    _occupy(st, ent, ent[1:] + [t])
+    return st
+
+
+def schedule(machine, recs, mul_cycles=1, asm=None, next_addr=None, t0=0, enter=None):
     """Lay out `recs` (CPUCore.recent()) on a pipeline, cycle by cycle.
 
     Each instruction i starts executing at cycle s_i and executes for c_i
-    cycles; the next one starts at s_i + c_i.  The cycles just before s_i hold
-    it in the earlier stages (Fetch; Fetch then Decode for 3 stages).  When an
-    instruction redirects the PC, the instructions behind it in the pipeline
-    were fetched from the wrong (sequential) addresses: they are shown in the
-    branch's last execute cycle and then flushed, and the branch's remaining
-    cycles refill the pipeline.  `next_addr` (the PC) adds the instruction
-    that is in the earlier stages after the last completed one.
+    cycles; the next one starts at s_i + c_i.  Before s_i it is in the
+    earlier stages (Fetch; Fetch then Decode for 3 stages), entered as the
+    convention above says.  When an instruction redirects the PC, the
+    instructions behind it in the pipeline were fetched from the wrong
+    (sequential) addresses: they are flushed after the branch's last
+    execute cycle, and the branch's remaining cycles refill the pipeline.
+    `next_addr` (the PC) adds the instruction that is in the earlier stages
+    after the last completed one.
 
     The cycle in which the real Cortex-M0+ fetches an instruction is not
     published (it fetches up to 32 bits ahead); F marks the cycle in which an
-    instruction is in the fetch stage of this model.  The execute-stage
-    cycle counts are Table 81's.
+    instruction enters the fetch stage of this model.  The execute-stage
+    cycle counts are Table 81's (with the measured APB access times).
 
-    `t0` is the cycle in which the first instruction starts executing, so a
-    long run can be laid out a few instructions at a time.
+    `t0` is the cycle in which the first instruction starts executing, and
+    `enter` where it entered the earlier stages (the 'next' of an earlier
+    call; None: the pipeline was empty), so a long run can be laid out a few
+    instructions at a time.  Returns {'machine', 'depth', 'rows', 'total',
+    'next'}: 'next' is `enter` for the instruction after the last row.
     """
     asm = asm or {}
     depth = DEPTH[machine]
     rows, t = [], t0
+    ent = list(enter) if enter is not None else None
     for r in recs:
         hw1, hw2 = r['hw1'], r['hw2']
         c = cycles(machine, hw1, hw2, r, mul_cycles)
@@ -395,9 +483,10 @@ def schedule(machine, recs, mul_cycles=1, asm=None, next_addr=None, t0=0):
         if not timed:
             c = 1
         ref = refills(hw1, hw2, r) * (depth - 1) if timed else 0
+        if ent is None:
+            ent = _restart(t, depth)
         stages = {}
-        for k in range(1, depth):
-            stages[t - k] = 'F' if k == depth - 1 else 'D'
+        _occupy(stages, ent, ent[1:] + [t])
         for k in range(c):
             stages[t + k] = 'E'
         group, row, rule, n, pc_write = pico_row(hw1, hw2)
@@ -406,23 +495,29 @@ def schedule(machine, recs, mul_cycles=1, asm=None, next_addr=None, t0=0):
                      'timed': timed, 'stages': stages, 'flushed': False,
                      'sio': r['reads'][RG_SIO] + r['writes'][RG_SIO],
                      'apb': r['reads'][RG_APB] + r['writes'][RG_APB]})
+        full = ent + [t]                  # where this one entered every stage
         if ref:
-            # the wrong-path instructions behind the branch, at its last execute cycle
+            # the wrong-path instructions behind the branch: each one stage
+            # further back, flushed after the branch's last execute cycle
             size = 4 if is_wide(hw1) else 2
             at = t + c - ref - 1
             for k in range(1, depth):
                 a = r['addr'] + size + 2 * (k - 1)
+                w = full[k:]
                 st = {}
-                for j in range(depth - k):
-                    st[at - j] = 'F' if j == depth - k - 1 else 'D'
+                _occupy(st, w, w[1:], last=at)
                 rows.append({'seq': None, 'addr': a, 'text': asm.get(a, '(next halfword)'),
                              'row': '', 'start': at + 1, 'cycles': 0, 'exec': 0, 'refill': 0,
                              'timed': True, 'stages': st, 'flushed': True, 'sio': 0, 'apb': 0})
+            ent = None                    # the target starts an empty pipeline
+        else:
+            ent = full[1:]
         t += c
+    nxt = ent if ent is not None else _restart(t, depth)
     if next_addr is not None and recs:
         # the instruction that executes next is already in the earlier stages
-        st = {t - k: ('F' if k == depth - 1 else 'D') for k in range(1, depth)}
         rows.append({'seq': None, 'addr': next_addr, 'text': asm.get(next_addr, '?'), 'row': '',
                      'start': t, 'cycles': 0, 'exec': 0, 'refill': 0, 'timed': True,
-                     'stages': st, 'flushed': False, 'pending': True, 'sio': 0, 'apb': 0})
-    return {'machine': machine, 'depth': depth, 'rows': rows, 'total': t}
+                     'stages': pending_stages(nxt, t, depth), 'flushed': False, 'pending': True,
+                     'sio': 0, 'apb': 0})
+    return {'machine': machine, 'depth': depth, 'rows': rows, 'total': t, 'next': nxt}

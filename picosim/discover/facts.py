@@ -10,8 +10,9 @@ Each campaign writes one JSON document:
 
 Every fact carries its provenance: the chip (CHIP_ID, ROM version), the
 date, the OpenOCD version and SWD speed, the picosim commit (and whether the
-tree had uncommitted changes), the agent's hash, the campaign and run, how
-many runs there were and whether they agreed.
+tree had uncommitted changes, with a SHA-256 of `git diff HEAD` since
+2026-11-30), the agent's hash, the campaign and run, how many runs there
+were and whether they agreed (with the repeat's disagreements when not).
 
 Real-chip results go in the repository's hwfacts/.  Results from the
 stand-in (Unicorn) go to the cache's hwfacts-standin/ instead, so emulator
@@ -216,7 +217,7 @@ def write_replay(name, records, state, target_kind, fraction=1.0, seed=0, extra=
     meta = {'name': name, 'cases': n, 'fraction': fraction, 'layout': state['layout'],
             'scratch_words': state['scratch_words'], 'flags': state['flags'], 'campaign': state['campaign'],
             'run_id': state['run_id'], 'sha256': sha256_file(data), 'timing': state.get('timing', False),
-            'full_changes': full}
+            'picosim': state.get('picosim'), 'full_changes': full}
     if extra:
         meta.update(extra)
     with open(os.path.join(d, name + '.json'), 'w') as f:
@@ -291,3 +292,58 @@ def verify_raw(target_kind='openocd'):
                     if json.load(f).get('done'):
                         unindexed.append(f"{label}/{camp}/{rid}")
     return {'ok': ok, 'problems': problems, 'unindexed': unindexed}
+
+
+# ── what the checkout publishes ────────────────────────────────────────────
+
+def published(folder=None):
+    """The real chip's evidence kept with the repository (hwfacts/), by
+    campaign name: {'identity': {'facts': [{'file', 'kind', 'facts', 'date',
+    'campaign'}], 'replays': [{'name', 'cases', 'run_id', 'sha256'}]}}.
+    Read from the files themselves, so a fresh checkout (no runs in this
+    computer's cache) still shows what it can replay.  Nothing is checked
+    here: test_hwfacts_integrity and `check` do that."""
+    from .cases import LETTERS
+    folder = folder or HWFACTS
+    by_letter = {v: k for k, v in LETTERS.items()}
+    out = {}
+
+    def slot(campaign):
+        return out.setdefault(campaign, {'facts': [], 'replays': []})
+
+    paths = sorted(glob_json(folder)) + sorted(glob_json(os.path.join(folder, 'peripherals')))
+    for p in paths:
+        try:
+            with open(p) as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, dict) or 'provenance' not in doc or 'facts' not in doc:
+            continue                    # raw_index, known_differences, read_side_effects
+        prov = doc.get('provenance') or {}
+        letter = str(prov.get('campaign') or '').split(' ')[0]
+        name = by_letter.get(letter)
+        if name is None:
+            continue
+        slot(name)['facts'].append({'file': os.path.relpath(p, folder), 'kind': doc.get('kind'),
+                                    'facts': len(doc.get('facts') or []), 'date': prov.get('date'),
+                                    'campaign': prov.get('campaign')})
+    for p in sorted(glob_json(os.path.join(folder, 'replay'))):
+        try:
+            with open(p) as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        name = str(meta.get('campaign') or meta.get('name') or '').split('-')[0]
+        if name not in LETTERS:
+            continue
+        slot(name)['replays'].append({'name': meta.get('name'), 'cases': meta.get('cases', 0),
+                                      'run_id': meta.get('run_id'), 'sha256': meta.get('sha256')})
+    return out
+
+
+def glob_json(folder):
+    try:
+        return [os.path.join(folder, n) for n in os.listdir(folder) if n.endswith('.json')]
+    except OSError:
+        return []

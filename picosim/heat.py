@@ -38,7 +38,7 @@ DATAPATH = [
     ('mar', 'MAR', 'memory'), ('marinc', 'MAR +4', 'memory'), ('mem', 'Memory / I-O', 'memory'),
     ('mdr', 'MDR', 'memory'), ('loadext', 'LOAD EXT', 'memory'), ('storealign', 'STORE ALIGN', 'memory'),
     ('regfile', 'Register file', 'execute'), ('sett', 'SET THUMB', 'execute'),
-    ('sr2mux', 'SR2MUX', 'execute'), ('alu_a', 'ALU A latch', 'execute'), ('alu_b', 'ALU B latch', 'execute'),
+    ('sr2mux', 'SR2MUX', 'execute'), ('alu_a', 'ALU A input register', 'execute'), ('alu_b', 'ALU B input register', 'execute'),
     ('alu', 'ALU', 'execute'), ('flags', 'Flags NZCV', 'execute'), ('vec', 'VECTOR ADDR', 'execute'),
     ('bus', 'Bus (any driver)', 'bus'),
     ('gatePC', 'gatePC', 'bus'), ('gateAdder', 'gateAdder', 'bus'), ('gateMDR', 'gateMDR', 'bus'),
@@ -365,7 +365,8 @@ def timeline(core, start, end, bucket, refresh=True, model='multicycle'):
 #   data memory: one cycle per data access (load/store, PUSH/POP, LDM/STM);
 #   flags: when they are read or written; branch resolve: every PC write
 #   and every conditional branch; refill: the cycle a redirect costs.
-# Its cycle count per instruction is the one the Performance window uses.
+# Its cycle count per instruction is the one the Performance window uses:
+# SVC and BKPT, which Table 81 does not time, count no cycles and no use.
 
 def _arch_accesses(cycles):
     """Register and flag accesses from the multi-cycle cycles, without the PC."""
@@ -393,7 +394,10 @@ def _pipe_path(hw1, hw2, mc_cycles, taken, bus):
     elif rule == 'bcond':
         t = 2 if taken else 1
     else:
-        t = 1                          # SVC / BKPT: not timed, counted as one cycle
+        # SVC / BKPT: no Table 81 time, so, as in the Performance window and
+        # Pico cycles, they count nothing.  The timeline keeps one empty
+        # cycle for each (the pipeline chart draws them as one '?' cycle).
+        return [()]
     redirect = pc_write or (rule == 'bcond' and taken)
     cyc = [[] for _ in range(t)]
     fetch = ['p_pc', 'p_inc', 'p_pcmux', 'p_imem']
@@ -471,6 +475,9 @@ def address_usage_model(model, rec):
     acc = {}
     x = rec['execs']
     group, row, rule, n, pc_write = timing.pico_row(rec['hw1'], rec['hw2'])
+    if rule is None:
+        # not timed (SVC, BKPT): no cycles and no use, as in the Performance window
+        return {'_cycles': 0, '_execs': x}
     runs = [(None, x)]
     if rule == 'ldst':
         # each execution makes one access: split them by where it went
@@ -545,6 +552,31 @@ class Overview:
 # ── reports for the GUI and the exports ─────────────────────────────────────
 
 MAX_COLS = 4096               # timeline columns per request
+
+
+class CoreLayer:
+    """The heat map's core-1 or both-cores layer (Stage 5 T6): profile()
+    of core 1, or both cores' profiles added up by address.  Only the
+    totals and per-line views use it; the timeline is core 0's trace."""
+
+    def __init__(self, cores, layer):
+        self.cores = list(cores) if layer == 'both' else [cores[1]]
+
+    def profile(self):
+        if len(self.cores) == 1:
+            return self.cores[0].profile()
+        out = {}
+        for c in self.cores:
+            for rec in c.profile():
+                have = out.get(rec['addr'])
+                if have is None:
+                    out[rec['addr']] = dict(rec, reads=list(rec['reads']), writes=list(rec['writes']))
+                    continue
+                for k in ('execs', 'branched', 'taken'):
+                    have[k] += rec[k]
+                for k in ('reads', 'writes'):
+                    have[k] = [a + b for a, b in zip(have[k], rec[k])]
+        return [out[a] for a in sorted(out)]
 
 
 def _rows(model, with_split):

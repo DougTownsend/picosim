@@ -728,6 +728,32 @@ INTERRUPTED = {  # name: (halfword, registers loaded/stored, needs PSP in the sc
     'PUSH {r0-r7}': (0xB4FF, 8, True, 9),
     'POP {r0-r7}': (0xBCFF, 8, True, 9),
 }
+# 2-cycle (and BL, APB) instructions, added 2026-12-03 for the interrupt
+# timing plan (docs/internal/interrupt-timing-plan.md step 0): is one hit
+# part-way abandoned (stacked PC = the instruction) or finished?  hws: the
+# instruction (and a NOP a taken branch skips: its target is `after`);
+# pre: run before the SysTick clear (flags for BEQ); r0: its base register;
+# kind: what shows it ran (ldr: R1 changed, str: the word written, bl: LR).
+SYSINFO_CHIP_ID = 0x40000000    # APB, a read with no side effect
+INTERRUPTED_2 = {
+    'B (taken)': {'hws': (0xE000, 0xBF00), 'cost': 2, 'kind': 'branch'},
+    'BEQ (taken)': {'hws': (0xD000, 0xBF00), 'pre': (0x4280,), 'cost': 2, 'kind': 'branch'},   # cmp r0, r0
+    'BL': {'hws': (0xF000, 0xF800), 'cost': 3, 'kind': 'bl'},
+    'LDR r1,[r0] SRAM': {'hws': (0x6801,), 'cost': 2, 'kind': 'ldr'},
+    'STR r1,[r0] SRAM': {'hws': (0x6001,), 'cost': 2, 'kind': 'str'},
+    'LDR r1,[r0] APB': {'hws': (0x6801,), 'r0': SYSINFO_CHIP_ID, 'cost': 4, 'kind': 'ldr'},
+}
+
+
+def _int_spec(form):
+    """(halfwords, pre, r0, stacky, cost, kind) for any interrupted form."""
+    if form in INTERRUPTED:
+        hw, n, stacky, cost = INTERRUPTED[form]
+        return (hw,), (), (None if stacky else INT_DATA), stacky, cost, form.split()[0]
+    s = INTERRUPTED_2[form]
+    return s['hws'], s.get('pre', ()), s.get('r0', INT_DATA), False, s['cost'], s['kind']
+
+
 INT_PRE = 6                     # NOPs between the SysTick clear and the instruction
 INT_DATA = SCRATCH + 0x40
 INT_PSP = SCRATCH + 0x100
@@ -740,7 +766,7 @@ def _sc_interrupted(form, k):
     Table 81 model of the cycles from the SysTick clear: the clear's own STR
     (2), INT_PRE NOPs, then the instruction.  RVR = k + 1 + INT_PRE (the
     counter reaches 0 on cycle RVR + 1 after the clear starts)."""
-    hw, n, stacky, cost = INTERRUPTED[form]
+    hws, pre, r0, stacky, cost, kind = _int_spec(form)
     rvr = k + 1 + INT_PRE
 
     def build(slot, table):
@@ -749,11 +775,12 @@ def _sc_interrupted(form, k):
         a.store(SYST_RVR, rvr)
         a.store(SYST_CSR, 7)
         for r in range(7):                                # markers (r0 = the data address for LDM/STM)
-            a.ldr(r, INT_DATA if (r == 0 and not stacky) else INT_MARK[r])
+            a.ldr(r, r0 if (r == 0 and r0 is not None) else INT_MARK[r])
+        a.raw(*pre)                                       # before the clear: outside the k count
         a.raw(0x603E)                                     # str r6,[r7]: clear SysTick, reload next cycle
         a.nops(INT_PRE)
         a.label('insn')
-        a.raw(hw)
+        a.raw(*hws)
         a.label('after')
         a.nops(SLIDE)
         a.b('END')
@@ -763,7 +790,9 @@ def _sc_interrupted(form, k):
         return code, {SYSTICK: a.labels['stub']}, a.labels
     writes = [(SYST_RVR, 4, rvr), (SYST_CSR, 4, 7), (CVR, 4, 0)]
     if form.startswith('STM'):
-        writes += [(INT_DATA + 4 * i, 4, 0) for i in range(n)]
+        writes += [(INT_DATA + 4 * i, 4, 0) for i in range(INTERRUPTED[form][1])]
+    elif kind == 'str':
+        writes += [(INT_DATA, 4, 0)]
     return {'name': f"interrupted {form} k={k}", 'type': 'interrupted', 'form': form, 'k': k, 'rvr': rvr,
             'build': build, 'writes': _prologue_writes({}, 0, writes),
             'psp': INT_PSP if stacky else LAY['PSP_DEFAULT']}
@@ -791,7 +820,8 @@ def d4_scenarios():
           _sc_priority('PendSV+IRQ26, IRQ26 higher', [(ISPR, 1 << 26), (ICSR, PENDSVSET)],
                        {'shpr3': 0x80 << 16, 'ipr6': 0x40 << 16}, 42, 1 << 26)]
     s += [_sc_primask(), _sc_svc_masked(), _sc_prio_bits(), _sc_disabled_irq(), _sc_nested(), _sc_wfi_masked()]
-    for form, (hw, n, stacky, cost) in INTERRUPTED.items():
+    for form in list(INTERRUPTED) + list(INTERRUPTED_2):
+        cost = _int_spec(form)[4]
         for k in range(-2, cost + 3):
             s.append(_sc_interrupted(form, k))
     return s
@@ -1148,7 +1178,6 @@ def _interrupted(sc, lab, c, r):
     """Not started, abandoned part-way, or completed: from the stacked PC,
     the registers and the scratch window."""
     form = sc['form']
-    hw, n, stacky, cost = INTERRUPTED[form]
     regs = [r['f_r0'], r['f_r1'], r['f_r2'], r['f_r3']] + [r[f'r{i}'] for i in range(4, 8)]
     pc = r['f_pc']
     sp = (r['frame'] + 32 + (4 if r['f_xpsr'] & 0x200 else 0)) & 0xFFFFFFFF
@@ -1157,7 +1186,16 @@ def _interrupted(sc, lab, c, r):
     frame_span = range(r['frame'] - SCRATCH, r['frame'] - SCRATCH + 36)
     mem = {o: v for o, v in changed if o not in frame_span}
     effects = []
-    if form.startswith('LDM'):
+    kind = _int_spec(form)[5]
+    if form in INTERRUPTED_2:
+        if kind == 'ldr':
+            effects = [1] if regs[1] != INT_MARK[1] else []
+        elif kind == 'str':
+            effects = [0] if mem.get(INT_DATA - SCRATCH) == INT_MARK[1] else []
+        elif kind == 'bl':
+            effects = [14] if r.get('f_lr') == (lab['insn'] + 4) | 1 else []
+        wb = 0
+    elif form.startswith('LDM'):
         base = INT_DATA - SCRATCH
         effects = [i for i in range(1, 8) if regs[i] == pat[base // 4 + i - 1]]
         wb = regs[0] - INT_DATA

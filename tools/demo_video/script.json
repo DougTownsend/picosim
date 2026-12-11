@@ -1,0 +1,1511 @@
+{
+ "files": {
+  "my_first.s": "@ Title: My first program\n@ About: A copy of Say hello with a mistake in it.\n@ Level: 1\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r7, lr}\n        movs    r0, #300        @ too big: MOVS takes 0 to 255\n        bl      putchar\n        movs    r0, #0\n        pop     {r7, pc}\n",
+  "unaligned.s": "@ Title: A load that is not aligned\n@ About: Loads a word from an address that is not a multiple of 4.\n@ Level: 1\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r7, lr}\n        ldr     r1, =value\n        adds    r1, #1          @ one byte past the word: not a multiple of 4\n        ldr     r0, [r1]        @ the Cortex-M0+ refuses this load\n        movs    r0, #0\n        pop     {r7, pc}\n\n        .data\n        .align  2\nvalue:  .word   0x12345678\n",
+  "03_solved.s": "@ Title: Count with a loop (solved)\n@ About: Prints 123456789 with a tighter loop.\n@ Level: 1\n@ Topics: Flags and branches; Instructions\n@ Challenge: Make it count up to 9, printing 123456789.\n@ Expect: output \"123456789\\n\"\n@ Stretch: instructions <= 51\n@ Stretch: size <= 28\n\n        .syntax unified\n        .cpu cortex-m0plus\n        .thumb\n\nmain:\n        push    {r4, lr}\n        movs    r4, #'1'        @ count the digit characters themselves\nloop:\n        movs    r0, r4\n        bl      putchar\n        adds    r4, #1\n        cmp     r4, #':'        @ ':' comes just after '9'\n        bne     loop\n        movs    r0, #10\n        bl      putchar\n        movs    r0, #0\n        pop     {r4, pc}\n"
+ },
+ "scenes": [
+  {
+   "chapter": "Introduction",
+   "title": "[b]picosim[/b]\n[font_size=26]a guided tour of every part, and how to learn with it[/font_size]",
+   "say": "This is a guided tour of picosim, a simulator for the processor inside the Raspberry Pi Pico. It runs your assembly programs one step at a time and shows exactly what the processor does, from the registers you program with, down to the gates inside the CPU.",
+   "do": [
+    [
+     "level",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The tour follows the order you learn in: the programmer's view first, then memory and the Pico's pins, then the inside of the CPU, the pipeline, performance, interrupts, the two cores, real hardware and the terminal. For each part it says what it is, what it does, and how to use it to learn.",
+   "highlight": "welcome",
+   "where": "top"
+  },
+  {
+   "chapter": "First launch",
+   "title": "1 · First launch",
+   "say": "Part one: first launch."
+  },
+  {
+   "say": "With no program loaded, picosim opens on the welcome page. Each row is an example program. Its button runs it. Under each one, links open the guide pages that explain it, and the tag on the right says which level it needs.",
+   "highlight": "welcome",
+   "where": "top"
+  },
+  {
+   "say": "Edit my copy saves your own copy of the example and opens it in your text editor. The original never changes, so you can always start over. Each time you save, picosim reloads your copy by itself.",
+   "highlight": "welcome",
+   "where": "top"
+  },
+  {
+   "say": "The Level menu, at the top right, decides how much picosim shows. Level one is the programmer's view. Level two adds memory and the Pico's pins. Level three opens the inside of the CPU, and level four adds the pipeline and the performance tools. Changing the level never changes your program.",
+   "do": [
+    [
+     "load",
+     "01_hello.s"
+    ]
+   ],
+   "highlight": "level_select"
+  },
+  {
+   "say": "The Examples menu lists the same programs, each with the guide page it mostly teaches: Say hello and Add two numbers go with Instructions, the loop with Flags and branches, and Watch the ALU with Hex, binary and ASCII.",
+   "highlight": "examples_menu"
+  },
+  {
+   "chapter": "Level 1: the programmer's view",
+   "title": "2 · Level 1: the programmer's view",
+   "say": "Part two: level one, the programmer's view."
+  },
+  {
+   "say": "These are the stepping controls. Step instruction runs one line of your program. Step back undoes it, completely. Run lets the program go by itself, at the speed on the slider. Reload starts again from the beginning.",
+   "highlight": "sim_controls"
+  },
+  {
+   "say": "Press Step instruction, or the S key, and watch what changes. The habit to build is simple: predict what the line will do, step, then check.",
+   "highlight": "btn_insn",
+   "during": [
+    [
+     1.5,
+     "step_insn",
+     1
+    ],
+    [
+     4.0,
+     "step_insn",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The Registers panel shows R zero to R twelve, the stack pointer, the link register and the program counter. A value that has just changed turns yellow, and the line under the flags says which instruction changed it. Hover over a register to see it in hex, decimal, signed and binary.",
+   "highlight": "regs_panel"
+  },
+  {
+   "say": "The Disassembly lists your program as the processor sees it: each instruction's address, the instruction decoded back from its bits, and your source line. The arrow marks the next instruction. Compare the decoded column with what you wrote: it shows what the assembler really did.",
+   "highlight": "mem_panel"
+  },
+  {
+   "say": "Explain this step says, in plain words and with the real values, what the last step did, what the next one will do, and why the line is there. Read what happens next, predict, then step and compare. More detail adds how the instruction works.",
+   "highlight": "explain_panel",
+   "during": [
+    [
+     6.0,
+     "step_insn",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "Click the narrow first column of the Disassembly to set a breakpoint, a red dot. Run then stops just before that line, every time it comes round. Use breakpoints to skip straight to the part you want to study.",
+   "do": [
+    [
+     "send",
+     "toggle_bp",
+     {
+      "addr": 268435726
+     }
+    ]
+   ],
+   "highlight": "mem_panel",
+   "during": [
+    [
+     3.0,
+     "run",
+     8
+    ]
+   ]
+  },
+  {
+   "say": "The serial console shows what your program prints. When a program asks for input with get char, click in the console and type: each key goes straight to the program.",
+   "do": [
+    [
+     "send",
+     "toggle_bp",
+     {
+      "addr": 268435726
+     }
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     1.0
+    ]
+   ],
+   "highlight": "console_panel",
+   "where": "top"
+  },
+  {
+   "say": "Step back is your safety net. It undoes the registers, memory, the pins and even what was printed, so you can try something, see what happens, and go back.",
+   "highlight": "btn_back",
+   "during": [
+    [
+     1.0,
+     "step_back",
+     1
+    ],
+    [
+     2.5,
+     "step_back",
+     1
+    ],
+    [
+     4.0,
+     "step_back",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The status text counts your program's instructions, and says when the program has halted, is waiting for input, or has stopped on a fault. Every control also has a key, such as S to step, B to step back and the space bar to run, and a tooltip when you hover over it.",
+   "highlight": "status_label"
+  },
+  {
+   "chapter": "Writing your own programs",
+   "title": "3 · Writing your own programs",
+   "say": "Part three: writing your own programs."
+  },
+  {
+   "say": "When your file has a mistake, picosim does not run it. It lists each mistake with its line number, the line itself and a hint. Here, move takes a number from zero to two hundred and fifty five, and three hundred is too big. Fix it in your editor and save, and picosim reloads.",
+   "do": [
+    [
+     "load",
+     "@work/my_first.s"
+    ]
+   ],
+   "highlight": "dialog"
+  },
+  {
+   "say": "If your program does something the real chip refuses, picosim stops and says what happened. This one loads a word from an address that is not a multiple of four. The console explains the fault, and says that a real Pico would fault here too.",
+   "do": [
+    [
+     "call",
+     "error_dialog",
+     "hide"
+    ],
+    [
+     "load",
+     "@work/unaligned.s"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     1.0
+    ]
+   ],
+   "highlight": "console_panel",
+   "where": "top"
+  },
+  {
+   "chapter": "Challenges and stretch goals",
+   "title": "4 · Challenges and stretch goals",
+   "say": "Part four: challenges and stretch goals."
+  },
+  {
+   "say": "Each example ends with a challenge, shown in the strip under the toolbar, and picosim checks it when the program finishes. The examples come unsolved on purpose. Here the challenge wanted one to nine, the program printed one to five, and picosim offers a hint.",
+   "do": [
+    [
+     "load",
+     "03_count_loop.s"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     1.5
+    ]
+   ],
+   "highlight": "script:challenge_bar"
+  },
+  {
+   "say": "Some challenges add stretch goals: for doing the job better, not just doing it. This one asks for at most fifty-one instructions, and at most twenty-eight bytes of code. This tighter loop passes both. A program that just prints the nine digits runs fewer instructions but needs far more bytes, so it fails: speed against size, on purpose.",
+   "do": [
+    [
+     "load",
+     "@work/03_solved.s"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     1.5
+    ]
+   ],
+   "highlight": "script:challenge_bar"
+  },
+  {
+   "say": "Teachers write challenges as comment lines at the top of the file: the expected output, register values, words in memory, even the final flags, plus hints and stretch goals. No other tools are needed.",
+   "do": [
+    [
+     "terminal",
+     "head -15 examples/03_count_loop.s"
+    ]
+   ]
+  },
+  {
+   "say": "Watch the ALU adds numbers that are too big for thirty-two bits. Step through it and watch the flags. Carry means the unsigned answer did not fit; overflow means the signed answer did not fit. The challenge asks you to make both happen at once.",
+   "do": [
+    [
+     "terminal_close"
+    ],
+    [
+     "load",
+     "09_watch_alu.s"
+    ],
+    [
+     "step_insn",
+     5
+    ]
+   ],
+   "highlight": "regs_panel",
+   "during": [
+    [
+     3.0,
+     "step_insn",
+     1
+    ],
+    [
+     6.0,
+     "step_insn",
+     1
+    ],
+    [
+     9.0,
+     "step_insn",
+     1
+    ],
+    [
+     12.0,
+     "step_insn",
+     1
+    ]
+   ]
+  },
+  {
+   "chapter": "Level 2: memory and I/O",
+   "title": "5 · Level 2: memory and the Pico's pins",
+   "say": "Part five: level two, memory and the Pico's pins."
+  },
+  {
+   "say": "Raising the level shows what is new. A strip lists it, and the new controls get an outline for a few seconds. From level two, every instruction is shown, including picosim's small built-in operating system, which starts your program and prints characters for it.",
+   "do": [
+    [
+     "level",
+     2
+    ],
+    [
+     "load",
+     "01_hello.s"
+    ]
+   ],
+   "highlight": "level_bar"
+  },
+  {
+   "say": "Skip to main jumps over the start-up code. Step over runs a whole function call as one step, so you can skip into the code you care about.",
+   "do": [
+    [
+     "close_level_bar"
+    ]
+   ],
+   "highlight": "sim_controls",
+   "during": [
+    [
+     2.0,
+     "run_to_main"
+    ],
+    [
+     5.0,
+     "step_over",
+     1
+    ],
+    [
+     7.0,
+     "step_over",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The Memory tab shows the bytes themselves. On the left is a map of the Pico's address space: the boot ROM, flash with the operating system and your code, SRAM with your data and the stack, and the input-output registers. Click a part to go there.",
+   "do": [
+    [
+     "load",
+     "04_memory.s"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     1
+    ],
+    [
+     "call",
+     "mem_panel.mem_view",
+     "_on_goto",
+     "numbers"
+    ]
+   ],
+   "highlight": "mem_panel"
+  },
+  {
+   "say": "Each load and store lights up the bytes it touched, blue for read and yellow for written, and a sentence above says what happened. Watch the four numbers being read one by one, and the total being written just after them.",
+   "highlight": "mem_panel",
+   "during": [
+    [
+     1.0,
+     "step_insn",
+     2
+    ],
+    [
+     3.0,
+     "step_insn",
+     2
+    ],
+    [
+     5.0,
+     "step_insn",
+     2
+    ],
+    [
+     7.0,
+     "step_insn",
+     2
+    ],
+    [
+     9.0,
+     "step_insn",
+     3
+    ]
+   ]
+  },
+  {
+   "say": "On the right is the stack: what is on it, who pushed each word, and where the stack pointer is. Step into a function call and watch the return address being saved, and then used to come back.",
+   "do": [
+    [
+     "load",
+     "07_function.s"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     1
+    ],
+    [
+     "step_insn",
+     4
+    ]
+   ],
+   "highlight": "mem_panel",
+   "during": [
+    [
+     2.0,
+     "step_insn",
+     1
+    ],
+    [
+     4.0,
+     "step_insn",
+     1
+    ],
+    [
+     6.0,
+     "step_insn",
+     1
+    ],
+    [
+     8.0,
+     "step_insn",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "At level two, More detail in Explain this step also shows each instruction's encoding: its sixteen bits split into named fields, such as the opcode, the registers and the immediate. Use it to check your encoding and decoding by hand.",
+   "do": [
+    [
+     "set",
+     "explain_panel.detail_box",
+     "button_pressed",
+     true
+    ]
+   ],
+   "highlight": "explain_panel"
+  },
+  {
+   "say": "The Raspberry Pi Pico board shows the chip's pins, live. Blink an LED writes to memory-mapped registers that drive pin fifteen, and the pin turns green while it is high. Under the board, picosim decodes the last write to an input-output register.",
+   "do": [
+    [
+     "set",
+     "explain_panel.detail_box",
+     "button_pressed",
+     false
+    ],
+    [
+     "load",
+     "05_blink_led.s"
+    ],
+    [
+     "run",
+     0
+    ]
+   ],
+   "highlight": "pico_view",
+   "where": "top"
+  },
+  {
+   "say": "Input pins work too. Click a pin to drive it high, low, or leave it floating, as a button would. Buttons and LEDs reads a button and lights an LED while you hold it.",
+   "do": [
+    [
+     "pause"
+    ],
+    [
+     "load",
+     "08_button_led.s"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     1.0
+    ]
+   ],
+   "highlight": "pico_view",
+   "where": "top",
+   "during": [
+    [
+     2.0,
+     "pin",
+     19
+    ],
+    [
+     5.0,
+     "pin",
+     19
+    ]
+   ]
+  },
+  {
+   "say": "Some examples have settings, such as which pin the LED is on. Change them here, and picosim rebuilds the program with your values.",
+   "do": [
+    [
+     "pause"
+    ],
+    [
+     "load",
+     "05_blink_led.s"
+    ],
+    [
+     "call",
+     "settings_dialog",
+     "open"
+    ]
+   ],
+   "highlight": "dialog"
+  },
+  {
+   "say": "Bytes and words shows a word stored in memory as four bytes, lowest byte first, and how byte and halfword loads either fill the rest with zeros or copy the sign bit. Its challenge is a store-halfword trace to work by hand first.",
+   "do": [
+    [
+     "call",
+     "settings_dialog",
+     "hide"
+    ],
+    [
+     "load",
+     "10_bytes_words.s"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     1
+    ],
+    [
+     "step_insn",
+     3
+    ]
+   ],
+   "highlight": "mem_panel",
+   "during": [
+    [
+     3.0,
+     "step_insn",
+     1
+    ],
+    [
+     6.0,
+     "step_insn",
+     1
+    ],
+    [
+     9.0,
+     "step_insn",
+     1
+    ]
+   ]
+  },
+  {
+   "chapter": "Level 3: inside the CPU",
+   "title": "6 · Level 3: inside the CPU",
+   "say": "Part six: level three, inside the CPU."
+  },
+  {
+   "say": "Level three opens the CPU diagram: picosim's teaching datapath, with its registers, multiplexers, the address adder, the ALU, the shared bus and the memory interface. The control unit, a finite state machine, drives it all.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "load",
+     "02_add.s"
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "goto",
+     6,
+     0
+    ]
+   ],
+   "highlight": "diagram_area"
+  },
+  {
+   "say": "Step cycle, or the C key, runs one clock cycle. Active wires light up. Purple dashed lines are the control signals the state machine turns on. A yellow old-to-new value marks a register that loads at the clock edge.",
+   "highlight": "diagram",
+   "during": [
+    [
+     1.0,
+     "step_cycle",
+     1
+    ],
+    [
+     3.5,
+     "step_cycle",
+     1
+    ],
+    [
+     6.0,
+     "step_cycle",
+     1
+    ],
+    [
+     8.5,
+     "step_cycle",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "Under the diagram, Cycle by cycle lists the instruction's cycles by phase: fetch, decode, evaluate address, fetch operands, execute and store result. It shows the control signals of each cycle, and what changes at its clock edge. It is a trace table, filled in live.",
+   "highlight": "cycle_panel"
+  },
+  {
+   "say": "The walkthrough lists every instruction your program runs, in order, with the cycles of each. Go here puts the CPU just before any instruction. Above the cycles, one line gives the instruction's bits, and Encoding opens its fields, each with the block of the datapath that uses it.",
+   "do": [
+    [
+     "walk_meta",
+     "enc"
+    ]
+   ],
+   "highlight": "walk_panel"
+  },
+  {
+   "say": "Click any block for a card that explains what it does, how it works, and when it is used.",
+   "do": [
+    [
+     "walk_meta",
+     "enc"
+    ],
+    [
+     "goto",
+     6,
+     5
+    ],
+    [
+     "select",
+     "sr2mux"
+    ]
+   ],
+   "highlight": "card"
+  },
+  {
+   "say": "Inside, show the gates, opens the block itself, drawn with its gates. This is SR2MUX, a two-to-one multiplexer: a NOT, two ANDs and an OR, with this cycle's real values on the wires. A one is a thick, bright line, and a zero is a thin, dashed line.",
+   "do": [
+    [
+     "inside",
+     true
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "Below the gates is the truth table, with the row the machine is on right now marked. The Bit box picks which of the thirty-two copies of these gates to draw.",
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "Click any row to ask: what if? The gates redraw for that row, a yellow box says plainly that this is not what the CPU holds, and the real values turn grey. Back to now, or any step, returns to the machine. Try every row, and you have checked the multiplexer's formula for yourself.",
+   "do": [
+    [
+     "what_if",
+     5
+    ]
+   ],
+   "highlight": "card",
+   "where": "top",
+   "during": [
+    [
+     7.0,
+     "what_if",
+     3
+    ],
+    [
+     10.0,
+     "what_if",
+     7
+    ]
+   ]
+  },
+  {
+   "say": "The address adder is thirty-two full adders in a chain. One full adder is drawn gate by gate, and the row of carries above it shows how a carry ripples from bit to bit.",
+   "do": [
+    [
+     "back_to_now"
+    ],
+    [
+     "goto",
+     0,
+     5
+    ],
+    [
+     "select",
+     "adder"
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "The ALU shows which unit the operation picks, through its output multiplexer, and how the flags are made from gates: N is the top bit, Z is a NOR of all thirty-two bits, C is the carry out, and V is the carry into the top bit, exclusive-ored with the carry out.",
+   "do": [
+    [
+     "goto",
+     6,
+     6
+    ],
+    [
+     "select",
+     "alu"
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "In Watch the ALU, the last add overflows. The gates show exactly why: a carry goes into bit thirty-one, but none comes out, so V is one.",
+   "do": [
+    [
+     "load",
+     "09_watch_alu.s"
+    ],
+    [
+     "goto",
+     15,
+     6
+    ],
+    [
+     "select",
+     "alu"
+    ],
+    [
+     "inside_bit",
+     31
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "The register file is a decoder that picks the one register to write, combined with the load signal, and two read multiplexers that pick the registers to read. Here the add is writing R two.",
+   "do": [
+    [
+     "load",
+     "02_add.s"
+    ],
+    [
+     "goto",
+     6,
+     6
+    ],
+    [
+     "select",
+     "regfile"
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "The bus view shows every tri-state buffer. Only the ALU's buffer is on, driving its result onto the bus. The others are disconnected. The control unit never turns two on at once.",
+   "do": [
+    [
+     "select",
+     "gateALU"
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "And a register, such as the program counter, is a row of D flip-flops. Its load enable picks between the new value and the value it holds, and the flip-flop captures it at the clock edge.",
+   "do": [
+    [
+     "goto",
+     7,
+     1
+    ],
+    [
+     "select",
+     "pc"
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  },
+  {
+   "say": "The percentages on the blocks are the heat overlay: how much of your program's run each part of the datapath was busy. It shows where the time goes.",
+   "do": [
+    [
+     "inside",
+     false
+    ],
+    [
+     "select",
+     ""
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     2.0
+    ]
+   ],
+   "highlight": "diagram"
+  },
+  {
+   "chapter": "Level 4: the pipeline",
+   "title": "7 · Level 4: the pipeline",
+   "say": "Part seven: level four, the pipeline."
+  },
+  {
+   "say": "Level four adds the machine menu. The two-stage pipeline is how the real Cortex M zero plus works: it fetches the next instruction while it executes this one. Its timing matches a real RP2040.",
+   "do": [
+    [
+     "level",
+     4
+    ],
+    [
+     "load",
+     "03_count_loop.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "machine",
+     "m0plus"
+    ],
+    [
+     "run_to_main"
+    ]
+   ],
+   "highlight": "machine_select"
+  },
+  {
+   "say": "Each instruction is a token moving through fetch and execute. When a branch is taken, the instruction fetched behind it was the wrong one. It is flushed, shown in red, and the pipeline refills from the branch target. That is the cost of a taken branch.",
+   "do": [
+    [
+     "step_insn",
+     6
+    ]
+   ],
+   "highlight": "diagram_area",
+   "during": [
+    [
+     0.5,
+     "step_cycle",
+     1
+    ],
+    [
+     2.0,
+     "step_cycle",
+     1
+    ],
+    [
+     3.5,
+     "step_cycle",
+     1
+    ],
+    [
+     5.0,
+     "step_cycle",
+     1
+    ],
+    [
+     6.5,
+     "step_cycle",
+     1
+    ],
+    [
+     8.0,
+     "step_cycle",
+     1
+    ],
+    [
+     9.5,
+     "step_cycle",
+     1
+    ],
+    [
+     11.0,
+     "step_cycle",
+     1
+    ],
+    [
+     12.5,
+     "step_cycle",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "Under the pipeline, each stage says what it holds, which row of the datasheet's timing table applies, and why it waits or refills.",
+   "highlight": "caption_panel"
+  },
+  {
+   "chapter": "Performance and the heat map",
+   "title": "8 · Performance and the heat map",
+   "say": "Part eight: performance and the heat map."
+  },
+  {
+   "say": "The Performance window, F two, measures your whole program: cycles, cycles per instruction and time at a hundred and twenty-five megahertz on three machines, plus the instruction mix and the costliest instructions.",
+   "do": [
+    [
+     "machine",
+     "multicycle"
+    ],
+    [
+     "call",
+     "perf_window",
+     "open",
+     0
+    ]
+   ],
+   "highlight": "win:perf_window"
+  },
+  {
+   "say": "Compare asks what if the hardware were different: a slow multiplier that takes thirty-two cycles, or memory with wait states. The pipeline tab charts each instruction through the stages.",
+   "do": [
+    [
+     "call",
+     "perf_window",
+     "open",
+     1
+    ]
+   ],
+   "highlight": "win:perf_window",
+   "during": [
+    [
+     6.0,
+     "call",
+     "perf_window",
+     "open",
+     2
+    ]
+   ]
+  },
+  {
+   "say": "The heat map shows which parts of the datapath each line of your program uses, cycle by cycle. Save a baseline, change your program, and compare: blue is less work, red is more. You can export it for a lab report.",
+   "do": [
+    [
+     "call",
+     "perf_window",
+     "open",
+     3
+    ]
+   ],
+   "highlight": "win:perf_window"
+  },
+  {
+   "chapter": "Interrupts and timers",
+   "title": "9 · Interrupts and timers",
+   "say": "Part nine: interrupts and timers.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "From level three, the Pico's timers can interrupt your program. In SysTick interrupts, the SysTick timer counts the clock down, and every millisecond it interrupts main, which sleeps in a WFI instruction between ticks.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "load",
+     "11_systick.s"
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "step_insn",
+     14
+    ]
+   ],
+   "highlight": "diagram_area"
+  },
+  {
+   "say": "Step cycle by cycle, and the interrupt is drawn like any instruction. First the exception check. Then sixteen stack states, which save R zero to R three, R twelve, the link register, the program counter and the status register on the stack, a read and a write for each. Then the vector read, which fetches the handler's address from the vector table, and the handler starts.",
+   "highlight": "diagram_area",
+   "during": [
+    [
+     1.0,
+     "step_cycle",
+     1
+    ],
+    [
+     1.9,
+     "step_cycle",
+     1
+    ],
+    [
+     2.8,
+     "step_cycle",
+     1
+    ],
+    [
+     3.7,
+     "step_cycle",
+     1
+    ],
+    [
+     4.6,
+     "step_cycle",
+     1
+    ],
+    [
+     5.5,
+     "step_cycle",
+     1
+    ],
+    [
+     6.4,
+     "step_cycle",
+     1
+    ],
+    [
+     7.3,
+     "step_cycle",
+     1
+    ],
+    [
+     8.2,
+     "step_cycle",
+     1
+    ],
+    [
+     9.1,
+     "step_cycle",
+     1
+    ],
+    [
+     10.0,
+     "step_cycle",
+     1
+    ],
+    [
+     10.9,
+     "step_cycle",
+     1
+    ],
+    [
+     11.8,
+     "step_cycle",
+     1
+    ],
+    [
+     12.700000000000001,
+     "step_cycle",
+     1
+    ],
+    [
+     13.6,
+     "step_cycle",
+     1
+    ],
+    [
+     14.5,
+     "step_cycle",
+     1
+    ],
+    [
+     15.4,
+     "step_cycle",
+     1
+    ],
+    [
+     16.3,
+     "step_cycle",
+     1
+    ],
+    [
+     17.2,
+     "step_cycle",
+     1
+    ],
+    [
+     18.1,
+     "step_cycle",
+     1
+    ],
+    [
+     19.0,
+     "step_cycle",
+     1
+    ]
+   ]
+  },
+  {
+   "say": "The Registers panel says which mode the processor is in: thread mode for your program, handler mode while a handler runs, with the exception's name. The link register now holds F F F F F F F nine, a special return value. When the handler's B X L R uses it, the processor unstacks everything and main goes on where it was.",
+   "do": [
+    [
+     "step_insn",
+     1
+    ]
+   ],
+   "highlight": "regs_panel"
+  },
+  {
+   "say": "Timer alarm blink does the same with the TIMER's alarm, and blinks an LED at the same speed as a real Pico. The guide's page on interrupts, timers and the UART explains the vector table, the handler names and priorities.",
+   "do": [
+    [
+     "load",
+     "12_timer_blink.s"
+    ],
+    [
+     "guide",
+     "interrupts"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
+   "chapter": "Two cores",
+   "title": "10 · Two cores",
+   "say": "Part ten: the two cores.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "The RP2040 has two processors. In Two cores say hello, core zero starts core one with launch core one, and each core prints which core it is. Once core one runs, two tabs appear above the diagram. They pick which core the diagram, the registers and the cycle view show. A filled dot means the core is running, and a hollow one means it sleeps or has finished.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "load",
+     "15_two_cores_hello.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     2.0
+    ]
+   ],
+   "highlight": "core_tabs",
+   "during": [
+    [
+     9.0,
+     "call",
+     "core_tabs",
+     "_pick",
+     1
+    ],
+    [
+     16.0,
+     "call",
+     "core_tabs",
+     "_pick",
+     0
+    ]
+   ]
+  },
+  {
+   "say": "The console marks which core printed each line.",
+   "highlight": "console_panel"
+  },
+  {
+   "say": "Two cores that share memory can race. In A race between the cores, both add one to the same counter a thousand times, but the total comes out short of two thousand. Read, add and write are three steps, and the other core can run in between, so some adds are lost.",
+   "do": [
+    [
+     "load",
+     "16_race.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run",
+     0
+    ],
+    [
+     "wait",
+     3.0
+    ]
+   ],
+   "highlight": "diagram_area"
+  },
+  {
+   "say": "The fix is a spinlock. The memory panel's S I O tab shows the FIFOs that carry words between the cores, and the thirty-two spinlocks, colored by the core that holds them. Here core zero holds lock zero, and core one keeps trying to claim it until core zero lets go.",
+   "do": [
+    [
+     "load",
+     "17_race_fixed.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "run_to_main"
+    ],
+    [
+     "step_insn",
+     241
+    ],
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     2
+    ]
+   ],
+   "highlight": "mem_panel"
+  },
+  {
+   "say": "Both cores run on one clock, cycle by cycle. When both reach for the same memory bank in the same cycle, one of them waits, by the rule measured on a real chip. When cores share a memory bank lets you time it for yourself, and the guide's Two cores section explains each part.",
+   "do": [
+    [
+     "set",
+     "mem_panel.tabs",
+     "current_tab",
+     0
+    ],
+    [
+     "load",
+     "20_bank_conflict.s"
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "guide",
+     "cores"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
+   "chapter": "Real hardware",
+   "title": "11 · Real hardware",
+   "say": "Part eleven: real hardware.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "picosim can run the same file on a real Pico. Switch the mode menu to Pico, connect the board by USB, and press Flash. picosim builds your program with the Pico SDK and copies it to the board, and the board drawing then shows the real pins, live. This needs a board, so the tour only shows the controls.",
+   "do": [
+    [
+     "call",
+     "",
+     "_on_mode",
+     1
+    ]
+   ],
+   "highlight": "btn_flash"
+  },
+  {
+   "say": "The Testing window compares picosim with a real RP2040, through a debug probe wired to the chip's debug pins. It runs test programs on both and checks registers, flags, memory and cycle counts. Without hardware it can use a stand-in emulator, clearly labelled, as here.",
+   "do": [
+    [
+     "call",
+     "",
+     "_on_mode",
+     0
+    ],
+    [
+     "set",
+     "testing_window",
+     "_demo_standin",
+     true
+    ],
+    [
+     "set",
+     "testing_window",
+     "_demo_run",
+     "all"
+    ],
+    [
+     "call",
+     "testing_window",
+     "open"
+    ],
+    [
+     "wait",
+     45.0
+    ]
+   ],
+   "highlight": "win:testing_window"
+  },
+  {
+   "say": "Every result says how it was measured, so a report can be trusted: identical, different, or not compared, and on which target.",
+   "highlight": "win:testing_window"
+  },
+  {
+   "say": "The last group, Hardware facts, holds the campaigns that measured the real chip: its memory map, its registers, every instruction encoding, and its timing. With the stand-in they show as not run. The results measured on a real RP2040 come with picosim, and a row that differs opens in picosim as a small program you can study.",
+   "do": [
+    [
+     "close_windows"
+    ],
+    [
+     "set",
+     "testing_window",
+     "_demo_discover",
+     "encodings:0"
+    ],
+    [
+     "call",
+     "testing_window",
+     "open"
+    ],
+    [
+     "wait",
+     6.0
+    ]
+   ],
+   "highlight": "win:testing_window"
+  },
+  {
+   "chapter": "The terminal",
+   "title": "12 · The terminal",
+   "say": "Part twelve: the terminal.",
+   "do": [
+    [
+     "close_windows"
+    ]
+   ]
+  },
+  {
+   "say": "picosim also runs in a terminal. With dash dash run, it just runs the program. Only the program's own output is printed, so you can pipe it and test it.",
+   "do": [
+    [
+     "terminal",
+     "picosim examples/01_hello.s --run",
+     "python3 -m picosim.sim examples/01_hello.s --run 2>/dev/null"
+    ]
+   ]
+  },
+  {
+   "say": "Without it, you get a prompt. Step, run, print registers, examine memory by label, and set breakpoints, with the same explanations as the window.",
+   "do": [
+    [
+     "terminal",
+     "picosim -q examples/01_hello.s     # then: b main, r, s, p r0",
+     "printf 'b main\\nr\\ns\\np r0\\nq\\n' | python3 -m picosim.sim -q examples/01_hello.s 2>&1 | sed -n '14,32p'"
+    ]
+   ]
+  },
+  {
+   "say": "The check command runs the challenge and the stretch goals, exactly as the window does.",
+   "do": [
+    [
+     "terminal",
+     "picosim -q examples/03_count_loop.s     # then: r, check",
+     "printf 'r\\ncheck\\nq\\n' | python3 -m picosim.sim -q examples/03_count_loop.s 2>&1 | tail -8"
+    ]
+   ]
+  },
+  {
+   "say": "The cycle table lists the cycles of every instruction in the teaching datapath, each count clocked through the simulator itself.",
+   "do": [
+    [
+     "terminal",
+     "picosim --cycle-table",
+     "python3 -m picosim.sim --cycle-table 2>&1 | head -16"
+    ]
+   ]
+  },
+  {
+   "say": "And for developers, the discover tool lists everything that was measured on the real chip, and replays it without a board.",
+   "do": [
+    [
+     "terminal",
+     "python3 -m picosim.discover status",
+     "python3 -m picosim.discover status 2>&1 | head -16"
+    ]
+   ]
+  },
+  {
+   "chapter": "Help and settings",
+   "title": "13 · Help and settings",
+   "say": "Part thirteen: help and settings.",
+   "do": [
+    [
+     "terminal_close"
+    ]
+   ]
+  },
+  {
+   "say": "The guide, F one, explains everything in the order you meet it. Every page starts with a short version, and Show the full details opens the rest. The topics grow with your level.",
+   "do": [
+    [
+     "load",
+     "02_add.s"
+    ],
+    [
+     "guide",
+     "start"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
+   "say": "The examples page lists every example with what it teaches and the guide pages that explain it.",
+   "do": [
+    [
+     "guide",
+     "examples"
+    ]
+   ],
+   "highlight": "win:guide"
+  },
+  {
+   "say": "Every panel has a question-mark button that opens its page of the guide. The View menu changes the colors, including a light theme for projectors, and can show the first-run tour again.",
+   "do": [
+    [
+     "close_windows"
+    ],
+    [
+     "theme",
+     "light"
+    ]
+   ],
+   "highlight": "view_menu"
+  },
+  {
+   "say": "Use the zoom buttons, or control plus and minus, to make everything bigger. Drag the borders between panels, and the text grows with the panel.",
+   "do": [
+    [
+     "theme",
+     "dark"
+    ]
+   ],
+   "highlight": "zoom_label"
+  },
+  {
+   "chapter": "How to learn with picosim",
+   "title": "14 · How to learn with picosim",
+   "say": "Finally, how to learn with picosim. Read a guide page, then open an example that goes with it. Before each step, predict what will change, then step and check your prediction with Explain this step. Use step back freely. Then edit your copy, solve the challenge, and when it passes, try the stretch goals."
+  },
+  {
+   "say": "When you are ready for the inside of the CPU, raise the level and watch the same program cycle by cycle, open the gates inside the blocks, and click through their truth tables. And when you have a Pico, flash your program and see the same result on the real chip. Thanks for watching.",
+   "do": [
+    [
+     "level",
+     3
+    ],
+    [
+     "load",
+     "02_add.s"
+    ],
+    [
+     "diagram",
+     true
+    ],
+    [
+     "close_level_bar"
+    ],
+    [
+     "goto",
+     6,
+     6
+    ],
+    [
+     "select",
+     "alu"
+    ],
+    [
+     "inside",
+     true
+    ]
+   ],
+   "highlight": "card",
+   "where": "top"
+  }
+ ]
+}

@@ -18,6 +18,17 @@ class Client:
         self.s = socket.create_connection(('127.0.0.1', port))
         self.s.settimeout(5)
         self.buf = b''
+        self.gpio = []               # the last pin list a state carried (as backend.gd keeps it)
+        self.raw_gpio = []           # per loaded state: did it carry the list itself?
+
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
+    def __del__(self):              # tests drop clients without closing them
+        self.close()
 
     def send(self, **msg):
         self.s.sendall((json.dumps(msg) + '\n').encode())
@@ -26,7 +37,15 @@ class Client:
         while b'\n' not in self.buf:
             self.buf += self.s.recv(65536)
         line, self.buf = self.buf.split(b'\n', 1)
-        return json.loads(line)
+        m = json.loads(line)
+        if m.get('type') == 'state':      # a state leaves out pins that did not change
+            if m.get('loaded'):
+                self.raw_gpio.append('gpio' in m)
+            if 'gpio' in m:
+                self.gpio = m['gpio']
+            elif m.get('loaded'):
+                m['gpio'] = self.gpio
+        return m
 
     def until(self, pred, limit=5.0):
         end = time.time() + limit
@@ -43,7 +62,9 @@ def start(path):
     srv = Server(0)
     srv.path = path
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return Client(srv.port)
+    c = Client(srv.port)
+    c.send(cmd='hello', token=srv.token)
+    return c
 
 
 class ServerTest(unittest.TestCase):
@@ -96,6 +117,22 @@ class ServerTest(unittest.TestCase):
         st, _ = c.until(lambda m: m['type'] == 'state')
         self.assertEqual(st['gpio'][3]['level'], 1)
         self.assertEqual(st['gpio_changed'], [3])
+        self.assertTrue(c.raw_gpio[-1])                 # a pin changed: the list is sent
+
+    def test_gpio_sent_only_when_changed(self):
+        """Review panel E6: a state leaves out the 30 pins when they are the
+        same as in the last state; the first state and a changed pin carry them."""
+        c = start(os.path.join(ROOT, 'test_asm_files', 'gpio_test.s'))
+        c.until(lambda m: m['type'] == 'state')
+        self.assertTrue(c.raw_gpio[0])
+        c.send(cmd='step_insn')                         # the OS's first instruction: no pin moves
+        st, _ = c.until(lambda m: m['type'] == 'state')
+        self.assertFalse(c.raw_gpio[-1])
+        self.assertEqual(len(st['gpio']), 30)           # filled in from the last list
+        c.send(cmd='gpio_set', pin=5, value=1)
+        st, _ = c.until(lambda m: m['type'] == 'state')
+        self.assertTrue(c.raw_gpio[-1])
+        self.assertEqual(st['gpio'][5]['level'], 1)
 
     def test_program_settings(self):
         """Settings from the GUI change the program that runs, are stored

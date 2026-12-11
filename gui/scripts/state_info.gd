@@ -24,7 +24,9 @@ const PHASES := [
 
 const ORDER := ["FETCH_ADDR", "FETCH_MEMORY", "FETCH_IR", "FETCH2_ADDR", "FETCH2_MEMORY", "FETCH2_IR",
 	"DECODE", "EVALUATE_ADDRESS", "FETCH_OPERANDS", "EXECUTE_COMMIT", "EXECUTE_PC", "STORE_RESULT",
-	"LINK", "WRITEBACK", "SVC_CALL", "HALT"]
+	"LINK", "WRITEBACK", "SVC_CALL", "HALT",
+	"EXCEPTION_CHECK", "EXC_ENTRY_SP", "STACK", "STACK_WRITE", "VECTOR_ADDRESS", "VECTOR_READ",
+	"LOAD_HANDLER_PC", "EXC_RETURN_CHECK", "UNSTACK", "UNSTACK_LOAD", "RESUME", "TAIL_CHAIN"]
 
 ## name → {phase, summary (one line), rtl (what is loaded at the clock edge),
 ## signals, uses: [[instructions, what the state does for them], …], note}
@@ -33,7 +35,7 @@ const STATES := {
 		"phase": "FETCH",
 		"summary": "MAR ← PC, and the PC steps on to the next halfword.",
 		"rtl": "MAR ← PC\nPC ← PC + 2",
-		"signals": "GatePC  LD.MAR  PCINC=+2  PCMUX=PC+2  LD.PC",
+		"signals": "GatePC  LD.MAR  PCINC=+2  PCMUX=INC  LD.PC",
 		"uses": [["every instruction", "its first clock cycle"]],
 		"note": "The PC drives the bus through GatePC so MAR can capture the address. In the same cycle the +2 incrementer feeds PC + 2 through PCMUX, so after this cycle the PC already points past the halfword being fetched.",
 	},
@@ -57,7 +59,7 @@ const STATES := {
 		"phase": "FETCH",
 		"summary": "Second fetch of a 32-bit instruction: MAR ← PC, PC ← PC + 2.",
 		"rtl": "MAR ← PC\nPC ← PC + 2",
-		"signals": "GatePC  LD.MAR  PCINC=+2  PCMUX=PC+2  LD.PC",
+		"signals": "GatePC  LD.MAR  PCINC=+2  PCMUX=INC  LD.PC",
 		"uses": [["BL, DMB, DSB, ISB, MRS, MSR", "the 32-bit instructions of the Cortex-M0+"]],
 		"note": "The same as FETCH_ADDR, for the instruction's second halfword.",
 	},
@@ -84,7 +86,7 @@ const STATES := {
 		"signals": "the selects for the rest of the instruction, for example DR=R2  SR1=R0  SR2=R1  ALUK=ADD  SIZE=word  COND=EQ",
 		"uses": [
 			["every instruction", "its fourth cycle (seventh for a 32-bit one)"],
-			["NOP, YIELD, WFE, WFI, SEV, DMB, DSB, ISB", "the last state: there is nothing more to do (picosim has no interrupts or events, so WFI and WFE do not wait)"],
+			["NOP, YIELD, WFE, WFI, SEV, DMB, DSB, ISB", "the last state: there is nothing more to do (WFI and WFE then sleep until an interrupt, if one could come)"],
 			["CPSID i, CPSIE i", "the last state: PRIMASK is set or cleared here (it is not part of the datapath)"],
 			["an undefined instruction", "the CPU stops here with a fault, as the Pico would"],
 		],
@@ -134,12 +136,12 @@ const STATES := {
 	},
 	"EXECUTE_PC": {
 		"phase": "EXECUTE",
-		"summary": "The PC changes: a branch, call or return goes to its target (or a branch not taken leaves the PC alone).",
+		"summary": "The PC changes: a branch, call or return goes to its target (a branch not taken loads the PC with its own value again, +0).",
 		"rtl": "PC ← target",
-		"signals": "PCMUX=ADDER or PCMUX=BUS, LD.PC (BranchTaken=0/1 for B<cond>)",
+		"signals": "PCMUX=ADDER or PCMUX=BUS, LD.PC (B<cond>: BranchTaken=1 → ADDER; 0 → PCINC=+0, PCMUX=INC)",
 		"uses": [
 			["B label", "PC ← PC + offset: the address adder (ADDR1MUX=PC, ADDR2MUX=SEXT(offset)×2) feeds PCMUX=ADDER. Here PC means the branch's own address + 4"],
-			["B<cond> label (BEQ, BNE, BLT …)", "COND EVAL compares the flags with the condition and tells the FSM BranchTaken. 1: as B. 0: no LD.PC, so the PC keeps the address of the next instruction"],
+			["B<cond> label (BEQ, BNE, BLT …)", "COND EVAL compares the flags with the condition and tells the FSM BranchTaken. 1: as B. 0: PCINC=+0 and PCMUX=INC, so LD.PC reloads the address of the next instruction"],
 			["BL label", "PC ← PC + offset, after LINK has saved the return address"],
 			["BX Rm, BLX Rm", "PC ← ALU_A (passed through the ALU) with bit 0 cleared by CLR THUMB (PCMUX=BUS). Bit 0 must be 1 (Thumb), or the CPU faults as the Pico would"],
 			["POP {…, PC}", "PC ← MDR (the popped return address) with bit 0 cleared; MAR ← MAR + 4"],
@@ -178,11 +180,107 @@ const STATES := {
 	},
 	"SVC_CALL": {
 		"phase": "EXECUTE",
-		"summary": "Supervisor call: GateVEC drives the SVCall vector address 0x0000002C, and picosim performs the OS service.",
-		"rtl": "bus ← 0x0000002C (SVCall vector)\nthe OS service runs",
-		"signals": "GateVEC  EXCEPTION",
-		"uses": [["SVC #n", "#2 putchar, #3 getchar, #1 exit, #0 write"]],
-		"note": "On a real Cortex-M0+ an SVC starts exception entry: the CPU saves registers on the stack and jumps to the handler whose address is in the vector table at 0x2C (exception 11 × 4). picosim shows the first step, then runs the service directly instead of simulating a handler. A getchar with no key typed waits in this state.",
+		"summary": "Supervisor call: in the program, SVCall (exception 11) becomes pending and is taken right after; in picosim's OS (putchar, getchar) the service runs at once.",
+		"rtl": "SVCall pending (program)\nor: the OS service runs (putchar, getchar)",
+		"signals": "EXCEPTION",
+		"uses": [["SVC #n in the program", "SVCall: exception entry follows (isr_svcall)"], ["SVC in picosim's OS", "#2 putchar, #3 getchar, #1 exit, #0 write"]],
+		"note": "On a Pico, putchar and getchar do not use SVC at all, so picosim's OS calls run without an exception. An SVC in the program is a real SVCall: the next states are the exception entry. With PRIMASK set (or inside a handler of the same priority) the Pico escalates it to a HardFault, and picosim stops. A getchar with no key typed waits in this state.",
+	},
+	"EXCEPTION_CHECK": {
+		"phase": "EXCEPTION",
+		"summary": "At an instruction boundary an exception is pending, enabled and of higher priority than what runs: take it.",
+		"rtl": "accept exception n (pending ← 0)",
+		"signals": "EXCEPTION  INT.ACK",
+		"uses": [["an interrupt or exception", "SysTick, PendSV, SVCall, IRQ n (TIMER, GPIO, UART …)"]],
+		"note": "The interrupted instruction has finished. Exception entry is not an instruction: it is a step of its own. On the RP2040 it takes 12 clock cycles to the handler's first instruction (measured).",
+	},
+	"EXC_ENTRY_SP": {
+		"phase": "EXCEPTION",
+		"summary": "Make room for the 8-word frame: SP ← (SP − 32) rounded down to 8 bytes; MAR ← SP.",
+		"rtl": "SP ← (SP − 32) & ~7\nMAR ← SP",
+		"signals": "ADDR1MUX=SP  ADDR2MUX=−32  ALIGN8  GateADDR  LD.MAR  LD.SP",
+		"uses": [["exception entry", "on the stack in use: MSP, or PSP in Thread mode with CONTROL.SPSEL = 1"]],
+		"note": "If a word had to be skipped to reach 8-byte alignment, bit 9 of the stacked xPSR records it, so the return can put SP back exactly.",
+	},
+	"STACK": {
+		"phase": "EXCEPTION",
+		"summary": "STACK_R0, STACK_R1 … STACK_xPSR: MDR ← the next register of the frame.",
+		"rtl": "MDR ← R0 / R1 / R2 / R3 / R12 / LR / return address / xPSR",
+		"signals": "SR1=reg (GatePC, GatePSR)  LD.MDR",
+		"uses": [["exception entry", "8 times, in frame order"]],
+		"note": "The frame is R0, R1, R2, R3, R12, LR, the return address (the instruction that would have run next) and xPSR (flags, the interrupted exception number, the Thumb bit).",
+	},
+	"STACK_WRITE": {
+		"phase": "EXCEPTION",
+		"summary": "STACK_R0_WRITE … STACK_xPSR_WRITE: M[MAR] ← MDR; MAR ← MAR + 4.",
+		"rtl": "M[MAR] ← MDR\nMAR ← MAR + 4",
+		"signals": "MEM.EN  R/W=WRITE  MAR+4",
+		"uses": [["exception entry", "8 memory writes, one per word of the frame"]],
+		"note": "The stacking is a sequence of ordinary memory writes, not a magic instant change.",
+	},
+	"VECTOR_ADDRESS": {
+		"phase": "EXCEPTION",
+		"summary": "MAR ← VTOR + 4 × n: the address of exception n's entry in the vector table.",
+		"rtl": "MAR ← VTOR + 4n",
+		"signals": "GateVEC  LD.MAR",
+		"uses": [["exception entry and tail-chaining", "SysTick: 15 × 4 = 0x3C; IRQ k: (16 + k) × 4"]],
+		"note": "VTOR is 0x00000200 when main starts: the program's own vector table, in ROM (the Pico SDK's start-up points VTOR at the program's table the same way; the boot ROM's own table stays at 0x00000000). The loader fills it with the program's handlers, named as the Pico SDK names them: isr_systick, isr_pendsv, isr_svcall, isr_irq0 … isr_irq31.",
+	},
+	"VECTOR_READ": {
+		"phase": "EXCEPTION",
+		"summary": "MDR ← M[MAR]: read the handler's address.",
+		"rtl": "MDR ← M[MAR]",
+		"signals": "MEM.EN  R/W=READ  LD.MDR",
+		"uses": [["exception entry and tail-chaining", "the vector table entry"]],
+		"note": "Bit 0 of the entry must be 1 (Thumb): put .thumb_func before the handler's label.",
+	},
+	"LOAD_HANDLER_PC": {
+		"phase": "EXCEPTION",
+		"summary": "PC ← the handler's address; LR ← EXC_RETURN; IPSR ← n: Handler mode, on MSP.",
+		"rtl": "PC ← MDR & ~1\nLR ← EXC_RETURN\nIPSR ← n",
+		"signals": "GateMDR  CLR THUMB BIT  PCMUX=BUS  LD.PC  LD.LR  LD.IPSR",
+		"uses": [["exception entry", "EXC_RETURN = 0xFFFFFFF9 (back to Thread on MSP), 0xFFFFFFFD (Thread on PSP) or 0xFFFFFFF1 (back to a handler)"]],
+		"note": "The handler is ordinary Thumb code. It ends with bx lr: LR's EXC_RETURN value is what tells the processor to return from the exception.",
+	},
+	"EXC_RETURN_CHECK": {
+		"phase": "EXCEPTION",
+		"summary": "BX or POP put an EXC_RETURN value (0xFxxxxxxx) in the PC in Handler mode: return from the exception, or tail-chain.",
+		"rtl": "check EXC_RETURN\nMAR ← the frame's address",
+		"signals": "EXC_RETURN  LD.MAR",
+		"uses": [["BX LR, POP {…, PC} in a handler", "the end of an exception handler"]],
+		"note": "If another exception is pending and beats the priority the return would go back to, the processor tail-chains into it: the frame stays where it is (11 cycles on the RP2040, against 13 for a return).",
+	},
+	"UNSTACK": {
+		"phase": "EXCEPTION",
+		"summary": "UNSTACK_R0 … UNSTACK_xPSR: MDR ← M[MAR], the next word of the frame.",
+		"rtl": "MDR ← M[MAR]",
+		"signals": "MEM.EN  R/W=READ  LD.MDR",
+		"uses": [["exception return", "8 memory reads"]],
+		"note": "",
+	},
+	"UNSTACK_LOAD": {
+		"phase": "EXCEPTION",
+		"summary": "UNSTACK_R0_LOAD …: the register ← MDR; MAR ← MAR + 4.",
+		"rtl": "reg ← MDR\nMAR ← MAR + 4",
+		"signals": "GateMDR  DR=reg  MAR+4",
+		"uses": [["exception return", "R0-R3, R12, LR; the return address and xPSR are kept for RESUME"]],
+		"note": "",
+	},
+	"RESUME": {
+		"phase": "EXCEPTION",
+		"summary": "PC ← the return address, flags ← the stacked xPSR, SP ← past the frame: the interrupted code goes on.",
+		"rtl": "PC ← stacked PC\nAPSR, IPSR ← stacked xPSR\nSP ← frame + 32 (+4)",
+		"signals": "LD.PC  LD.PSR  LD.SP  PCMUX=BUS",
+		"uses": [["exception return", "to Thread mode (MSP or PSP) or to the handler that was preempted"]],
+		"note": "The whole return takes 13 clock cycles on the RP2040, from the start of BX LR to the next instruction (measured).",
+	},
+	"TAIL_CHAIN": {
+		"phase": "EXCEPTION",
+		"summary": "The next pending exception is taken at once, without unstacking and stacking again.",
+		"rtl": "accept exception n (IPSR ← n follows)",
+		"signals": "EXCEPTION  INT.ACK",
+		"uses": [["the end of a handler with another exception pending", "then VECTOR_ADDRESS → VECTOR_READ → LOAD_HANDLER_PC"]],
+		"note": "LR keeps the same EXC_RETURN: the frame saved for the first exception serves the second.",
 	},
 	"HALT": {
 		"phase": "EXECUTE",
@@ -211,15 +309,32 @@ const SEQUENCES := [
 	["NOP, YIELD, WFE, WFI, SEV, CPSID, CPSIE", "DECODE", 4],
 	["DMB, DSB, ISB (32-bit)", "FETCH2_ADDR → FETCH2_MEMORY → FETCH2_IR → DECODE", 7],
 	["MRS, MSR (32-bit)", "FETCH2_ADDR → FETCH2_MEMORY → FETCH2_IR → DECODE → EXECUTE_COMMIT", 8],
+	["Exception entry (not an instruction)", "EXCEPTION_CHECK → EXC_ENTRY_SP → (STACK_reg → STACK_reg_WRITE) × 8 → VECTOR_ADDRESS → VECTOR_READ → LOAD_HANDLER_PC", 21],
+	["Exception return (after BX LR or POP {PC} in a handler)", "EXC_RETURN_CHECK → (UNSTACK_reg → UNSTACK_reg_LOAD) × 8 → RESUME", "+ 18"],
+	["Tail-chain (after BX LR, another exception pending)", "EXC_RETURN_CHECK → TAIL_CHAIN → VECTOR_ADDRESS → VECTOR_READ → LOAD_HANDLER_PC", "+ 5"],
 ]
 
 
+## The entry for a state: STACK_R3 and STACK_R3_WRITE, UNSTACK_LR and
+## UNSTACK_LR_LOAD share one entry per family.
+static func key_of(state: String) -> String:
+	if STATES.has(state):
+		return state
+	if state.begins_with("UNSTACK_"):
+		return "UNSTACK_LOAD" if state.ends_with("_LOAD") else "UNSTACK"
+	if state.begins_with("STACK_"):
+		return "STACK_WRITE" if state.ends_with("_WRITE") else "STACK"
+	return state
+
+
 static func phase_of(state: String) -> String:
+	state = key_of(state)
 	return STATES[state]["phase"] if STATES.has(state) else ""
 
 
 ## One line for a tooltip: "DECODE (Decode phase) — …".
 static func tooltip(state: String) -> String:
+	state = key_of(state)
 	if not STATES.has(state):
 		return ""
 	var e: Dictionary = STATES[state]

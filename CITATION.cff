@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use picosim in your work, please cite it as below."
+title: "picosim: a teaching simulator for the Raspberry Pi Pico (RP2040) with a Godot front end"
+type: software
+authors:
+  - family-names: Cruzat
+    given-names: Michael
+  - family-names: Townsend
+    given-names: Doug
+version: 0.1.0
+license: GPL-3.0-or-later
+repository-code: "https://github.com/DougTownsend/picosim"
+keywords:
+  - computer architecture education
+  - ARM Cortex-M0+
+  - RP2040
+  - simulator
+  - Godot

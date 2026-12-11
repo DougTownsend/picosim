@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "8d69161720ee0dd37b6eef862f47973c931c2e3f",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": "b6c7a134ff4178bbcd4a20b58373555ce3cde451",
   "campaign": "A",
@@ -20,7 +21,52 @@
   "runs": 2,
   "agreed": false,
   "target": "openocd",
-  "chip_label": "chip1"
+  "chip_label": "chip1",
+  "coverage": {
+   "date": "2026-12-03 15:41:29",
+   "picosim": {
+    "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
+    "dirty": true,
+    "diff_sha256": "5e1b2aa36bd90e3ec5e1fa96b8b005967b0aec07bd1e19b2f1dd27e9f5d9971d",
+    "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
+   },
+   "run_ids": [
+    "20261203-153933",
+    "20261203-154115",
+    "20261203-154116",
+    "20261203-154116",
+    "20261203-154117",
+    "20261203-154118",
+    "20261203-154119",
+    "20261203-154119",
+    "20261203-154120",
+    "20261203-154121",
+    "20261203-154122",
+    "20261203-154122",
+    "20261203-154123",
+    "20261203-154124",
+    "20261203-154124",
+    "20261203-154125",
+    "20261203-154126",
+    "20261203-154126",
+    "20261203-154127",
+    "20261203-154128"
+   ],
+   "seconds": 185.0
+  },
+  "repeat": {
+   "run_id": "20261105-143035-repeat",
+   "disagree": 44,
+   "fields": [
+    "f_r0"
+   ],
+   "where": {
+    "SRAM words the probes do not set": 39,
+    "WATCHDOG TICK (0x4005802C)": 2,
+    "past the end of the SIO (0xD00001A0, 0xD00001C0, 0xD00001E0)": 3
+   }
+  },
+  "agreed_note": "agreed is false because 44 of the 924 core probes read a different value in the repeat run (the same cases in another batch order). Every one of the 44 differs only in the value read (f_r0); none differs in whether the access worked or faulted, which is what the region facts rest on. 39 are SRAM words the probes never set, whose contents depend on what ran there before; 2 are WATCHDOG TICK, whose COUNT field runs; 3 are reads past the end of the SIO's registers, which returned different values (not explained yet). The values in 'probes' are the first run's. Worked out on 2026-11-30 from the two raw runs (memmap-core-probes/20261105-143035 and its repeat)."
  },
  "facts": [
   {
@@ -450,6 +496,21 @@
    "source": "measured",
    "unit": "cycles",
    "raw": 34
+  },
+  {
+   "id": "memmap.coverage.complete",
+   "value": true,
+   "source": "measured"
+  },
+  {
+   "id": "memmap.coverage.ranges",
+   "value": 128,
+   "source": "measured"
+  },
+  {
+   "id": "memmap.coverage.samples",
+   "value": 29633,
+   "source": "measured"
   }
  ],
  "regions": [
@@ -9257,6 +9318,2060 @@
     "value": "0x96",
     "stored": false
    }
+  }
+ },
+ "coverage": {
+  "profile": "physical",
+  "samples": 29633,
+  "rounds": 18,
+  "complete": true,
+  "problems": [],
+  "guards": 118,
+  "ranges": [
+   {
+    "lo": "0x00000000",
+    "hi": "0x00004000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 14,
+    "example": {
+     "addr": "0x00000000",
+     "debugger": "0x20041F00",
+     "read32": "0x20041F00",
+     "read16": "0x1F00",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x00004000",
+    "hi": "0x10000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 508,
+    "example": {
+     "addr": "0x00004000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0x10000000",
+    "hi": "0x14000000",
+    "debugger": "not read: flash (XIP): read only in campaign F's flashed state; with no flash set up a read may hang",
+    "core": {
+     "read32": "not read: flash (XIP): read only in campaign F's flashed state; with no flash set up a read may hang",
+     "read16": "not read: flash (XIP): read only in campaign F's flashed state; with no flash set up a read may hang",
+     "read8": "not read: flash (XIP): read only in campaign F's flashed state; with no flash set up a read may hang"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x14000000",
+    "hi": "0x1400001C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x14000000",
+     "debugger": "0x00000003",
+     "read32": "0x00000003",
+     "read16": "0x0003",
+     "read8": "0x03"
+    }
+   },
+   {
+    "lo": "0x1400001C",
+    "hi": "0x14000020",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x14000020",
+    "hi": "0x14FFFFFC",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 509,
+    "example": {
+     "addr": "0x14000000",
+     "debugger": "0x00000003",
+     "read32": "0x00000003",
+     "read16": "0x0003",
+     "read8": "0x03"
+    }
+   },
+   {
+    "lo": "0x14FFFFFC",
+    "hi": "0x15000000",
+    "debugger": "not read: guard: would be a side-effect register if the peripheral repeats every 0x20 bytes (modify)",
+    "core": {
+     "read32": "not read: guard: would be a side-effect register if the peripheral repeats every 0x20 bytes (modify)",
+     "read16": "not read: guard: would be a side-effect register if the peripheral repeats every 0x20 bytes (modify)",
+     "read8": "not read: guard: would be a side-effect register if the peripheral repeats every 0x20 bytes (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x15000000",
+    "hi": "0x16000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 510,
+    "example": {
+     "addr": "0x15000000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0x16000000",
+    "hi": "0x18000060",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 64 KB, edges bisected to the word",
+    "samples": 513,
+    "example": {
+     "addr": "0x16000000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x18000060",
+    "hi": "0x18000064",
+    "debugger": "not read: side effect (SSI DR0: reading pops the flash interface's receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (SSI DR0: reading pops the flash interface's receive FIFO)",
+     "read16": "not read: side effect (SSI DR0: reading pops the flash interface's receive FIFO)",
+     "read8": "not read: side effect (SSI DR0: reading pops the flash interface's receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x18000064",
+    "hi": "0x20042000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2364,
+    "example": {
+     "addr": "0x18000000",
+     "debugger": "0x001F0300",
+     "read32": "0x001F0300",
+     "read16": "0x0300",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x20042000",
+    "hi": "0x21000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 444,
+    "example": {
+     "addr": "0x20042000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0x21000000",
+    "hi": "0x21040000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 74,
+    "example": {
+     "addr": "0x21000000",
+     "debugger": "0x20001800",
+     "read32": "0x20001800",
+     "read16": "0x1800",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x21040000",
+    "hi": "0x40000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 4290,
+    "example": {
+     "addr": "0x21040000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0x40000000",
+    "hi": "0x40034000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 52,
+    "example": {
+     "addr": "0x40000000",
+     "debugger": "0x20002927",
+     "read32": "0x20002927",
+     "read16": "0x2927",
+     "read8": "0x27"
+    }
+   },
+   {
+    "lo": "0x40034000",
+    "hi": "0x40034004",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40034004",
+    "hi": "0x40035000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40034004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40035000",
+    "hi": "0x40035004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40035004",
+    "hi": "0x40036000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40035004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40036000",
+    "hi": "0x40036004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40036004",
+    "hi": "0x40037000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40036004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40037000",
+    "hi": "0x40037004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40037004",
+    "hi": "0x40038000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40037004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40038000",
+    "hi": "0x40038004",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40038004",
+    "hi": "0x40039000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40038004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40039000",
+    "hi": "0x40039004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40039004",
+    "hi": "0x4003A000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40039004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003A000",
+    "hi": "0x4003A004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003A004",
+    "hi": "0x4003B000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x4003A004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003B000",
+    "hi": "0x4003B004",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003B004",
+    "hi": "0x4003C008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4003B004",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003C008",
+    "hi": "0x4003C00C",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003C00C",
+    "hi": "0x4003D008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4003C000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003D008",
+    "hi": "0x4003D00C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003D00C",
+    "hi": "0x4003E008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4003D000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003E008",
+    "hi": "0x4003E00C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003E00C",
+    "hi": "0x4003F008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4003E000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4003F008",
+    "hi": "0x4003F00C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4003F00C",
+    "hi": "0x40040008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4003F000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40040008",
+    "hi": "0x4004000C",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004000C",
+    "hi": "0x40041008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40040000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40041008",
+    "hi": "0x4004100C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004100C",
+    "hi": "0x40042008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40041000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40042008",
+    "hi": "0x4004200C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004200C",
+    "hi": "0x40043008",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40042000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40043008",
+    "hi": "0x4004300C",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004300C",
+    "hi": "0x40044010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40043000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40044010",
+    "hi": "0x40044014",
+    "debugger": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40044014",
+    "hi": "0x40044040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40044000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40044040",
+    "hi": "0x4004406C",
+    "debugger": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004406C",
+    "hi": "0x40045010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40044000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40045010",
+    "hi": "0x40045014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40045014",
+    "hi": "0x40045040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40045000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40045040",
+    "hi": "0x4004506C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004506C",
+    "hi": "0x40046010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40045000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40046010",
+    "hi": "0x40046014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40046014",
+    "hi": "0x40046040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40046000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40046040",
+    "hi": "0x4004606C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004606C",
+    "hi": "0x40047010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40046000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40047010",
+    "hi": "0x40047014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40047014",
+    "hi": "0x40047040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40047000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40047040",
+    "hi": "0x4004706C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004706C",
+    "hi": "0x40048010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40047000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40048010",
+    "hi": "0x40048014",
+    "debugger": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40048014",
+    "hi": "0x40048040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40048000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40048040",
+    "hi": "0x4004806C",
+    "debugger": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004806C",
+    "hi": "0x40049010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40048000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40049010",
+    "hi": "0x40049014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40049014",
+    "hi": "0x40049040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x40049000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x40049040",
+    "hi": "0x4004906C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004906C",
+    "hi": "0x4004A010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40049000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x4004A010",
+    "hi": "0x4004A014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004A014",
+    "hi": "0x4004A040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x4004A000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x4004A040",
+    "hi": "0x4004A06C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004A06C",
+    "hi": "0x4004B010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4004A000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x4004B010",
+    "hi": "0x4004B014",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_DATA_CMD: reading pops the receive FIFO)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004B014",
+    "hi": "0x4004B040",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0x4004B000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x4004B040",
+    "hi": "0x4004B06C",
+    "debugger": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read16": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))",
+     "read8": "not read: side effect (an atomic alias of a register: I2C IC_CLR_*: reading clears interrupts (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004B06C",
+    "hi": "0x4004C00C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4004B000",
+     "debugger": "0x00000065",
+     "read32": "0x00000065",
+     "read16": "0x0065",
+     "read8": "0x65"
+    }
+   },
+   {
+    "lo": "0x4004C00C",
+    "hi": "0x4004C010",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004C010",
+    "hi": "0x4004D00C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4004C000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4004D00C",
+    "hi": "0x4004D010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004D010",
+    "hi": "0x4004E00C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4004D000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4004E00C",
+    "hi": "0x4004E010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004E010",
+    "hi": "0x4004F00C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4004E000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4004F00C",
+    "hi": "0x4004F010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4004F010",
+    "hi": "0x4005400C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 6,
+    "example": {
+     "addr": "0x4004F000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005400C",
+    "hi": "0x40054010",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40054010",
+    "hi": "0x4005500C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40054000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005500C",
+    "hi": "0x40055010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40055010",
+    "hi": "0x4005600C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40055000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005600C",
+    "hi": "0x40056010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40056010",
+    "hi": "0x4005700C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x40056000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005700C",
+    "hi": "0x40057010",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x40057010",
+    "hi": "0x4005C01C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 6,
+    "example": {
+     "addr": "0x40057000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005C01C",
+    "hi": "0x4005C020",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4005C020",
+    "hi": "0x4005D01C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4005C000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005D01C",
+    "hi": "0x4005D020",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4005D020",
+    "hi": "0x4005E01C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4005D000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005E01C",
+    "hi": "0x4005E020",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4005E020",
+    "hi": "0x4005F01C",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 2,
+    "example": {
+     "addr": "0x4005E000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x4005F01C",
+    "hi": "0x4005F020",
+    "debugger": "not read: side effect (an atomic alias of a register: modify)",
+    "core": {
+     "read32": "not read: side effect (an atomic alias of a register: modify)",
+     "read16": "not read: side effect (an atomic alias of a register: modify)",
+     "read8": "not read: side effect (an atomic alias of a register: modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x4005F020",
+    "hi": "0x40070000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 27,
+    "example": {
+     "addr": "0x4005F000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x40070000",
+    "hi": "0x50000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 4238,
+    "example": {
+     "addr": "0x40070000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0x50000000",
+    "hi": "0x50200020",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 513,
+    "example": {
+     "addr": "0x50000000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x50200020",
+    "hi": "0x50200030",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x50200030",
+    "hi": "0x50300020",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 257,
+    "example": {
+     "addr": "0x50200000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x50300020",
+    "hi": "0x50300030",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x50300030",
+    "hi": "0x50400000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 257,
+    "example": {
+     "addr": "0x50300000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0x50400000",
+    "hi": "0x50500000",
+    "debugger": "not read: XIP_AUX: the XIP stream FIFO and its mirrors (a read pops it; an empty one may hold the bus)",
+    "core": {
+     "read32": "not read: XIP_AUX: the XIP stream FIFO and its mirrors (a read pops it; an empty one may hold the bus)",
+     "read16": "not read: XIP_AUX: the XIP stream FIFO and its mirrors (a read pops it; an empty one may hold the bus)",
+     "read8": "not read: XIP_AUX: the XIP stream FIFO and its mirrors (a read pops it; an empty one may hold the bus)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0x50500000",
+    "hi": "0xD0000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 64 KB, edges bisected to the word",
+    "samples": 5826,
+    "example": {
+     "addr": "0x50500000",
+     "debugger": "0x00000000"
+    }
+   },
+   {
+    "lo": "0xD0000000",
+    "hi": "0xD0000058",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xD0000058",
+    "hi": "0xD000005C",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xD000005C",
+    "hi": "0xD0000070",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xD0000070",
+    "hi": "0xD0000074",
+    "debugger": "not read: side effect (DIV_QUOTIENT: reading clears DIRTY)",
+    "core": {
+     "read32": "not read: side effect (DIV_QUOTIENT: reading clears DIRTY)",
+     "read16": "not read: side effect (DIV_QUOTIENT: reading clears DIRTY)",
+     "read8": "not read: side effect (DIV_QUOTIENT: reading clears DIRTY)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xD0000074",
+    "hi": "0xD0000094",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xD0000094",
+    "hi": "0xD00000A0",
+    "debugger": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+     "read16": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+     "read8": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xD00000A0",
+    "hi": "0xD00000D4",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xD00000D4",
+    "hi": "0xD00000E0",
+    "debugger": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+    "core": {
+     "read32": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+     "read16": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))",
+     "read8": "not read: side effect (INTERP POP: reading advances the interpolator (SVD says RO))"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xD00000E0",
+    "hi": "0xD0000100",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xD0000100",
+    "hi": "0xD0000180",
+    "debugger": "not read: side effect (modify)",
+    "core": {
+     "read32": "not read: side effect (modify)",
+     "read16": "not read: side effect (modify)",
+     "read8": "not read: side effect (modify)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xD0000180",
+    "hi": "0xE0000000",
+    "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 4350,
+    "example": {
+     "addr": "0xD0000000",
+     "debugger": "not read: the SIO is core-local (the debugger cannot reach it)",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xE0000000",
+    "hi": "0xE000E010",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 15,
+    "example": {
+     "addr": "0xE0000000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xE000E010",
+    "hi": "0xE000E014",
+    "debugger": "not read: side effect (SYST_CSR: reading clears COUNTFLAG)",
+    "core": {
+     "read32": "not read: side effect (SYST_CSR: reading clears COUNTFLAG)",
+     "read16": "not read: side effect (SYST_CSR: reading clears COUNTFLAG)",
+     "read8": "not read: side effect (SYST_CSR: reading clears COUNTFLAG)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xE000E014",
+    "hi": "0xE000EDF0",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 1,
+    "example": {
+     "addr": "0xE000E000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xE000EDF0",
+    "hi": "0xE000EDF4",
+    "debugger": "not read: side effect (DHCSR: reading clears its sticky S_RETIRE_ST and S_RESET_ST bits, which the debugger uses)",
+    "core": {
+     "read32": "not read: side effect (DHCSR: reading clears its sticky S_RETIRE_ST and S_RESET_ST bits, which the debugger uses)",
+     "read16": "not read: side effect (DHCSR: reading clears its sticky S_RETIRE_ST and S_RESET_ST bits, which the debugger uses)",
+     "read8": "not read: side effect (DHCSR: reading clears its sticky S_RETIRE_ST and S_RESET_ST bits, which the debugger uses)"
+    },
+    "how": "not read",
+    "samples": 0
+   },
+   {
+    "lo": "0xE000EDF4",
+    "hi": "0xF0000000",
+    "debugger": "value",
+    "core": {
+     "read32": "ok",
+     "read16": "ok",
+     "read8": "ok"
+    },
+    "how": "grid 4 KB, edges bisected to the word",
+    "samples": 4576,
+    "example": {
+     "addr": "0xE000E000",
+     "debugger": "0x00000000",
+     "read32": "0x00000000",
+     "read16": "0x0000",
+     "read8": "0x00"
+    }
+   },
+   {
+    "lo": "0xF0000000",
+    "hi": "0x100000000",
+    "debugger": "value",
+    "core": {
+     "read32": "fault",
+     "read16": "fault",
+     "read8": "fault"
+    },
+    "how": "grid 1 MB, edges bisected to the word",
+    "samples": 257,
+    "example": {
+     "addr": "0xF0000000",
+     "debugger": "0x00000000"
+    }
+   }
+  ],
+  "provenance": {
+   "date": "2026-12-03 15:41:29",
+   "picosim": {
+    "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
+    "dirty": true,
+    "diff_sha256": "5e1b2aa36bd90e3ec5e1fa96b8b005967b0aec07bd1e19b2f1dd27e9f5d9971d",
+    "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
+   },
+   "target": "openocd",
+   "chip": {
+    "chip_id": "0x20002927",
+    "cpuid": "0x410CC601",
+    "rom_version": 3
+   },
+   "run_ids": [
+    "20261203-153933",
+    "20261203-154115",
+    "20261203-154116",
+    "20261203-154116",
+    "20261203-154117",
+    "20261203-154118",
+    "20261203-154119",
+    "20261203-154119",
+    "20261203-154120",
+    "20261203-154121",
+    "20261203-154122",
+    "20261203-154122",
+    "20261203-154123",
+    "20261203-154124",
+    "20261203-154124",
+    "20261203-154125",
+    "20261203-154126",
+    "20261203-154126",
+    "20261203-154127",
+    "20261203-154128"
+   ],
+   "seconds": 185.0,
+   "estimate_seconds": 268
   }
  }
 }

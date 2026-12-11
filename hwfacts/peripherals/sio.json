@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "73db057219678bcfda9b500c1df6b957820ccf51",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": "ddc1370363c94c44fa27ca70211ce320015137ad",
   "campaign": "G",
@@ -39,7 +40,8 @@
   {
    "id": "sio.div.differences",
    "value": 0,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no SIO divider"
   },
   {
    "id": "sio.div.result_cycles",
@@ -250,7 +252,8 @@
   {
    "id": "sio.spinlock.differences",
    "value": 0,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no spinlocks"
   },
   {
    "id": "sio.interp.cases",
@@ -260,7 +263,8 @@
   {
    "id": "sio.interp.differences",
    "value": 48,
-   "source": "measured"
+   "source": "measured",
+   "compared_with": "interp_model.py (a datasheet model used by the stand-in): picosim has no interpolators"
   },
   {
    "id": "sio.interp.variants_matched",
@@ -294,7 +298,8 @@
   {
    "id": "picosim.sio.divider",
    "value": "not modelled: picosim/gpio.py covers SIO 0x000-0x03F only (no DIV_* registers)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: not modelled (no DIV_* registers; sio.py covers CPUID, the FIFOs and the spinlocks). The next recording replaces this."
   },
   {
    "id": "picosim.sio.interpolators",
@@ -304,12 +309,14 @@
   {
    "id": "picosim.sio.spinlocks",
    "value": "not modelled (no SPINLOCKn / SPINLOCK_ST)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: SPINLOCK0-31 and SPINLOCK_ST (sio.py). The next recording replaces this."
   },
   {
    "id": "picosim.sio.fifo",
    "value": "not modelled (no FIFO_ST/FIFO_RD/FIFO_WR; there is no core 1)",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled: FIFO_ST, FIFO_WR and FIFO_RD between the two cores, SIO_IRQ_PROC0/1 (sio.py). The next recording replaces this."
   }
  ],
  "divider": [
@@ -8855,6 +8862,7 @@
   "gpio_input_synchroniser": "not modelled: GPIO_IN changes at once (no 2-cycle synchroniser, no pull rise time)",
   "syscfg": "not modelled (no SYSCFG block)",
   "pad_keeper": "not modelled: pull-up and pull-down together read as a pull-up",
-  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core"
+  "systick": "modelled in the stand-in (hwtest/standin.py), not in picosim's core",
+  "_dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: see each picosim.* fact's \"dated\" note. The next recording replaces this."
  }
 }

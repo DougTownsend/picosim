@@ -26,7 +26,7 @@ otherwise.
 | D5 | Schedule against Stage 3 | As in the proposal: discovery runs beside Stage 2 in Weeks 2–3, and Stage 3 moves back about 2 weeks. Campaign A feeds Stage 2's region tables. |
 | D6 | Level 5 peripheral scope | Core, GPIO, SIO and SysTick now. TIMER and UART (campaign G, second half) come with Stage 4. |
 | D7 | Second chip (H) | After D is done (around Week 4), when you have a moment to swap the boards. |
-| R5 | Do measured timings replace the textbook Ch. 7 numbers at Levels 1–4? | **No.** The multi-cycle teaching machine keeps the textbook's numbers. The "RP2040 model" column (`timing.py` `m0plus`, used by the heat map, Explain and Testing) takes the measured values at every level, as the APB fix already did. Level 5 shows only measured values. |
+| R5 | Do measured timings replace the teaching datapath's numbers at Levels 1–4? | **No.** The multi-cycle teaching datapath keeps its own numbers. The "RP2040 model" column (`timing.py` `m0plus`, used by the heat map, Explain and Testing) takes the measured values at every level, as the APB fix already did. Level 5 shows only measured values. |
 
 ---
 
@@ -523,7 +523,7 @@ section.
 - **Decoder, flags or memory differences:** fixed in `picosim_core.cpp`.
   Each fix gets a regression test made from the fact.
 - **Timing:** `timing.py` constants and `docs/cycles.md` gain "measured"
-  annotations. The textbook-based multi-cycle machine is not changed (R5).
+  annotations. The multi-cycle teaching datapath is not changed (R5).
 - **Registers:** the reset values and masks in `gpio.py`, and the stand-in.
 - **The memory map:** `memory_map.json` becomes the input to Stage 2's
   region tables (weekly plan, Weeks 1–3).
@@ -595,7 +595,7 @@ and at the end I say clearly that the board is free.
 | A peripheral in reset hangs the bus | The ladder: DAP abort, then reconnect, then power cycle. The address is recorded as "hangs", and the core never probes it. |
 | Results larger than estimated | The batch size adapts to the footer count. The record size is fixed, so the read-back time can be predicted. |
 | Stage 2 lands halfway through | `check.py` switches mapping by itself. Captures don't change. |
-| Measured facts disagree with the textbook | Levels 1–4 keep the textbook (R5). Level 5 and the RP2040-model column show what was measured, with the source shown. |
+| Measured facts disagree with the teaching datapath | Levels 1–4 keep the teaching datapath's numbers (R5). Level 5 and the RP2040-model column show what was measured, with the source shown. |
 
 ---
 
@@ -1058,7 +1058,9 @@ Found on the board (2026-11-17, campaign F's backup):
     the PC away drops the stop); the stand-in replay test counts BX even
     as a match. known_differences.json: 9 entries -> 2 (MRS/MSR MSP,
     proposal 1, Stage 4). All recorded chip cases: 97,328 match, 1 known
-    difference (MRS MSP), none new.
+    difference (MRS MSP), none new. [Corrected later: 97,238 match. The
+    97,328 counted the 90 timing-calibration cases as matches; see
+    METHODS.md E2.]
 
 Safety additions:
 - The PADS_BANK0 SWCLK/SWD pads and VOLTAGE_SELECT are never written;
@@ -1120,7 +1122,7 @@ chip's data and your approval, as S19 says):
    **Decided 2026-11-12: Stage 4.**
 6. Whatever D, F and G measure that differs from `timing.py` (Table 81,
    with APB loads 4 and stores 5 already measured): "measured" notes in
-   `timing.py` and `docs/cycles.md`, the textbook machine unchanged (R5).
+   `timing.py` and `docs/cycles.md`, the teaching datapath unchanged (R5).
    **Decided 2026-11-12: yes; every note must say exactly what was
    measured, from where to where.**
 7. CPS with its should-be bits wrong (0xB660–0xB67F except 0xB662/0xB672):

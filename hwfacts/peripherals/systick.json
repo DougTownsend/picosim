@@ -12,7 +12,8 @@
   "swd_khz": 5000,
   "picosim": {
    "commit": "73db057219678bcfda9b500c1df6b957820ccf51",
-   "dirty": true
+   "dirty": true,
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran. Kept as recorded; a re-recording from a clean commit, on the board, is planned (review 2026-11-29, H2)."
   },
   "agent": "ddc1370363c94c44fa27ca70211ce320015137ad",
   "campaign": "G",
@@ -216,7 +217,8 @@
   {
    "id": "picosim.systick",
    "value": "modelled in the stand-in (hwtest/standin.py), not in picosim's core",
-   "source": "not modelled"
+   "source": "not modelled",
+   "dated": "Dated: this describes picosim at the recorded commit (73db057). picosim has changed since; on 2026-12-09 it says: modelled in picosim's core, one per core (picosim_core.cpp), and in the stand-in (hwtest/standin.py). The next recording replaces this."
   }
  ],
  "systick": {

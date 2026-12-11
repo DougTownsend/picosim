@@ -13,7 +13,7 @@ extends Node
 ##           flags and memory writes of the step you click; for a benchmark,
 ##           each timed region's cycles in picosim and on the chip
 ##
-## The third group, "Hardware facts (Level 5 discovery)", lists the
+## The third group, "Hardware facts", lists the
 ## discovery campaigns (picosim/discover): each one's status, and for the
 ## one selected its summary, provenance and differences from picosim, each
 ## with an example that Open in picosim loads as a program.  Run and Resume
@@ -92,7 +92,7 @@ var camp_log := {}        # campaign -> its log lines this session
 var camp_progress := {}   # campaign -> "B2: 3 of 8 batches"
 var camp_running := ""    # the campaign running, if one is
 var _camp_row := -1       # the difference shown in the detail pane
-var camp_msg := {}        # campaign -> [text, colour]: how its last run ended
+var camp_msg := {}        # campaign -> [text, color]: how its last run ended
 var _flash_fresh := false # campaign F: Run (from the start) or Resume, until it is confirmed
 
 
@@ -351,7 +351,7 @@ func _build_campaign_bar() -> Control:
 	camp_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	camp_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	camp_bar.add_child(camp_note)
-	camp_bar.add_child(HelpButton.new("discovery", "Hardware facts (Level 5 discovery)"))
+	camp_bar.add_child(HelpButton.new("discovery", "Hardware facts"))
 	return camp_bar
 
 
@@ -492,8 +492,12 @@ func _mark(key: String) -> void:
 		col = "error"
 	elif r.has("summary"):
 		var v: String = r["summary"].get("verdict", "")
-		text = {"identical": "✓ same", "different": "✗ differs"}.get(v, v)
-		col = {"identical": "green", "different": "error"}.get(v, "dim")
+		text = {"identical": "✓ same", "different": "✗ differs", "bounded": "✓ so far",
+			"inconclusive": "? not finished"}.get(v, v)
+		col = {"identical": "green", "different": "error", "bounded": "yellow", "inconclusive": "yellow"}.get(v, "dim")
+		if _model_only(r) and v == "identical":
+			text = "model only"   # the stand-in timed picosim's own model: not a result
+			col = "dim"
 	elif r.get("state", "") == "not run":
 		text = "not run"
 	elif key in _queue:
@@ -614,6 +618,10 @@ func _on_hw(msg: Dictionary) -> void:
 				var r: Dictionary = results[running]
 				r["state"] = "running"
 				r["path_run"] = msg.get("path", "")
+				# what the run is compared with (the stand-in or a real RP2040), kept with it
+				for k in ["evidence", "side", "evidence_label", "address_map"]:
+					if msg.has(k):
+						r[k] = msg[k]
 				_mark(running)
 				if shown == "" or shown == running or not results.get(shown, {}).has("summary"):
 					_select(running)
@@ -750,13 +758,16 @@ func _show(key: String) -> void:
 	var r: Dictionary = results[key]
 	table.clear()
 	_row_items = []
+	if _is_dual(r):
+		_show_dual(r)
+		return
 	if r["kind"] == "bench":
-		_setup_columns(["#", "Region", "picosim", "RP2040", "Difference", "Per instr.", "Instructions"], [1, 6, 2, 2, 2, 2, 2])
+		_setup_columns(["#", "Region", "picosim", _side(r), "Difference", "Per instr.", "Instructions"], [1, 6, 2, 2, 2, 2, 2])
 		var root := table.create_item()
 		for g in _regions(r):
 			_add_region(root, g)
 	else:
-		_setup_columns(["Step", "Address", "Instruction", "picosim", "RP2040", ""], [1, 1, 4, 5, 5, 1])
+		_setup_columns(["Step", "Address", "Instruction", "picosim", _side(r), ""], [1, 1, 4, 5, 5, 1])
 		table.create_item()
 		_append_rows()
 	_show_head()
@@ -766,6 +777,74 @@ func _show(key: String) -> void:
 	if calls != "":
 		detail.text += "\n\n[b]OS calls in this test[/b]\n%s%s" % [_esc(calls),
 			"" if r["kind"] == "bench" else "\nClick a step marked [b]call[/b] to see what that call did on each machine, and how, why and when."]
+
+
+## A dual-core test (a program that starts core 1): one full-speed run on
+## each machine, compared once at the end (decision E8), so its table is the
+## final state, not steps.
+func _is_dual(r: Dictionary) -> bool:
+	return str(r.get("summary", {}).get("kind", "")) == "dual"
+
+
+func _show_dual(r: Dictionary) -> void:
+	var s: Dictionary = r["summary"]
+	_setup_columns(["Core", "What", "picosim", _side(r), ""], [1, 2, 5, 5, 1])
+	var root := table.create_item()
+	for c in s.get("final_cores", []):
+		var core := int(c.get("core", 0))
+		var sim: Dictionary = c.get("sim", {})
+		var hw: Dictionary = c.get("hw", {})
+		var diffs: Array = c.get("diffs", [])
+		var compared := bool(c.get("compared", true))
+		for i in 16:
+			var name := _reg_name(i)
+			_dual_row(root, str(core), name, _hex(int(sim["regs"][i])), _hex(int(hw["regs"][i])),
+				"" if not compared else ("✗" if name in diffs else "✓"))
+		_dual_row(root, str(core), "Flags", _flags(int(sim.get("flags", 0))), _flags(int(hw.get("flags", 0))),
+			"" if not compared else ("✗" if "flags" in diffs else "✓"))
+		var pc: Dictionary = s.get("output", {}).get("per_core", [{}, {}])[core]
+		_dual_row(root, str(core), "Printed", _show_char(str(pc.get("sim", ""))), _show_char(str(pc.get("hw", ""))),
+			"✓" if pc.get("sim", "") == pc.get("hw", "") else "✗")
+	var m: Dictionary = s.get("memory", {})
+	var nd := int(m.get("different_words", 0))
+	_dual_row(root, "both", "Memory", "%d bytes compared" % int(m.get("compared", 0)),
+		"identical" if nd == 0 else "%d words differ" % nd, "✓" if nd == 0 else "✗")
+	for d in m.get("first", []):
+		_dual_row(root, "both", "%08X" % int(d["addr"]), _hex(int(d["sim"])), _hex(int(d["hw"])), "✗")
+	_show_head()
+	var t := "[b]Two cores[/b]\n%s" % _esc(str(s.get("provenance", {}).get("compared", "")))
+	for c in s.get("final_cores", []):
+		if str(c.get("note", "")) != "":
+			t += "\n\n[color=%s]%s[/color]" % [Palette.hex("muted"), _esc(str(c["note"]))]
+	detail.text = t
+
+
+func _dual_row(root: TreeItem, core: String, what: String, sim: String, hw: String, mark: String) -> void:
+	var it := table.create_item(root)
+	it.set_text(0, core)
+	it.set_text(1, what)
+	it.set_text(2, sim)
+	it.set_text(3, hw)
+	it.set_text(4, mark)
+	if mark != "":
+		it.set_custom_color(4, Palette.c("green" if mark == "✓" else "error"))
+	if mark == "✗":
+		for c in [2, 3]:
+			it.set_custom_color(c, Palette.c("error"))
+	_row_items.append(it)
+
+
+func _dual_head(r: Dictionary, s: Dictionary) -> String:
+	var v: String = s.get("verdict", "")
+	var vcol: String = {"identical": "green", "different": "error", "inconclusive": "yellow"}.get(v, "dim")
+	var t := "[color=%s][b]%s[/b][/color]   " % [Palette.hex(vcol), _esc(str(s.get("headline", v)))]
+	t += "[color=%s]%s[/color]\n" % [Palette.hex("muted"), _esc(str(s.get("note", "")))]
+	t += "[color=%s]Ran on: %s[/color]\n" % [Palette.hex("yellow" if _evidence(r) != "physical" else "dim"),
+		_esc(_evidence_label(r))]
+	var e: Dictionary = s.get("end", {})
+	t += "[color=%s]Ended: picosim %s · %s %s · %s[/color]" % [Palette.hex("dim"), _esc(str(e.get("sim", ""))),
+		_side(r), _esc(str(e.get("hw", ""))), _esc(str(s.get("normalization", {}).get("text", "")))]
+	return t
 
 
 func _regions(r: Dictionary) -> Array:
@@ -876,18 +955,37 @@ func _show_head() -> void:
 		var n: int = (r["rows"] as Array).size() if r["kind"] != "bench" else (r["regions"] as Array).size()
 		head.text = t + "[color=%s]%s… %d %s so far[/color]" % [Palette.hex("accent"),
 			"running" if r.get("state", "") == "running" else "waiting", n, "steps" if r["kind"] != "bench" else "regions"]
+		if r["kind"] == "bench":
+			head.text += "\n[color=%s]Cycles: the picosim column is picosim's Table 81 model; the %s column is %s.[/color]" % [
+				Palette.hex("dim"), _side(r), "SysTick counted on the chip, minus the calibration" if _evidence(r) == "physical"
+				else "the stand-in's SysTick, which counts picosim's own model (not a measurement)"]
 		return
 	var s: Dictionary = r["summary"]
+	if _is_dual(r):
+		head.text = t + _dual_head(r, s)
+		return
 	var v: String = s.get("verdict", "")
-	t += "[color=%s][b]%s[/b][/color]   " % [Palette.hex({"identical": "green", "different": "error"}.get(v, "dim")),
-		{"identical": "✓ identical", "different": "✗ different"}.get(v, v)]
+	var vcol: String = {"identical": "green", "different": "error", "bounded": "yellow", "inconclusive": "yellow"}.get(v, "dim")
+	var vtext: String = str(s.get("headline", "")) if str(s.get("headline", "")) != "" else \
+		{"identical": "✓ identical", "different": "✗ different"}.get(v, v)
+	if _model_only(r) and v == "identical":
+		vcol = "dim"
+		vtext = "model only: the stand-in counts picosim's own model, so the cycles agree by construction (not a measurement of a chip)"
+	t += "[color=%s][b]%s[/b][/color]   " % [Palette.hex(vcol), _esc(vtext)]
 	t += "[color=%s]%s[/color]\n" % [Palette.hex("muted"), _esc(str(s.get("note", "")))]
+	t += "[color=%s]Ran on: %s[/color]\n" % [Palette.hex("yellow" if _evidence(r) != "physical" else "dim"),
+		_esc(_evidence_label(r))]
 	if r["kind"] == "bench":
+		var tl: Dictionary = s.get("timing", {})
+		if not tl.is_empty():
+			# always shown: where each cycle count comes from and what it covers
+			t += "[color=%s]Cycles from — %s · %s\nScope: %s. Unit: %s.[/color]" % [Palette.hex("dim"),
+				_esc(str(tl.get("picosim", ""))), _esc(str(tl.get("target", ""))),
+				_esc(str(tl.get("scope", ""))), _esc(str(tl.get("unit", "")))]
 		var cal = s.get("calibration")
-		if cal is Dictionary:
-			var ov: Dictionary = cal.get("overhead", {})
-			t += "[color=%s]Each region's RP2040 count has the measuring overhead taken off: %s cycles (Table 81 predicts %d). Positive differences mean the chip is slower than picosim's model.[/color]" % [
-				Palette.hex("dim"), ", ".join(ov.values().map(func(x): return str(int(x)))), int(cal.get("predicted", 0))]
+		if cal is Dictionary and _evidence(r) == "physical":
+			t += "\n[color=%s]Positive differences mean the chip is slower than picosim's model (Table 81 predicts %d cycles of measuring overhead).[/color]" % [
+				Palette.hex("dim"), int(cal.get("predicted", 0))]
 	else:
 		var c: Dictionary = s.get("counts", {})
 		var m: Dictionary = s.get("memory", {})
@@ -902,6 +1000,10 @@ func _show_head() -> void:
 		var g: Dictionary = s.get("gpio", {})
 		if not g.get("diffs", []).is_empty():
 			t += "   [color=%s]GPIO registers differ: %s[/color]" % [Palette.hex("error"), ", ".join(g["diffs"])]
+		var nm: Dictionary = s.get("normalization", {})
+		if s.has("stop"):
+			t += "\n[color=%s]Stop: %s · %d rows compared · %s[/color]" % [Palette.hex("dim"),
+				_esc(str(s["stop"].get("text", ""))), int(s.get("rows_compared", s.get("steps", 0))), _esc(str(nm.get("text", "")))]
 	head.text = t
 
 
@@ -932,8 +1034,9 @@ func _show_step(row: Dictionary) -> void:
 		t += "[color=%s]%s[/color]\n" % [Palette.hex("yellow" if row["status"] == "io" else "muted"), _esc(str(row["note"]))]
 	if row.has("fault"):
 		var f: Dictionary = row["fault"]
-		t += "[color=%s]picosim: %s\nRP2040: %s[/color]\n" % [Palette.hex("error"),
-			_esc(str(f.get("sim"))) if f.get("sim") != null else "no fault", _esc(str(f.get("hw"))) if f.get("hw") != null else "no fault"]
+		t += "[color=%s]picosim: %s\n%s: %s[/color]\n" % [Palette.hex("error"),
+			_esc(str(f.get("sim"))) if f.get("sim") != null else "no fault", _side(results.get(shown, {})),
+			_esc(str(f.get("hw"))) if f.get("hw") != null else "no fault"]
 	if row.has("os"):
 		t += _os_call(row["os"]) + "\n"
 	var sim: Dictionary = row.get("sim", {})
@@ -942,7 +1045,8 @@ func _show_step(row: Dictionary) -> void:
 		detail.text = t
 		return
 	var cells := "[table=6]"
-	for h in ["Register", "picosim", "RP2040", "Register", "picosim", "RP2040"]:
+	var other := _side(results.get(shown, {}))
+	for h in ["Register", "picosim", other, "Register", "picosim", other]:
 		cells += "[cell bg=%s padding=8,3,14,3][b]%s[/b][/cell]" % [Palette.hex("box_active"), h]
 	var names := []
 	for i in 16:
@@ -967,7 +1071,7 @@ func _show_step(row: Dictionary) -> void:
 	t += cells
 	var writes: Array = sim.get("writes", [])
 	if not writes.is_empty():
-		t += "\n[b]Memory written[/b]   (address: picosim / RP2040 read back)\n"
+		t += "\n[b]Memory written[/b]   (address: picosim / %s read back)\n" % other
 		var hws: Array = hw.get("writes", [])
 		for i in writes.size():
 			var w: Array = writes[i]
@@ -981,8 +1085,7 @@ func _show_step(row: Dictionary) -> void:
 		for w in sim["io"]:
 			parts.append("[code]%08X ← %s[/code]" % [int(w[0]), _hex(int(w[2]))])
 		t += ", ".join(parts) + "\n"
-	t += "\n[color=%s]On the chip every address is picosim's + 0x20000000 (the program runs from SRAM); the RP2040 column shows those as picosim's addresses, so the two columns can be compared directly. The chip's real PC here: 0x%08X.[/color]" % [
-		Palette.hex("dim"), int(hw.get("raw_pc", 0))]
+	t += "\n[color=%s]%s[/color]" % [Palette.hex("dim"), _esc(_address_note(results.get(shown, {}), row))]
 	detail.text = t
 
 
@@ -993,10 +1096,22 @@ func _show_region(g: Dictionary) -> void:
 	elif int(g.get("line", 0)) > 0:
 		t += "   [color=%s]bench_start on line %d[/color]" % [Palette.hex("dim"), int(g["line"])]
 	t += "\n"
-	t += "picosim's RP2040 model (datasheet Table 81): [b]%s[/b] cycles   ·   measured on the chip: [b]%s[/b] cycles (SysTick %s, minus the calibration)   ·   picosim's multi-cycle teaching machine: %s cycles\n" % [
-		_num(g.get("sim")), _num(g.get("hw")), _num(g.get("raw")), _num(g.get("multicycle"))]
+	var r: Dictionary = results.get(shown, {})
+	var physical := _evidence(r) == "physical"
+	var where := ""
+	if physical:
+		where = "measured on the chip: [b]%s[/b] cycles (SysTick %s, minus the calibration)" % [_num(g.get("hw")), _num(g.get("raw"))]
+	else:
+		where = "counted by the %s: [b]%s[/b] cycles (its SysTick %s, minus the calibration; it counts picosim's own Table 81 model, so this is not a measurement)" % [
+			_side(r), _num(g.get("hw")), _num(g.get("raw"))]
+	t += "picosim's RP2040 model (datasheet Table 81): [b]%s[/b] cycles   ·   %s   ·   picosim's multi-cycle teaching machine (not the RP2040's timing): %s cycles\n" % [
+		_num(g.get("sim")), where, _num(g.get("multicycle"))]
+	var tl: Dictionary = r.get("summary", {}).get("timing", {})
+	if not tl.is_empty():
+		t += "[color=%s]Scope: %s. Unit: %s.[/color]\n" % [Palette.hex("dim"), _esc(str(tl.get("scope", ""))), _esc(str(tl.get("unit", "")))]
 	if g.has("per"):
-		t += "%d repetitions: the chip takes [b]%+.2f[/b] cycles per repetition more than the model.\n" % [int(g["reps"]), float(g["per"])]
+		t += "%d repetitions: the %s takes [b]%+.2f[/b] cycles per repetition more than the model.\n" % [
+			int(g["reps"]), "chip" if physical else _side(r), float(g["per"])]
 	var mix: Array = g.get("mix", [])
 	if not mix.is_empty():
 		t += "\n[b]Instructions in the region[/b] (Table 81 rows)\n"
@@ -1031,7 +1146,7 @@ func _demo_select(spec: String) -> void:
 			return
 
 
-# ── hardware facts (Level 5 discovery) ─────────────────────────────────────
+# ── hardware facts (the discovery campaigns) ───────────────────────────────
 
 ## Whose results the list shows: the connection's kind, or, with no
 ## connection, the one chosen in "Connect to".
@@ -1046,14 +1161,14 @@ func _ask_discover_status() -> void:
 
 func _add_campaigns(root: TreeItem) -> void:
 	var g := test_tree.create_item(root)
-	g.set_text(0, "Hardware facts (Level 5 discovery)")
+	g.set_text(0, "Hardware facts")
 	g.set_selectable(0, false)
 	g.set_selectable(1, false)
 	g.set_custom_color(0, Palette.c("accent"))
 	var whose := "stand-in" if discover_kind == "standin" else "RP2040"
 	g.set_text(1, whose)
 	g.set_custom_color(1, Palette.c("dim"))
-	g.set_tooltip_text(0, "What the discovery campaigns measured on the chip, and where picosim differs. These are the %s's results." % ("stand-in (an emulator, not the real chip)" if discover_kind == "standin" else "real chip"))
+	g.set_tooltip_text(0, "What the discovery campaigns measured on a real RP2040, and how picosim compares. These are the %s's results.\n\nAlready matching the chip: instruction results and flags in campaign B's recorded cases (all but one known case, MRS of MSP), and the cycle counts of the 92 instruction forms campaign D timed from SRAM, alone and in all 1,600 pairs. Each campaign lists what still differs, and why." % ("stand-in (an emulator, not the real chip)" if discover_kind == "standin" else "real chip"))
 	for name in CAMPAIGNS:
 		var r: Dictionary = discover.get(name, {})
 		var it := test_tree.create_item(g)
@@ -1066,7 +1181,7 @@ func _add_campaigns(root: TreeItem) -> void:
 		_mark_campaign(name)
 
 
-## [text, colour] of a campaign's status, for its row and its heading.
+## [text, color] of a campaign's status, for its row and its heading.
 func _camp_state(name: String) -> Array:
 	var r: Dictionary = discover.get(name, {})
 	if name == camp_running:
@@ -1536,6 +1651,58 @@ func _on_discover(msg: Dictionary) -> void:
 
 
 # ── formatting ──────────────────────────────────────────────────────────────
+
+## What a result was compared with, from what the run said when it started
+## (or its summary's provenance): "stand-in", "RP2040" …
+func _side(r: Dictionary) -> String:
+	var p: Dictionary = r.get("summary", {}).get("provenance", {})
+	if p.has("side"):
+		return str(p["side"])
+	if r.has("side"):
+		return str(r["side"])
+	return "stand-in" if status.get("kind", "") == "standin" else "RP2040"
+
+
+## A benchmark on the stand-in: its SysTick counts picosim's own model,
+## so agreement is the model compared with itself (provenance.model_only).
+func _model_only(r: Dictionary) -> bool:
+	return str(r.get("kind", "")) == "bench" and _evidence(r) == "standin"
+
+
+func _evidence(r: Dictionary) -> String:
+	var p: Dictionary = r.get("summary", {}).get("provenance", {})
+	return str(p.get("evidence", r.get("evidence", "unknown")))
+
+
+func _evidence_label(r: Dictionary) -> String:
+	var p: Dictionary = r.get("summary", {}).get("provenance", {})
+	var label := str(p.get("evidence_label", r.get("evidence_label", "unknown")))
+	var desc := str(p.get("target", {}).get("description", ""))
+	return label + (" (%s)" % desc if desc != "" else "")
+
+
+## The address footer of a step: code runs at a different address on the
+## target, data and the stack do not; the PC after the step, both ways.
+func _address_note(r: Dictionary, row: Dictionary) -> String:
+	var other := _side(r)
+	var am: Dictionary = r.get("summary", {}).get("provenance", {}).get("address_map", r.get("address_map", {}))
+	var code: Dictionary = am.get("code", {})
+	var off := int(code.get("offset", 0x10020000))
+	var pic: Array = code.get("picosim", [0x10000000, 0x1000C000])
+	var chip: Array = code.get("chip", [0x20020000, 0x2002C000])
+	var same: Dictionary = am.get("same_on_both", {})
+	var t := ("On the %s the program's code runs from SRAM: picosim's 0x%08X–0x%08X is at 0x%08X–0x%08X (picosim's address + 0x%08X). " +
+		"Data (from 0x%08X) and the stack (top 0x%08X) are at the same addresses on both. " +
+		"The %s column shows code addresses as picosim's, so the two columns compare directly.") % [
+		other, int(pic[0]), int(pic[1]) - 1, int(chip[0]), int(chip[1]) - 1, off,
+		int(same.get("data", 0x20000000)), int(same.get("stack_top", 0x20042000)), other]
+	var hw: Dictionary = row.get("hw", {})
+	if hw.has("raw_pc"):
+		var raw := int(hw["raw_pc"])
+		var norm := int((hw.get("regs", []) as Array)[15]) if (hw.get("regs", []) as Array).size() == 16 else raw
+		t += " PC after this step: 0x%08X on the %s (raw), which is picosim's 0x%08X." % [raw, other, norm]
+	return t
+
 
 static func _reg_name(i: int) -> String:
 	return "R%d" % i if i < 13 else ["SP", "LR", "PC"][i - 13]

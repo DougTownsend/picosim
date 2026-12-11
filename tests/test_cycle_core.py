@@ -6,7 +6,7 @@ Run with:  python3 -m unittest discover tests
 1. Lockstep equivalence: every test program is run twice, once with the
    atomic step() and once clock-by-clock with step_cycle(); the architectural
    state must match after every instruction.
-2. Cycle counts: the textbook's Chapter 7 summary table must hold.
+2. Cycle counts: the teaching datapath's summary table must hold.
 """
 
 import glob
@@ -89,8 +89,8 @@ class LockstepTest(unittest.TestCase):
         self.assertEqual(fast.out, slow.out)
 
 
-# Hand-assembled encodings for the Chapter 7 summary table.
-TEXTBOOK = {
+# Hand-assembled encodings for the teaching datapath's summary table.
+DATAPATH_TABLE = {
     'ADDS R2,R0,R1': (0x1842, 0, 6),
     'CMP R0,#1':     (0x2801, 0, 6),
     'LDR R2,[R0,#4]': (0x6842, 0, 7),
@@ -110,8 +110,8 @@ TEXTBOOK = {
 
 
 class CycleCountTest(unittest.TestCase):
-    def test_textbook_table(self):
-        for name, (hw1, hw2, cycles) in TEXTBOOK.items():
+    def test_datapath_table(self):
+        for name, (hw1, hw2, cycles) in DATAPATH_TABLE.items():
             with self.subTest(insn=name):
                 self.assertEqual(CPUCore.insn_cycle_count(hw1, hw2), cycles)
 
@@ -203,7 +203,7 @@ GATES = ('GatePC', 'GateADDR', 'GateALU', 'GateMDR', 'GateVEC')
 
 
 class FaithfulnessTest(unittest.TestCase):
-    """Chapter 7's rules, checked on every cycle of every test program:
+    """The teaching datapath's rules, checked on every cycle of every test program:
     one bus driver at a time, a bus value only when a gate drives it, and no
     stored value changes without its load enable."""
 

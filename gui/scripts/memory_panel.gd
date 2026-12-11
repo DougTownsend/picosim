@@ -3,11 +3,10 @@ extends PanelContainer
 ##   Disassembly — follows the PC; click the ● column to toggle a breakpoint.
 ##                 The Source column is the line of the .s file each row came from.
 ##   Memory      — the memory explorer (memory_view.gd): a map of memory, the
-##                 bytes coloured by what they are, the stack, and what the
+##                 bytes colored by what they are, the stack, and what the
 ##                 last step read or wrote.
-## At Levels 3 and 4, while the CPU diagram is shown, the Disassembly makes
-## way for the Memory tab: the walkthrough beside the diagram (walk_panel.gd)
-## lists the program then, with the ▶ marker, the breakpoints and Skip to main.
+## Both tabs stay at Levels 3 and 4 too, when the walkthrough beside the CPU
+## diagram (walk_panel.gd) also lists the program.
 
 const HelpButton := preload("res://scripts/help_button.gd")
 
@@ -16,7 +15,6 @@ var tree: Tree
 var follow: CheckBox
 var mem_hint: Button       # "this step wrote 0x20000010 · see it in the Memory tab"
 var btn_main: Button       # Skip to main: run the OS's start-up (levels 2+)
-var disasm_hidden := false   # the walkthrough lists the program instead (set_disasm_hidden)
 var items := {}          # addr -> TreeItem
 var cur_item: TreeItem = null
 var os_item: TreeItem = null   # folds the built-in OS rows: closed at level 1, open from level 2
@@ -25,11 +23,31 @@ var _text_scale := 1.0
 var font: Font
 
 const MemoryView := preload("res://scripts/memory_view.gd")
+const SioView := preload("res://scripts/sio_view.gd")
 var mem_view
+var sio_view                # Stage 5 T6: the SIO tab (Levels 3-4, once core 1 is launched)
+var cur1_item: TreeItem = null   # core 1's ▶ row (orange), Levels 3-4 with two cores
+var _dual := false
 var _bps_key = null       # the breakpoints the ● column shows
-var _cur_key = null       # [address, colour] of the ▶ row
+var _cur_key = null       # [address, color] of the ▶ row
 var _dim_labels: Array[Label] = []
-const COLUMNS := [[0, "", 22, false], [1, "Address", 100, false], [2, "Raw", 96, false],
+## Data rows in the listing, which are not instructions.
+const DATA_TIPS := {
+	".word": ".word: a 4-byte number stored with the code, not an instruction.\nMost are a literal pool: an ldr rX, =value line loads its number from here,\nbecause the number is too big to fit inside the instruction.",
+	".hword": ".hword: a 2-byte number stored with the code, not an instruction.\nA .hword 0x0000 is usually padding: it lines the next .word up on a 4-byte boundary.",
+	".byte": ".byte: bytes stored with the code, not instructions.",
+	".ascii": ".ascii: the characters of a string, stored with the code, one byte each. Not instructions.",
+}
+## What each column is (the column titles' tooltips).
+const COLUMN_TIPS := {
+	0: "Click a row here to set or clear a breakpoint (●): Run stops before that row",
+	1: "Where the row is in memory (flash)",
+	2: "The row's bits in hex: the machine code the CPU fetches. A 32-bit instruction (bl) shows its two halfwords",
+	3: "The label on that address in your file",
+	4: "The instruction as the CPU reads it back from its bits.\n.word / .hword rows are not instructions: they are numbers stored with the code",
+	5: "The line of your .s file this row came from",
+}
+const COLUMNS := [[0, "", 40, false], [1, "Address", 116, false], [2, "Raw", 96, false],
 	[3, "Label", 100, false], [4, "Instruction", 190, false], [5, "Source (line in your file)", 220, true]]
 
 
@@ -44,10 +62,23 @@ func _ready() -> void:
 	tabs.set_tab_title(1, "Memory")
 	tabs.set_tab_tooltip(0, "Your program, one instruction per row")
 	tabs.set_tab_tooltip(1, "The bytes in memory, and the stack")
+	var sio_scroll := ScrollContainer.new()
+	sio_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sio_view = SioView.new()
+	sio_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sio_scroll.add_child(sio_view)
+	tabs.add_child(sio_scroll)
+	tabs.set_tab_title(2, "SIO")
+	tabs.set_tab_tooltip(2, "The two cores' FIFOs and spinlocks (the SIO block)")
+	tabs.set_tab_hidden(2, true)
 	# the Memory tab is kept up to date only while it is open
-	tabs.tab_changed.connect(func(t):
-		mem_hint.visible = mem_hint.visible and t == 0
-		if Backend.state.get("loaded", false): _update_memory(Backend.state))
+	# (the hint under the Disassembly comes back when its tab does)
+	tabs.tab_changed.connect(func(_t):
+		if Backend.state.get("loaded", false):
+			_show_mem_hint(Backend.state)
+			_update_memory(Backend.state)
+		else:
+			mem_hint.visible = false)
 	set_level(Level.current)
 	Level.changed.connect(func(): set_level(Level.current))
 	if OS.get_cmdline_user_args().has("--memory-tab"):   # screenshots
@@ -56,24 +87,13 @@ func _ready() -> void:
 	Palette.changed.connect(_apply_palette)
 
 
-## Hide the Disassembly tab and show the Memory tab (the CPU diagram is on
-## at Level 3 or 4, with the walkthrough beside it), or bring it back.
-func set_disasm_hidden(on: bool) -> void:
-	if on == disasm_hidden:
-		return
-	disasm_hidden = on
-	tabs.current_tab = 1 if on else 0
-	tabs.set_tab_hidden(0, on)
-	if not on and Backend.state.get("loaded", false):
-		update_state(Backend.state)
-
-
 ## The Memory tab, the Raw column and the OS rows appear from level 2
 ## (Memory & I/O); level 1 shows only the student's own program.
 func set_level(n: int) -> void:
-	tabs.set_tab_hidden(1, n < 2)
-	if n < 2 and not disasm_hidden:
+	if n < 2:
 		tabs.current_tab = 0
+	tabs.set_tab_hidden(1, n < 2)
+	_show_sio_tab()
 	if tree != null:
 		_size_columns()
 		if not _prog.is_empty():
@@ -89,8 +109,19 @@ func _apply_palette() -> void:
 	update_state(Backend.state)
 
 
+## The SIO tab: Levels 3-4 once the program has launched core 1.
+func _show_sio_tab() -> void:
+	if tabs == null or tabs.get_tab_count() < 3:
+		return
+	var on := _dual and Level.at_least(3)
+	if not on and tabs.current_tab == 2:
+		tabs.current_tab = 0
+	tabs.set_tab_hidden(2, not on)
+
+
 func _on_text_scale(s: float) -> void:
 	mem_view.set_text_scale(s)
+	sio_view.set_text_scale(s)
 	_text_scale = s
 	_size_columns()
 
@@ -145,6 +176,7 @@ func _build_disasm() -> Control:
 	top.add_child(HelpButton.new("memory", "Disassembly"))
 
 	tree = Tree.new()
+	tree.allow_search = false          # letters are step keys (S, B, O, C), not a search
 	tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tree.columns = COLUMNS.size()
 	tree.hide_root = true
@@ -154,6 +186,7 @@ func _build_disasm() -> Control:
 	tree.add_theme_font_size_override("font_size", 14)
 	for c in COLUMNS:
 		tree.set_column_title(c[0], c[1])
+		tree.set_column_title_tooltip_text(c[0], COLUMN_TIPS.get(c[0], ""))
 		tree.set_column_expand(c[0], c[3])
 		tree.set_column_clip_content(c[0], true)
 	_size_columns()
@@ -176,6 +209,7 @@ func set_program(prog: Dictionary) -> void:
 	tree.clear()
 	items.clear()
 	cur_item = null
+	cur1_item = null
 	os_item = null
 	_bps_key = null
 	_cur_key = null
@@ -189,13 +223,20 @@ func set_program(prog: Dictionary) -> void:
 			os_item.set_tooltip_text(4, "picosim's built-in OS: it starts your main and provides putchar and getchar. Click the arrow to open it.")
 		var it := tree.create_item(os_item if row.get("os", false) else root)
 		var a := int(row["addr"])
-		if row.get("os", false) and str(row["label"]) not in ["", "_start"] and not str(row["label"]).begins_with("."):
+		# the fold lists the OS's functions a program calls (not bench_*, picosim's
+		# own timing hooks)
+		if row.get("os", false) and str(row["label"]) not in ["", "_start"] and not str(row["label"]).begins_with(".") \
+				and not str(row["label"]).begins_with("bench_"):
 			os_names.append(str(row["label"]))
-		it.set_text(1, "%08X" % a)
+		it.set_text(1, Backend.addr(a))
 		if raw:
 			it.set_text(2, row["raw"])
 		it.set_text(3, row["label"])
 		it.set_text(4, row.get("shown", row["text"]))
+		var dir := str(row["text"]).get_slice(" ", 0)
+		if DATA_TIPS.has(dir):
+			it.set_tooltip_text(4, DATA_TIPS[dir])
+			it.set_tooltip_text(2, DATA_TIPS[dir])
 		var line := int(row.get("line", 0))
 		if line > 0:
 			it.set_text(5, "%3d   %s" % [line, row["source"]])
@@ -240,26 +281,59 @@ func update_state(st: Dictionary) -> void:
 			var it: TreeItem = items[a]
 			it.set_text(0, "●" if bps.has(a) else "")
 	var addr := int(st["insn_addr"])
-	var key := [addr, Palette.c("pc_row")]
+	var dual = st.get("dual")
+	if (dual != null) != _dual:
+		_dual = dual != null
+		_show_sio_tab()
+	# Stage 5 T6: at Levels 3-4 a second arrow, orange, for core 1 (core 0's is blue)
+	var two: bool = dual is Dictionary and Level.at_least(3)
+	var addr1 := int(dual["cores"][1]["insn_addr"]) if two else -1
+	var key := [addr, addr1, Palette.c("pc_row")]
 	if key != _cur_key:
 		_cur_key = key
-		if cur_item != null:
-			for c in COLUMNS.size():
-				cur_item.clear_custom_bg_color(c)
-			cur_item.set_text(1, "" if cur_item == os_item else "%08X" % int(cur_item.get_metadata(0)))
-		cur_item = items.get(addr)
-		# inside the closed OS fold, mark the fold itself
-		if cur_item != null and cur_item.get_parent() == os_item and os_item.collapsed:
-			cur_item = os_item
+		for old in [cur_item, cur1_item]:
+			if old != null:
+				for c in COLUMNS.size():
+					old.clear_custom_bg_color(c)
+				old.set_text(1, "" if old == os_item else Backend.addr(old.get_metadata(0)))
+				old.set_custom_color(1, Palette.c("dim"))
+				old.set_tooltip_text(1, "")
+		cur_item = _marked_row(addr)
+		cur1_item = _marked_row(addr1) if two else null
 		if cur_item != null:
 			for c in COLUMNS.size():
 				cur_item.set_custom_bg_color(c, Palette.c("pc_row"))
-			cur_item.set_text(1, "▶%08X" % addr)
-	if cur_item != null and follow.button_pressed:
-		tree.scroll_to_item(cur_item, true)
+			cur_item.set_text(1, "▶" + Backend.addr(addr))
+			if two:
+				cur_item.set_custom_color(1, Palette.c("core0"))
+				cur_item.set_tooltip_text(1, "Core 0 is here")
+		if cur1_item != null:
+			if cur1_item == cur_item:
+				cur_item.set_text(1, "▶▶" + Backend.addr(addr))
+				cur_item.set_tooltip_text(1, "Both cores are here")
+			else:
+				var bg := Palette.c("core1")
+				bg.a = 0.2
+				for c in COLUMNS.size():
+					cur1_item.set_custom_bg_color(c, bg)
+				cur1_item.set_text(1, "▶" + Backend.addr(addr1))
+				cur1_item.set_custom_color(1, Palette.c("core1"))
+				cur1_item.set_tooltip_text(1, "Core 1 is here")
+	# Follow PC follows the core whose tab is picked (core 1 in its boot ROM has no row)
+	var follow_item: TreeItem = cur1_item if int(st.get("view_core", 0)) == 1 and cur1_item != null else cur_item
+	if follow_item != null and follow.button_pressed:
+		tree.scroll_to_item(follow_item, true)
 	_show_mem_hint(st)
 	btn_main.visible = Level.at_least(2) and st.get("at_boot", false) and not st.get("running", false)
 	_update_memory(st)
+
+
+## The listing row for `a`: inside the closed OS fold, the fold itself.
+func _marked_row(a: int) -> TreeItem:
+	var it: TreeItem = items.get(a)
+	if it != null and it.get_parent() == os_item and os_item.collapsed:
+		it = os_item
+	return it
 
 
 ## Point to the Memory tab when the last step read or wrote memory.
@@ -277,3 +351,5 @@ func _show_mem_hint(st: Dictionary) -> void:
 func _update_memory(st: Dictionary) -> void:
 	if mem_view.is_visible_in_tree():
 		mem_view.update_state(st)
+	if sio_view.is_visible_in_tree():
+		sio_view.update_state(st)

@@ -196,7 +196,9 @@ class ProfileTest(unittest.TestCase):
                 self.assertEqual(len(e), row['cycles'])
                 self.assertFalse(busy & set(e))          # one instruction executes per cycle
                 busy |= set(e)
-                self.assertEqual(sum(1 for s in row['stages'].values() if s != 'E'), sch['depth'] - 1)
+                # one cell where it enters each earlier stage; the rest are waits
+                self.assertEqual(sum(1 for s in row['stages'].values() if s in 'FD'), sch['depth'] - 1)
+                self.assertEqual(sum(1 for s in row['stages'].values() if s == 'F'), 1)
                 total += row['cycles']
             self.assertEqual(total, sch['total'])
             self.assertEqual(busy, set(range(total)))   # no idle execute cycles

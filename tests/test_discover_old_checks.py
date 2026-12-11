@@ -251,7 +251,8 @@ class KeepRunTest(unittest.TestCase):
             with mock.patch.object(facts, 'root', return_value=d):
                 e = facts.record_raw(run, 'standin')
             self.assertEqual(list(e['files']), ['facts-environment.json'])
-            self.assertIn('chip1/flashed/20261117-155530', json.load(open(os.path.join(d, 'raw_index.json'))))
+            with open(os.path.join(d, 'raw_index.json')) as f:
+                self.assertIn('chip1/flashed/20261117-155530', json.load(f))
 
 
 class FuncselTest(unittest.TestCase):

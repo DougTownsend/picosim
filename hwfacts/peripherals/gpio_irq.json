@@ -1,0 +1,251 @@
+{
+ "schema": 1,
+ "kind": "peripherals-gpio-irq",
+ "provenance": {
+  "chip": {
+   "chip_id": "0x20002927",
+   "cpuid": "0x410CC601",
+   "rom_version": 3
+  },
+  "date": "2026-12-03 14:11:17",
+  "openocd": "Open On-Chip Debugger 0.12.0",
+  "swd_khz": 5000,
+  "picosim": {
+   "commit": "72ee9b63c0e725f01082539d339a57a4afa07495",
+   "dirty": true,
+   "diff_sha256": "06dabbdc4d0e25888e3ef0f0f8eb0299b40d824770a47f5bda25166cec4d3977",
+   "note": "The working tree had uncommitted changes when this was recorded (dirty: true), so this commit alone does not reproduce the picosim code that ran; diff_sha256 identifies the changes."
+  },
+  "agent": null,
+  "campaign": "G (gpio irq latency)",
+  "run_id": null,
+  "runs": 1,
+  "agreed": null,
+  "target": "openocd",
+  "chip_label": "chip1"
+ },
+ "facts": [
+  {
+   "id": "gpio_irq.synchronised_spin",
+   "value": {
+    "cycles": [
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20
+    ],
+    "min": 20,
+    "max": 20,
+    "ends": {
+     "done": 16
+    }
+   },
+   "source": "measured",
+   "note": "SysTick cycles from just before core 0's SIO OUT_SET store (GP2 rising, driven) to the IO_IRQ_BANK0 handler's first load; 'spin' = cmp/bne loop, 'wfi' = asleep"
+  },
+  {
+   "id": "gpio_irq.synchronised_wfi",
+   "value": {
+    "cycles": [
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20
+    ],
+    "min": 20,
+    "max": 20,
+    "ends": {
+     "done": 16
+    }
+   },
+   "source": "measured",
+   "note": "SysTick cycles from just before core 0's SIO OUT_SET store (GP2 rising, driven) to the IO_IRQ_BANK0 handler's first load; 'spin' = cmp/bne loop, 'wfi' = asleep"
+  },
+  {
+   "id": "gpio_irq.bypass_spin",
+   "value": {
+    "cycles": [
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20
+    ],
+    "min": 20,
+    "max": 20,
+    "ends": {
+     "done": 16
+    }
+   },
+   "source": "measured",
+   "note": "SysTick cycles from just before core 0's SIO OUT_SET store (GP2 rising, driven) to the IO_IRQ_BANK0 handler's first load; 'spin' = cmp/bne loop, 'wfi' = asleep"
+  },
+  {
+   "id": "gpio_irq.bypass_wfi",
+   "value": {
+    "cycles": [
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20,
+     20
+    ],
+    "min": 20,
+    "max": 20,
+    "ends": {
+     "done": 16
+    }
+   },
+   "source": "measured",
+   "note": "SysTick cycles from just before core 0's SIO OUT_SET store (GP2 rising, driven) to the IO_IRQ_BANK0 handler's first load; 'spin' = cmp/bne loop, 'wfi' = asleep"
+  }
+ ],
+ "results": {
+  "synchronised_spin": {
+   "cycles": [
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20
+   ],
+   "min": 20,
+   "max": 20,
+   "ends": {
+    "done": 16
+   }
+  },
+  "synchronised_wfi": {
+   "cycles": [
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20
+   ],
+   "min": 20,
+   "max": 20,
+   "ends": {
+    "done": 16
+   }
+  },
+  "bypass_spin": {
+   "cycles": [
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20
+   ],
+   "min": 20,
+   "max": 20,
+   "ends": {
+    "done": 16
+   }
+  },
+  "bypass_wfi": {
+   "cycles": [
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20,
+    20
+   ],
+   "min": 20,
+   "max": 20,
+   "ends": {
+    "done": 16
+   }
+  }
+ }
+}

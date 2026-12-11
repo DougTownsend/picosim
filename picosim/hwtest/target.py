@@ -36,7 +36,6 @@ import threading
 import time
 
 from .rsp import RSP, RSPError
-from . import image as img
 
 RESETS = 0x4000C000
 RESETS_SET, RESETS_CLR = RESETS + 0x2000, RESETS + 0x3000
@@ -111,6 +110,21 @@ def _free_port():
     return p
 
 
+def _free_port_pair():
+    """A free port whose next port is free too (OpenOCD's two GDB ports)."""
+    for _ in range(50):
+        p = _free_port()
+        s = socket.socket()
+        try:
+            s.bind(('127.0.0.1', p + 1))
+            return p
+        except OSError:
+            continue
+        finally:
+            s.close()
+    raise TargetError("no two free ports in a row for OpenOCD's GDB servers")
+
+
 def reaper(pid):
     """A small process that stops process `pid` when this one ends, however
     it ends.  picosim's GUI stops the server with SIGKILL, which runs no
@@ -126,8 +140,9 @@ def reaper(pid):
 class OpenOCD:
     """An OpenOCD process for a CMSIS-DAP probe and an RP2040."""
 
-    def __init__(self, exe=None, speed_khz=5000, log=None):
+    def __init__(self, exe=None, speed_khz=5000, log=None, cores=1):
         self.write_log = log or (lambda text: None)
+        self.cores = cores
         found, scripts = find_openocd()
         self.exe = exe or found
         if not self.exe:
@@ -135,11 +150,16 @@ class OpenOCD:
                 "OpenOCD was not found. Install it (macOS: brew install open-ocd; "
                 "Linux: your package manager's openocd; Windows: the Raspberry Pi Pico "
                 "VS Code extension installs it) and try again.")
-        self.port = _free_port()
+        # One GDB port for core 0 (USE_CORE 0), as every single-core test has
+        # always run.  For a dual-core test (Stage 5 T5, cores=2) USE_CORE is
+        # left unset: OpenOCD then makes a target for each core and gives
+        # them consecutive GDB ports, core 0 on gdb_port and core 1 on the
+        # next (3333 and 3334 by default).  NOT YET TRIED ON A BOARD.
+        self.port = _free_port() if cores == 1 else _free_port_pair()
         args = [self.exe]
         if scripts and not exe:
             args += ['-s', scripts]
-        args += ['-c', 'set USE_CORE 0',            # one GDB port, for core 0
+        args += (['-c', 'set USE_CORE 0'] if cores == 1 else []) + [
                  '-f', 'interface/cmsis-dap.cfg',
                  '-f', 'target/rp2040.cfg',
                  '-c', f'adapter speed {int(speed_khz)}',
@@ -191,7 +211,7 @@ class OpenOCD:
             if self.proc.poll() is not None:
                 time.sleep(0.1)
                 raise TargetError("OpenOCD stopped: " + self.explain())
-            if any('for gdb connections' in l for l in self.log):
+            if sum('for gdb connections' in l for l in self.log) >= self.cores:
                 return
             time.sleep(0.05)
         self.close()
@@ -242,6 +262,8 @@ class Target:
         except OSError:
             self._log = None
         self.log(f"picosim Testing session: {kind}")
+        self.cores = 1                     # cores the debugger reaches (use_cores)
+        self.core1 = None                  # RSP connection to core 1 (dual-core tests)
         self._start()
         self.loaded = None                 # digest of the image in SRAM
 
@@ -263,7 +285,7 @@ class Target:
         host, port, openocd, speed_khz = self.args
         if self.kind == 'openocd':
             if not (self.ocd and self.ocd.proc.poll() is None):
-                self.ocd = OpenOCD(openocd, speed_khz, self.log)
+                self.ocd = OpenOCD(openocd, speed_khz, self.log, self.cores)
             port = self.ocd.port
         elif self.kind == 'standin':
             if not self.standin:
@@ -272,6 +294,12 @@ class Target:
             port = self.standin.port
         try:
             self.rsp = RSP(host, port, timeout=10.0, log=self.log)
+            if self.cores == 2:
+                # core 1's GDB server: OpenOCD's next port, the stand-in's own
+                # second server, or (a GDB server started by hand) port + 1
+                port1 = self.standin.port1 if self.kind == 'standin' else port + 1
+                self.core1 = RSP(host, port1, timeout=10.0,
+                                 log=lambda text: self.log('[core 1] ' + text))
         except RSPError as e:
             self.close()
             raise TargetError(str(e) + "\n\n" + self.explain())
@@ -332,6 +360,9 @@ class Target:
     def reconnect(self):
         """After a lost connection: a new one (and a new OpenOCD if it stopped)."""
         self.log("reconnecting")
+        if self.core1:
+            self.core1.close()
+        self.core1 = None
         if self.rsp:
             self.rsp.close()
         self.rsp = None
@@ -348,13 +379,16 @@ class Target:
     @property
     def description(self):
         if self.kind == 'standin':
-            return "Stand-in RP2040 (emulator, no hardware)"
+            return "Stand-in (an emulator in place of an RP2040, no hardware)"
         if self.kind == 'openocd':
             return f"RP2040 through OpenOCD ({os.path.basename(self.ocd.exe)}, SWD)"
         return "RP2040 through a GDB server"
 
     def close(self):
         try:
+            if getattr(self, 'core1', None):
+                self.core1.close()
+                self.core1 = None
             if getattr(self, 'rsp', None):
                 self.rsp.close()
         finally:
@@ -385,10 +419,15 @@ class Target:
             except RSPError:
                 pass
 
-    def prepare(self, hwimg, bench=False):
-        """Reset, set up the peripherals and load `hwimg` (an image.HwImage)."""
+    def prepare(self, hwimg, bench=False, core1=False):
+        """Reset, set up the peripherals and load `hwimg` (an image.HwImage).
+        core1 (a dual-core test): core 1 is put back in its boot ROM and let
+        run to its wait for core 0's launch words, before the image is written
+        (so whatever the boot ROM puts on its stack is cleared with the rest)."""
         r = self.rsp
         self.reset_halt()
+        if core1:
+            self.start_core1()
         # IO_BANK0 and PADS_BANK0: through reset, so their registers hold
         # reset values, then out of it, as the SDK leaves them before main
         r.write32(RESETS_SET, GPIO_RESETS)
@@ -581,3 +620,104 @@ class Target:
             if reply.startswith('E') and len(reply) == 3:
                 self.log(f"poll on failed ({reply})")
             return halted
+
+    # ── the second core (dual-core tests, Stage 5 T5) ───────────────────────
+    #
+    # NOT YET TRIED ON A BOARD (2026-12-04): the stand-in runs all of it; on
+    # the chip each step below is what the plan and campaign I say should
+    # work, with the session log recording every packet for the board session.
+
+    def use_cores(self, n):
+        """Reach n cores (1 or 2) through the debugger.  With OpenOCD this
+        restarts it with the matching configuration (USE_CORE 0, or both
+        cores on two GDB ports), so single-core tests keep exactly the
+        set-up they have always had.  The stand-in and a GDB server started
+        by hand just open (or keep) core 1's connection."""
+        if n == self.cores and (n == 1 or self.core1 is not None):
+            return
+        self.log(f"using {n} core(s)")
+        if self.core1:
+            self.core1.close()
+            self.core1 = None
+        self.cores = n
+        if self.kind == 'openocd':
+            if self.rsp:
+                self.rsp.close()
+            self.rsp = None
+            if self.ocd:
+                self.ocd.close()
+            self.ocd = None
+            self._start()
+            self.reset_halt()
+        elif n == 2:
+            host, port = self.args[0], (self.standin.port1 if self.kind == 'standin' else self.args[1] + 1)
+            try:
+                self.core1 = RSP(host, port, timeout=10.0, log=lambda text: self.log('[core 1] ' + text))
+            except RSPError as e:
+                self.cores = 1
+                raise TargetError(f"core 1's debug connection failed: {e}. A dual-core test needs a "
+                                  "GDB server for each core (OpenOCD without USE_CORE: core 1 on the "
+                                  "port after core 0's).")
+
+    def _drain_core1(self):
+        """Throw away anything core 1's server sent that nobody read (a stop
+        reply left over from an earlier run)."""
+        while True:
+            try:
+                reply = self.core1.recv(0.05)
+            except RSPError:
+                return
+            self.log(f"[core 1] discarded a late reply: {reply[:40]}")
+
+    def start_core1(self):
+        """Core 1 back in the boot ROM, running, asleep in its wait for the
+        launch words: as after a power-up, so launch_core1 works.
+
+        On the chip OpenOCD's `reset halt` may not reset core 1 (its `reset
+        run` resets core 0 only: 2026-11-17), so core 1 is reset as the SDK's
+        multicore_reset_core1() does (PSM.FRCE_OFF bit 16: the write campaign
+        F and I already make, flashguard.reset_core1), then resumed from its
+        own GDB connection if it is halted.  The stand-in's reset puts its
+        core 1 in its boot ROM, halted, so it is only resumed."""
+        c1 = self.core1
+        if c1 is None:
+            raise TargetError("core 1 is not connected (use_cores(2) first)")
+        self._drain_core1()
+        if self.kind != 'standin':
+            from ..discover import flashguard
+            flashguard.reset_core1(lambda cmd: self.rsp.monitor(cmd))
+            try:
+                halted = bool(c1.read32(DHCSR) >> 17 & 1)      # S_HALT, core 1's own DHCSR
+            except RSPError as e:
+                self.log(f"[core 1] DHCSR read failed ({e}); resuming it anyway")
+                halted = True
+            if not halted:
+                self.log("[core 1] running after its reset")
+                self.core1_running = True
+                return
+        c1.resume()
+        self.core1_running = True
+
+    def halt_core1(self, timeout=5.0):
+        """Stop core 1 where it is (decision E6: when core 0's main returns).
+        ^C on its own connection; if no stop reply comes (OpenOCD did not
+        think it was running), OpenOCD's halt on that target.  Returns the
+        reply, or '' if it came by the fallback."""
+        c1 = self.core1
+        if not getattr(self, 'core1_running', False):
+            return 'already halted'
+        self.core1_running = False
+        c1.interrupt()
+        try:
+            return c1.wait_stop(timeout)
+        except RSPError as e:
+            if 'in time' not in str(e) or self.kind == 'standin':
+                raise
+        self.log("[core 1] no stop reply to ^C: halting it through OpenOCD")
+        self.rsp.monitor('targets rp2040.core1; halt; targets rp2040.core0')
+        return ''
+
+    def core1_regs(self):
+        """Core 1's [R0..R15, xPSR] (it must be halted)."""
+        c1 = self.core1
+        return c1.read_core_regs() + [c1.read_reg(self.xpsr_n)]

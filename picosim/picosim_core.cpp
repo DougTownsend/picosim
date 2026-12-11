@@ -1,12 +1,18 @@
 /**
  * picosim_core.cpp — ARMv6-M (Cortex-M0+) CPU core in C++
  *
- * Exposes a CPUCore class to Python via pybind11.
+ * Exposes CPUCore, Bus and System to Python via pybind11.
  * Memory is the RP2040's: ROM at 0x00000000, XIP flash at 0x10000000
  * (picosim's OS, then the program's code and constants) and SRAM at
- * 0x20000000-0x20041FFF (its data and stack) live in C++; every other address is
- * dispatched to Python callbacks for GPIO etc.
- * SVC syscalls are also dispatched to a Python callback.
+ * 0x20000000-0x20041FFF (its data and stack, also seen bank by bank at
+ * 0x21000000-0x2103FFFF) live in C++ in a Bus; every other address is
+ * dispatched to the Bus's Python callbacks for GPIO etc.
+ * SVC syscalls are dispatched to a per-core Python callback.
+ *
+ * A System is the RP2040's two cores on one Bus (Stage 5, T1): both see the
+ * same memory and peripherals.  Core 1 is parked (asleep, as after reset)
+ * until something launches it.  A CPUCore made on its own gets a Bus of its
+ * own, so scratch cores and replays work as before.
  */
 
 #include <pybind11/pybind11.h>
@@ -15,6 +21,8 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <functional>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +54,7 @@ struct CycleInfo {
     int         index = 0;         // cycle number within the instruction
     int         total = -1;        // cycles in this instruction (-1 until decoded)
     bool        last = false;      // final cycle of the instruction
+    int         exc = 0;           // an exception entry's cycle: the exception's number
     std::vector<Change> changes;
 };
 
@@ -60,14 +69,40 @@ static const uint32_t FLASH_BASE = 0x10000000u, FLASH_SIZE = 0x200000u;  // 2 MB
 static const uint32_t SRAM_BASE  = 0x20000000u, SRAM_SIZE  = 0x42000u;   // 264 KB: data and the stack
 static const uint8_t  FLASH_ERASED = 0xFF;      // flash past the program reads as erased
 
-enum MemKind { MK_IO = 0, MK_ROM = 1, MK_FLASH = 2, MK_SRAM = 3 };
+// SRAM0-3, the four 64 KB banks, are word-striped at 0x20000000-0x2003FFFF
+// (RP2040 datasheet 2.6.2, Table 9): striped address A is bank (A >> 2) & 3,
+// word (A - 0x20000000) >> 4 of that bank.  The same banks are also seen
+// one after another, without striping, at 0x21000000 + bank * 0x10000 (the
+// SDK's SRAM0_BASE-SRAM3_BASE).  Measured on a Pico (hwfacts/memory_map.json,
+// "sram"): tags written there read back through the striped window by that
+// rule; 0x21040000 (past SRAM3) faults.  SRAM4 and SRAM5 (0x20040000,
+// 0x20041000) are not striped and have no second view.  picosim keeps one
+// copy of SRAM, in striped order, and maps the non-striped view onto it.
+static const uint32_t SRAM_NS_BASE = 0x21000000u, SRAM_NS_SIZE = 0x40000u;
+
+enum MemKind { MK_IO = 0, MK_ROM = 1, MK_FLASH = 2, MK_SRAM = 3, MK_SRAM_NS = 4 };
 
 static int mem_kind(uint32_t addr) {
     if (addr - ROM_BASE < ROM_SIZE) return MK_ROM;
     if (addr - FLASH_BASE < FLASH_SIZE) return MK_FLASH;
     if (addr - SRAM_BASE < SRAM_SIZE) return MK_SRAM;
+    if (addr - SRAM_NS_BASE < SRAM_NS_SIZE) return MK_SRAM_NS;
     return MK_IO;
 }
+
+// Where a byte of the non-striped view is in the striped SRAM: bank b's
+// word w (0x21000000 + b * 0x10000 + w * 4) is striped word w * 4 + b.
+static inline uint32_t ns_sram_offset(uint32_t addr) {
+    uint32_t o = addr - SRAM_NS_BASE;
+    return ((o & 0xFFFCu) << 2) | ((o >> 14) & 0xCu) | (o & 3u);
+}
+
+// Exceptions that stop the program, by what the stop means (picosim/cpu.py
+// stop_reason): HardwareFault, where the Pico would take a HardFault too;
+// TeachingStop, where the Pico would go on but picosim stops to show the
+// mistake (a store into ROM or flash).  Python sees both as RuntimeError.
+struct HardwareFault : std::runtime_error { using std::runtime_error::runtime_error; };
+struct TeachingStop  : std::runtime_error { using std::runtime_error::runtime_error; };
 
 // ── performance profiling ────────────────────────────────────────────────────
 // Data accesses (not instruction fetches) are classified by where they go on
@@ -139,14 +174,154 @@ static inline int32_t sign_extend(uint32_t v, int bits) {
     return (v & sign) ? (int32_t)(v | (~0u << bits)) : (int32_t)v;
 }
 
+// ── Bus ──────────────────────────────────────────────────────────────────────
+// What the RP2040's two cores share: ROM, flash, SRAM and every other address
+// (the peripherals, through Python callbacks).  Bus contention is not
+// modelled yet (Stage 5, T5).
+
+class CPUCore;
+
+struct Bus {
+    // The cores on this bus (each core sets its own slot): a WFE
+    // may sleep while the other core runs, since its SEV can wake it.
+    CPUCore* core_ptr[2] = {nullptr, nullptr};
+    uint8_t  rom[ROM_SIZE];      // the OS (read-only to the program)
+    uint8_t  sram[SRAM_SIZE];    // data and the stack
+    std::vector<uint8_t> flash;  // the program, as loaded; the rest of flash reads FLASH_ERASED
+    // peripheral_read(addr, nbytes) -> int
+    std::function<uint32_t(uint32_t, int)> peripheral_read;
+    // peripheral_write(addr, val, nbytes) -> None
+    std::function<void(uint32_t, uint32_t, int)> peripheral_write;
+    // The core whose access is going on: set before each peripheral
+    // callback, so a per-core register (SIO CPUID, the FIFOs) can answer.
+    int active_core = 0;
+    // Interrupt request lines IRQ0-31 from the peripherals (level, 1 =
+    // asserted), one word per core: most lines reach both cores' NVICs, but
+    // IO_IRQ_BANK0 (IRQ 13) comes from each core's own PROCn_INTS and
+    // SIO_IRQ_PROCn reaches core n only.  The peripherals in Python set them
+    // (set_core_irq_lines); each core latches a line that is high into its
+    // NVIC's pending bits.
+    uint32_t irq_lines_c[2] = {0, 0};
+    // lines_cb(core) -> that core's lines at its own time (bus.active_core
+    // is set to it first).  With two cores one can move a peripheral's time
+    // past the other's; a core that sees a new line asks again at its time,
+    // so it does not take an interrupt before the line rose (review 12-06).
+    std::function<uint32_t(int)> lines_cb;
+    // Time events of the peripherals (a TIMER alarm): event_cb(now) is
+    // called at the first instruction boundary at or after next_event (RP2040
+    // cycles, CPUCore::m0_cycles) and returns the next one (UINT64_MAX: none).
+    // It brings the peripherals up to date and sets irq_lines.
+    std::function<uint64_t(uint64_t)> event_cb;
+    uint64_t next_event = UINT64_MAX;
+    // SEV signals every core (ARMv6-M): each SEV counts here, and a core whose
+    // sev_seen is older sets its event register when it next looks (WFE, or
+    // asleep in WFE).  A FIFO write sends no event: measured, campaign I.
+    uint64_t sev_count = 0;
+    // Decision E4 for instructions with several data accesses (LDM/STM/PUSH/
+    // POP): before each access after the first, access_hook(core, cycle) lets
+    // the scheduler run the other core up to that cycle.  Only while
+    // `interleave` (both cores running); never nested (hook_busy).
+    std::function<void(int, uint64_t)> access_hook;
+    bool interleave = false;
+    bool hook_busy = false;
+    // Read-only look ahead (interrupt-timing-plan step 2b): irq_rise_cb(now)
+    // -> (the first cycle after now at which a peripheral IRQ line rises,
+    // the lines rising then).  Changes nothing in the peripherals.
+    std::function<std::pair<uint64_t, uint32_t>(uint64_t)> irq_rise_cb;
+
+    Bus() {
+        std::memset(rom, 0, sizeof(rom));
+        std::memset(sram, 0, sizeof(sram));
+    }
+
+    // One byte of ROM, flash or SRAM (0 for any other address: only an
+    // unaligned access by a non-strict core can run off the end of one).
+    uint8_t get(uint32_t a) const {
+        switch (mem_kind(a)) {
+        case MK_ROM:   return rom[a - ROM_BASE];
+        case MK_SRAM:  return sram[a - SRAM_BASE];
+        case MK_SRAM_NS: return sram[ns_sram_offset(a)];
+        case MK_FLASH: { uint32_t o = a - FLASH_BASE; return o < flash.size() ? flash[o] : FLASH_ERASED; }
+        default:       return 0;
+        }
+    }
+    // Store one byte (the loader and the debugger can write ROM and flash).
+    void set(uint32_t a, uint8_t v) {
+        switch (mem_kind(a)) {
+        case MK_ROM:  rom[a - ROM_BASE] = v; break;
+        case MK_SRAM: sram[a - SRAM_BASE] = v; break;
+        case MK_SRAM_NS: sram[ns_sram_offset(a)] = v; break;
+        case MK_FLASH: {
+            uint32_t o = a - FLASH_BASE;
+            if (o >= flash.size()) flash.resize(o + 1, FLASH_ERASED);
+            flash[o] = v;
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
+// ── exceptions (Stage 4) ─────────────────────────────────────────────────────
+// Exception numbers (ARMv6-M B1.5.2) and the RP2040's numbers for them,
+// measured on a Pico by Level 5's campaign D4 (hwfacts/exceptions.json).
+enum { EXC_NMI = 2, EXC_HARDFAULT = 3, EXC_SVCALL = 11, EXC_PENDSV = 14, EXC_SYSTICK = 15,
+       EXC_IRQ0 = 16, EXC_COUNT = 48 };
+static const int EXC_ENTRY_CYCLES  = 12;   // pending (and takeable) -> the handler's first instruction
+static const int EXC_RETURN_CYCLES = 13;   // from the start of BX LR (EXC_RETURN) to the next instruction, BX included
+static const int TAIL_CHAIN_CYCLES = 11;   // from the start of BX LR to the next handler's first instruction
+static const int SVC_CYCLES        = 1;    // SVC itself: SVC + entry = 13, as measured
+static const int SYSTICK_PEND_DELAY = 3;   // count reaching 0 -> takeable (measured: 15 to the handler = 3 + 12)
+static const int STORE_PEND_DELAY  = 2;    // a store that pends (ICSR, ISPR, a peripheral) -> takeable 2 cycles after it ends
+static const int CPSIE_DELAY       = 1;    // CPSIE i / MSR PRIMASK lowering the mask -> seen 1 cycle after it ends
+static const uint32_t CLK_PER_US   = 125;  // clk_sys 125 MHz; the 1 us reference tick (TIMER, SysTick CLKSOURCE 0): measured 125.001
+static const uint32_t CPUID_VALUE  = 0x410CC601u;
+static const uint64_t NEVER = UINT64_MAX;
+
+// The System Control Space registers picosim has (0xE000E000-0xE000EFFF,
+// one set per core); any other address there goes to the Python side
+// (which stops: not simulated).
+static inline bool is_scs(uint32_t a) { return (a >> 12) == 0xE000Eu; }
+
+static const char* exc_name(int n) {
+    switch (n) {
+    case EXC_NMI: return "NMI"; case EXC_HARDFAULT: return "HardFault"; case EXC_SVCALL: return "SVCall";
+    case EXC_PENDSV: return "PendSV"; case EXC_SYSTICK: return "SysTick";
+    default: return n >= EXC_IRQ0 ? "IRQ" : "reserved";
+    }
+}
+// The RP2040's interrupt sources (datasheet 2.3.2, Table 80).
+static const char* IRQ_NAMES[26] = {
+    "TIMER_IRQ_0", "TIMER_IRQ_1", "TIMER_IRQ_2", "TIMER_IRQ_3", "PWM_IRQ_WRAP", "USBCTRL_IRQ",
+    "XIP_IRQ", "PIO0_IRQ_0", "PIO0_IRQ_1", "PIO1_IRQ_0", "PIO1_IRQ_1", "DMA_IRQ_0", "DMA_IRQ_1",
+    "IO_IRQ_BANK0", "IO_IRQ_QSPI", "SIO_IRQ_PROC0", "SIO_IRQ_PROC1", "CLOCKS_IRQ", "SPI0_IRQ",
+    "SPI1_IRQ", "UART0_IRQ", "UART1_IRQ", "ADC_IRQ_FIFO", "I2C0_IRQ", "I2C1_IRQ", "RTC_IRQ"};
+static std::string exc_label(int n) {
+    if (n < EXC_IRQ0) return std::string(exc_name(n));
+    int irq = n - EXC_IRQ0;
+    return "IRQ " + std::to_string(irq) + (irq < 26 ? std::string(" (") + IRQ_NAMES[irq] + ")" : std::string(""));
+}
+// The Pico SDK's name for an exception's handler (crt0.S).
+static std::string isr_name(int n) {
+    switch (n) {
+    case EXC_NMI: return "isr_nmi"; case EXC_HARDFAULT: return "isr_hardfault";
+    case EXC_SVCALL: return "isr_svcall"; case EXC_PENDSV: return "isr_pendsv"; case EXC_SYSTICK: return "isr_systick";
+    default: return n >= EXC_IRQ0 ? "isr_irq" + std::to_string(n - EXC_IRQ0) : "isr_invalid";
+    }
+}
+
 // ── CPUCore ──────────────────────────────────────────────────────────────────
 
 class CPUCore {
 public:
     // ── state ────────────────────────────────────────────────────────────────
-    uint8_t  rom[ROM_SIZE];      // the OS (read-only to the program)
-    uint8_t  sram[SRAM_SIZE];    // data and the stack
-    std::vector<uint8_t> flash;  // the program, as loaded; the rest of flash reads FLASH_ERASED
+    // The memory this core sees.  bus_ref keeps it alive; bus is the same
+    // pointer, kept raw for the memory hot path.
+    std::shared_ptr<Bus> bus_ref;
+    Bus*     bus;
+    int      core_id = 0;    // 0 or 1 (SIO CPUID)
+    // Parked: asleep as core 1 is after reset (step and run do nothing).
+    bool     parked = false;
     uint32_t regs[16];       // R0–R15 (R13=SP, R14=LR, R15=PC)
     int N, Z, C, V;          // APSR flags
     bool     halted;
@@ -164,7 +339,57 @@ public:
     bool     rom_store_stop = true;
     uint64_t rom_stores_dropped = 0;
     // System registers that live outside the datapath (MRS / MSR / CPS).
-    uint32_t PRIMASK = 0, CONTROL = 0, PSP = 0;
+    // R13 (regs[13]) is always the stack pointer in use; the other one is
+    // kept in sp_other: PSP while MSP is in use, MSP while PSP is (Thread
+    // mode with CONTROL.SPSEL = 1).  Handler mode always uses MSP.
+    uint32_t PRIMASK = 0, CONTROL = 0, sp_other = 0;
+    uint32_t IPSR = 0;            // the exception being handled (0: Thread mode)
+
+    // ── exceptions: the NVIC, SCB and SysTick of this core ──────────────────
+    // Each RP2040 core has its own (datasheet 2.4); all IRQ lines go to both.
+    uint64_t exc_pending = 0, exc_active = 0;   // bit n = exception n
+    uint64_t pend_at[EXC_COUNT];                // when a pending exception becomes takeable (m0 time)
+    uint32_t VTOR = 0, SHPR2 = 0, SHPR3 = 0, SCR = 0, NVIC_ISER = 0, NVIC_IPR[8] = {0};
+    uint32_t MPU_CTRL = 0, MPU_RNR = 0, MPU_RBAR[8] = {0}, MPU_RASR[8] = {0};
+    // SysTick, kept lazily: syst_cvr is the count at tick syst_tick of its clock
+    uint32_t SYST_CSR = 0, SYST_RVR = 0, syst_cvr = 0;
+    uint64_t syst_tick = 0;
+    bool     syst_countflag = false;
+    // No new exception is taken before hold_until (a store that pends one,
+    // or lowers PRIMASK, acts a little later: STORE_PEND_DELAY, CPSIE_DELAY).
+    // An instruction asks for a hold in hold_req; the boundary after it turns
+    // that into a time.  A DSB or ISB cancels it ("only a DSB/ISB guarantees
+    // it at once", D4).
+    uint64_t hold_until = 0;
+    int      hold_req = 0;
+    // The boundary check (exc_service) runs only when something may have
+    // changed: exc_dirty, a time reached (next_check), or a new IRQ line.
+    bool     exc_dirty = true;
+    uint64_t next_check = 0;
+    // SVCs from this address range are picosim's OS calls (putchar, getchar):
+    // they call svc_handler directly, as before Stage 4, because on a Pico
+    // these calls do not use SVC at all.  Any other SVC is a real SVCall
+    // exception.  The default (all addresses) keeps a lone core as it was.
+    uint32_t svc_host_lo = 0, svc_host_hi = 0xFFFFFFFFu;
+    bool     svc_exception = false;   // the instruction just run was an SVC taken as an exception
+    // The OS's default handler (os.s isr_unhandled, with bit 0 set): an
+    // exception whose vector is this one stops the program, naming the
+    // handler it lacks (the SDK's default handler stops at a breakpoint).
+    uint32_t unhandled_vector = 0;
+    // An exception return the instruction in progress started (BX or POP of
+    // an EXC_RETURN value in Handler mode): done when the instruction ends.
+    uint32_t exc_return_value = 0;
+    bool     exc_return_pending = false;
+    // Sleeping in WFI or WFE until something wakes the core.
+    bool     sleeping = false;
+    std::string sleep_why;
+    bool     event_reg = false;       // the WFE/SEV event register
+    uint64_t sev_seen = 0;            // the bus's sev_count when this core last looked
+    uint64_t exc_entries = 0;         // exceptions taken (each one a step)
+    uint64_t sleep_cycles = 0;        // RP2040 cycles spent asleep (counted in m0_cycles)
+    // The exception sequence in progress (step_cycle): its number, or 0
+    int      exc_seq = 0;
+    std::string last_exc;             // what the last exception step did, for the views
     // A BX/BLX/POP/LDM to an address with bit 0 clear: as on the RP2040
     // (Level 5, B4) the branch completes and the stop (the chip's INVSTATE
     // HardFault) comes when the target would run.  Dropped if the PC is
@@ -173,26 +398,28 @@ public:
     uint32_t    invstate_pc = 0;
     std::string invstate_msg;
 
-    // Python callbacks
-    // peripheral_read(addr, nbytes) -> int
-    std::function<uint32_t(uint32_t, int)> peripheral_read;
-    // peripheral_write(addr, val, nbytes) -> None
-    std::function<void(uint32_t, uint32_t, int)> peripheral_write;
-    // svc_handler(num, regs[0..15]) -> None  (modifies regs in-place via array)
+    // Python callback (the peripherals' callbacks are on the Bus)
+    // svc_handler(num) -> None  (reads and sets registers through the core)
     std::function<void(int)> svc_handler;
 
-    CPUCore() {
-        std::memset(rom, 0, sizeof(rom));
-        std::memset(sram, 0, sizeof(sram));
+    CPUCore() : CPUCore(std::make_shared<Bus>(), 0) {}
+
+    ~CPUCore() { if (bus && bus->core_ptr[core_id] == this) bus->core_ptr[core_id] = nullptr; }
+    CPUCore(std::shared_ptr<Bus> b, int id) : bus_ref(std::move(b)), core_id(id) {
+        if (!bus_ref) throw std::invalid_argument("CPUCore: no bus");
+        if (id != 0 && id != 1) throw std::invalid_argument("CPUCore: core_id must be 0 or 1");
+        bus = bus_ref.get();
+        bus->core_ptr[id] = this;                // the other core's WFE can see it (peer_running)
         std::memset(regs, 0, sizeof(regs));
         N = Z = C = V = 0;
         halted = false;
         steps = 0;
         trace = false;
         _insn_addr = 0;
+        for (auto& t : pend_at) t = 0;
     }
 
-    // ── datapath state (cycle-level model, Chapter 7 teaching datapath) ──────
+    // ── datapath state (cycle-level model of the teaching datapath) ──────
     uint32_t MAR = 0, MDR = 0, IR = 0, IR2 = 0, ALU_A = 0, ALU_B = 0, TMP = 0;
     uint64_t cycles = 0;
     std::vector<MemWrite>* mem_log = nullptr;
@@ -276,10 +503,13 @@ public:
         cur_rec.hw2 = wide ? hw2 : 0;
         cur_rec.branched = regs[15] != _insn_addr + (wide ? 4u : 2u);
         if (m0_ready) {
-            m0_last = m0_insn_cycles(hw1, hw2, wide);
+            m0_last = svc_exception ? SVC_CYCLES : m0_insn_cycles(hw1, hw2, wide);
+            if (m0_last >= 0) m0_last += exc_extra;      // an exception return / tail-chain (measured)
             if (m0_last < 0) m0_untimed++;
             else m0_cycles += (uint64_t)m0_last;
         }
+        svc_exception = false;
+        exc_extra = 0;
         recent[recent_n % RECENT] = cur_rec;
         recent_n++;
         uint32_t slot = code_slot(_insn_addr);
@@ -368,37 +598,47 @@ public:
 
     bool is_peripheral(uint32_t addr) const { return mem_kind(addr) == MK_IO; }
 
-    // One byte of ROM, flash or SRAM (0 for any other address: only an
-    // unaligned access by a non-strict core can run off the end of one).
-    uint8_t mem_get(uint32_t a) const {
-        switch (mem_kind(a)) {
-        case MK_ROM:   return rom[a - ROM_BASE];
-        case MK_SRAM:  return sram[a - SRAM_BASE];
-        case MK_FLASH: { uint32_t o = a - FLASH_BASE; return o < flash.size() ? flash[o] : FLASH_ERASED; }
-        default:       return 0;
+    // One byte of ROM, flash or SRAM, through the bus (Bus::get / Bus::set).
+    uint8_t mem_get(uint32_t a) const { return bus->get(a); }
+    void mem_set(uint32_t a, uint8_t v) { bus->set(a, v); }
+
+    // The peripherals, through the bus's callbacks (0 / dropped with none).
+    // The System Control Space (SysTick, NVIC, SCB) is this core's own, in C++.
+    uint32_t periph_read(uint32_t addr, int n) {
+        if (is_scs(addr)) {
+            uint32_t v;
+            if (scs_read(addr & ~3u, v)) return (v >> (8 * (addr & 3))) & (n == 4 ? 0xFFFFFFFFu : (1u << (8 * n)) - 1);
         }
+        bus->active_core = core_id;
+        return bus->peripheral_read ? bus->peripheral_read(addr, n) : 0;
     }
-    // Store one byte (the loader and the debugger can write ROM and flash).
-    void mem_set(uint32_t a, uint8_t v) {
-        switch (mem_kind(a)) {
-        case MK_ROM:  rom[a - ROM_BASE] = v; break;
-        case MK_SRAM: sram[a - SRAM_BASE] = v; break;
-        case MK_FLASH: {
-            uint32_t o = a - FLASH_BASE;
-            if (o >= flash.size()) flash.resize(o + 1, FLASH_ERASED);
-            flash[o] = v;
-            break;
+    void periph_write(uint32_t addr, uint32_t val, int n) {
+        if (is_scs(addr)) {
+            uint32_t a = addr & ~3u, old = 0;
+            if (n == 4 ? scs_known(a) : scs_peek(a, old)) {
+                if (n != 4) {          // a byte or halfword store: merge it into the word
+                    uint32_t sh = 8 * (addr & 3), m = ((n == 2 ? 0xFFFFu : 0xFFu) << sh);
+                    val = (old & ~m) | ((val << sh) & m);
+                }
+                scs_write(a, val);
+                return;
+            }
         }
-        default: break;
+        bus->active_core = core_id;
+        uint32_t lines = bus->irq_lines_c[core_id];
+        if (bus->peripheral_write) bus->peripheral_write(addr, val, n);
+        if (bus->irq_lines_c[core_id] != lines && count_data) {   // the store raised (or dropped) an IRQ line
+            hold_req = std::max(hold_req, STORE_PEND_DELAY);
+            exc_dirty = true;
         }
     }
 
-    // [addr, addr + n) lies inside one of ROM, flash or SRAM.
+    // [addr, addr + n) lies inside one of ROM, flash, SRAM or SRAM's non-striped view.
     static bool in_one_memory(uint32_t addr, uint64_t n) {
         int k = mem_kind(addr);
         if (k == MK_IO || !n) return k != MK_IO;
-        uint64_t base = k == MK_ROM ? ROM_BASE : k == MK_FLASH ? FLASH_BASE : SRAM_BASE;
-        uint64_t size = k == MK_ROM ? ROM_SIZE : k == MK_FLASH ? FLASH_SIZE : SRAM_SIZE;
+        uint64_t base = k == MK_ROM ? ROM_BASE : k == MK_FLASH ? FLASH_BASE : k == MK_SRAM ? SRAM_BASE : SRAM_NS_BASE;
+        uint64_t size = k == MK_ROM ? ROM_SIZE : k == MK_FLASH ? FLASH_SIZE : k == MK_SRAM ? SRAM_SIZE : SRAM_NS_SIZE;
         return (uint64_t)addr + n <= base + size;
     }
 
@@ -427,7 +667,7 @@ public:
               "the store, so the value would silently not change"
             : "flash (0x10000000 and up), where the program's code and constants are. A store "
               "cannot write the Pico's flash, so the value would not be kept";
-        throw std::runtime_error(
+        throw TeachingStop(
             "Write to read-only memory: the instruction at " + hexs(_insn_addr) + " stores to " +
             hex32(addr) + ", in " + where + ". Put variables the program changes in .data "
             "(or .bss), which picosim places in SRAM at 0x20000000, as the Pico SDK does.");
@@ -438,7 +678,7 @@ public:
     void check_align(uint32_t addr, int width, bool write) const {
         if (!strict || !count_data || !(addr & (uint32_t)(width - 1))) return;
         const char* what = width == 4 ? "word (4 bytes)" : "halfword (2 bytes)";
-        throw std::runtime_error(
+        throw HardwareFault(
             "Unaligned access by the instruction at " + hexs(_insn_addr) + ": it " +
             (write ? "stores a " : "loads a ") + what + (write ? " to " : " from ") + hexs(addr) +
             ", which is not a multiple of " + std::to_string(width) + ". The Cortex-M0+ only does "
@@ -448,30 +688,21 @@ public:
 
     uint8_t  read8 (uint32_t addr) {
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return (uint8_t)peripheral_read(addr, 1);
-            return 0;
-        }
+        if (is_peripheral(addr)) return (uint8_t)periph_read(addr, 1);
         return mem_get(addr);
     }
 
     uint16_t read16(uint32_t addr) {
         check_align(addr, 2, false);
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return (uint16_t)peripheral_read(addr, 2);
-            return 0;
-        }
+        if (is_peripheral(addr)) return (uint16_t)periph_read(addr, 2);
         return (uint16_t)ram_get(addr, 2);
     }
 
     uint32_t read32(uint32_t addr) {
         check_align(addr, 4, false);
         note_access(addr, false);
-        if (is_peripheral(addr)) {
-            if (peripheral_read) return peripheral_read(addr, 4);
-            return 0;
-        }
+        if (is_peripheral(addr)) return periph_read(addr, 4);
         return ram_get(addr, 4);
     }
 
@@ -489,28 +720,19 @@ public:
 
     void write8 (uint32_t addr, uint32_t val) {
         if (log_write(addr, 1, val & 0xFF)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val & 0xFF, 1);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val & 0xFF, 1); return; }
         mem_set(addr, (uint8_t)(val & 0xFF));
     }
 
     void write16(uint32_t addr, uint32_t val) {
         if (log_write(addr, 2, val & 0xFFFF)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val & 0xFFFF, 2);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val & 0xFFFF, 2); return; }
         ram_put(addr, 2, val & 0xFFFF);
     }
 
     void write32(uint32_t addr, uint32_t val) {
         if (log_write(addr, 4, val)) return;
-        if (is_peripheral(addr)) {
-            if (peripheral_write) peripheral_write(addr, val, 4);
-            return;
-        }
+        if (is_peripheral(addr)) { periph_write(addr, val, 4); return; }
         ram_put(addr, 4, val);
     }
 
@@ -519,17 +741,30 @@ public:
     // Measured on the RP2040 (Level 5, B4): the branch completes (PC = the
     // target, LR set for BLX) and the HardFault (INVSTATE) is taken at the
     // target, so picosim stops there, naming the branch that went there.
-    void bx_write_pc(uint32_t target, const std::string& how) {
+    // can_return: a BX or POP, which in Handler mode returns from the
+    // exception when the value is an EXC_RETURN (0xFxxxxxxx).
+    // `popped`: the target came off the stack (POP {..., PC}).  A return
+    // address saved by push {..., lr} always has bit 0 set (BL and BLX set
+    // it), so an even value there almost always means the pop took back a
+    // different word than the push saved: push and pop don't match.
+    void bx_write_pc(uint32_t target, const std::string& how, bool can_return = false, bool popped = false) {
+        if (can_return && IPSR && (target >> 28) == 0xFu) { start_exc_return(target); return; }
         regs[15] = target & 0xFFFFFFFEu;
         if (strict && !(target & 1)) {
             invstate_pending = true;
             invstate_pc = regs[15];
-            invstate_msg =
-                how + " at " + hexs(_insn_addr) + " jumped to " + hexs(target) +
+            std::string head = how + " at " + hexs(_insn_addr) + " jumped to " + hexs(target) +
                 " with bit 0 clear. The Cortex-M0+ only runs Thumb code: like the Pico, picosim "
-                "made the jump and stops here, where the Pico takes a HardFault (INVSTATE). A code "
-                "address you jump to through a register needs bit 0 set: put .thumb_func (or "
-                ".type name, %function) before the label, so that ldr Rn, =name gives name + 1.";
+                "made the jump and stops here, where the Pico takes a HardFault (INVSTATE). ";
+            invstate_msg = popped
+                ? head + "The value came off the stack, but it is not a return address (those "
+                  "have bit 0 set), so most likely push and pop don't match: the pop takes back "
+                  "different registers than the push saved (for example push {r7, lr} but "
+                  "pop {pc}). List the same registers in both, with pc in the pop where the push "
+                  "has lr: push {r7, lr} ... pop {r7, pc}."
+                : head + "A code address you jump to through a register needs bit 0 set: put "
+                  ".thumb_func (or .type name, %function) before the label, so that "
+                  "ldr Rn, =name gives name + 1.";
         }
     }
 
@@ -547,15 +782,23 @@ public:
     void invstate_stop() {
         if (invstate_pending && regs[15] == invstate_pc) {
             _insn_addr = regs[15];
-            throw std::runtime_error(invstate_msg);
+            throw HardwareFault(invstate_msg);
         }
         invstate_pending = false;
     }
 
     std::string undefined_msg(uint32_t enc, bool wide) const {
         char b[16]; std::snprintf(b, sizeof b, wide ? "0x%08X" : "0x%04X", enc);
-        return std::string("Undefined instruction ") + b + " at " + hexs(_insn_addr) +
-               ": this is not a Cortex-M0+ (ARMv6-M) instruction, so the Pico would stop with a "
+        std::string head = std::string("Undefined instruction ") + b + " at " + hexs(_insn_addr);
+        // 0xFFFF in flash is erased flash: nothing was loaded there, so the
+        // program ran past its last instruction (a function with no return).
+        uint32_t first = wide ? enc >> 16 : enc;
+        if (first == 0xFFFF && mem_kind(_insn_addr) == MK_FLASH)
+            return head + ": this is empty (erased) flash, past the end of the program. main ran "
+                   "off its end (no pop {…, pc} / bx lr at the end?). A function has to end by "
+                   "returning: with pop {r7, pc} if it began with push {r7, lr}, or with bx lr. "
+                   "The Pico would stop here with a HardFault too.";
+        return head + ": this is not a Cortex-M0+ (ARMv6-M) instruction, so the Pico would stop with a "
                "HardFault. If it is data, keep it out of the path the program runs through.";
     }
 
@@ -676,11 +919,18 @@ public:
     // ── step ─────────────────────────────────────────────────────────────────
 
     void step() {
-        if (halted) return;
+        if (halted || parked) return;
         if (in_insn) {   // finish a partially clocked instruction
             while (in_insn && !halted) step_cycle();
             return;
         }
+        if (sleeping && !sleep_until_wake()) return;
+        if (exc_check_needed()) {
+            int n = exc_service();
+            if (n) { take_exception(n); return; }
+        }
+        if (abandon_near()) { if (int n = abandon_check()) { take_exception(n); return; } }
+        insn_t0 = m0_cycles; macc = 0;
         invstate_stop();
         steps++;
         _insn_addr = regs[15];
@@ -692,19 +942,68 @@ public:
             uint16_t hw2 = fetch16();
             IR2 = hw2;
             uint32_t word = ((uint32_t)hw1 << 16) | hw2;
-            if (strict && !is_v6m32(hw1, hw2)) { regs[15] = _insn_addr; throw std::runtime_error(undefined_msg(word, true)); }
+            if (strict && !is_v6m32(hw1, hw2)) { regs[15] = _insn_addr; throw HardwareFault(undefined_msg(word, true)); }
             cycles += insn_cycle_count(hw1, hw2);
             count_data = true;
-            try { exec32(_insn_addr, word); } catch (...) { count_data = false; regs[15] = _insn_addr; throw; }
+            try { exec32(_insn_addr, word); } catch (...) { on_fault(); throw; }
             count_data = false;
             finish_rec(hw1, hw2, true);
         } else {
             cycles += insn_cycle_count(hw1, 0);
             count_data = true;
-            try { exec16(_insn_addr, hw1); } catch (...) { count_data = false; regs[15] = _insn_addr; throw; }
+            try {
+                exec16(_insn_addr, hw1);
+                if (exc_return_pending) run_return_inline();
+            }
+            catch (...) { on_fault(); throw; }
             count_data = false;
             finish_rec(hw1, 0, false);
         }
+    }
+
+    // S9 (2026-12-03): a fault in step() ends where the cycle-by-cycle machine
+    // ends.  step() charged the whole instruction's datapath cycles up front
+    // (PUSH/POP now change SP only after every access worked); so put the count back and
+    // run the instruction again with step_cycle(), which stops at the cycle
+    // the fault happens in and raises the same fault (it does not return).
+    // Loads before the faulting access run twice: only an I/O read with a
+    // side effect inside a faulting LDM would show it.
+    // The fault path, out of step()'s way (it keeps the hot loop small): a
+    // fault (the core's, picosim's own stop, or a peripheral's Python error)
+    // is replayed by refault(); anything else (SystemExit, Ctrl+C, a fault
+    // inside an exception return) just leaves the instruction undone.
+    // The instruction's datapath cycles come from IR/IR2 (set before it ran),
+    // not a step() local: keeping one live across exec cost ~4 % run speed.
+    __attribute__((noinline, cold)) void on_fault() {
+        const uint32_t cc = is_32bit_thumb(IR) ? insn_cycle_count(IR, IR2) : insn_cycle_count(IR, 0);
+        bool replay = !exc_return_pending;
+        try { throw; }
+        catch (HardwareFault&) {}
+        catch (TeachingStop&) {}
+        catch (py::error_already_set& e) { replay = replay && replayable(e); }
+        catch (...) { replay = false; }
+        count_data = false;
+        exc_return_pending = false;
+        regs[15] = _insn_addr;
+        if (replay) refault(cc);                 // throws the replayed fault
+    }
+
+    [[noreturn]] void refault(uint32_t cc) {
+        count_data = false;
+        exc_return_pending = false;
+        regs[15] = _insn_addr;
+        cycles -= cc;
+        steps--;                                 // step_cycle() counts it again at its fetch
+        in_insn = false;
+        for (int guard = 0; guard < 64; ++guard) step_cycle();
+        throw HardwareFault("internal: the cycle-by-cycle replay of a faulting instruction did not fault");
+    }
+    // A Python error from a peripheral (picosim's SimulatorError: an address it
+    // does not simulate) is a fault; SystemExit (the program's exit) and
+    // KeyboardInterrupt (Ctrl+C) are not, and must not run twice.
+    static bool replayable(py::error_already_set& e) {
+        py::gil_scoped_acquire gil;             // run() releases the GIL around step()
+        return !e.matches(PyExc_SystemExit) && !e.matches(PyExc_KeyboardInterrupt);
     }
 
     void check_halt() {
@@ -716,11 +1015,33 @@ public:
     uint64_t run(int64_t max_steps = -1) {
         uint64_t count = 0;
         py::gil_scoped_release release;
-        while (!halted) {
+        while (!halted && !parked) {
             step();
             check_halt();
             count++;
+            if (sleeping && !sleep_until_wake()) break;   // asleep, and nothing in picosim will wake it
             if (max_steps >= 0 && (int64_t)count >= max_steps) break;
+        }
+        return count;
+    }
+
+    // The GUI's Run at full speed (review panel E2): like run(), but it
+    // stops (a) at an address in `stops` (breakpoints, a Step over's return
+    // address) once it has run at least one instruction, and (b) just before
+    // an SVC #3 (getchar), so the server decides whether a key is waiting.
+    // `stops` must be sorted.  Faults throw, as step() does.
+    uint64_t run_until(int64_t max_steps, const std::vector<uint32_t>& stops) {
+        uint64_t count = 0;
+        py::gil_scoped_release release;
+        while (!halted && !parked && (int64_t)count < max_steps) {
+            const uint32_t pc = regs[15];
+            if (count && std::binary_search(stops.begin(), stops.end(), pc)) break;
+            if (mem_kind(pc) != MK_IO && mem_kind(pc + 1) != MK_IO &&
+                (mem_get(pc) | (uint16_t)mem_get(pc + 1) << 8) == 0xDF03) break;
+            step();
+            check_halt();
+            count++;
+            if (sleeping && !sleep_until_wake()) break;   // asleep, and nothing in picosim will wake it
         }
         return count;
     }
@@ -867,10 +1188,10 @@ public:
             } else if (op == 2) { // MOV high reg
                 reg_write(rdn, reg_read(rm));
             } else {              // BX / BLX
-                if (rm == 15 && strict) throw std::runtime_error(bx_pc_msg(dn));
+                if (rm == 15 && strict) throw HardwareFault(bx_pc_msg(dn));
                 uint32_t target = reg_read(rm);
                 uint32_t ret = regs[15] | 1;   // BLX: pc already advanced
-                bx_write_pc(target, std::string(dn ? "BLX " : "BX ") + REGN[rm] + " (= " + hexs(target) + ")");
+                bx_write_pc(target, std::string(dn ? "BLX " : "BX ") + REGN[rm] + " (= " + hexs(target) + ")", !dn);
                 if (dn) set_lr(ret);
             }
             return;
@@ -994,7 +1315,7 @@ public:
                 uint32_t r = (((v >> 8) & 0xFF) | ((v & 0xFF) << 8));
                 reg_write(rd, u32((int32_t)(int16_t)(r & 0xFFFF)));
             } else {
-                throw std::runtime_error(undefined_msg(hw, false));
+                throw HardwareFault(undefined_msg(hw, false));
             }
             return;
         }
@@ -1007,11 +1328,14 @@ public:
                 write32(regs[13], regs[14]);
                 return;
             }
-            // push highest register first
-            if (lr_bit) { regs[13] -= 4; write32(regs[13], regs[14]); }
+            // push highest register first; SP changes only once every store
+            // worked (a faulting PUSH leaves SP as it was, as step_cycle(): S9)
+            uint32_t sp = regs[13];
+            if (lr_bit) { sp -= 4; multi_access(); write32(sp, regs[14]); }
             for (int i = 7; i >= 0; --i) {
-                if (rlist & (1 << i)) { regs[13] -= 4; write32(regs[13], regs[i]); }
+                if (rlist & (1 << i)) { sp -= 4; multi_access(); write32(sp, regs[i]); }
             }
+            regs[13] = sp;
             return;
         }
 
@@ -1019,13 +1343,18 @@ public:
         if (top8 == 0b10111101) {  // POP {rlist, PC}
             int pc_bit = (hw >> 8) & 1;
             int rlist  =  hw       & 0xFF;
+            uint32_t sp = regs[13];              // SP changes only once every load worked (S9)
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(regs[13])); regs[13] += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(sp)); sp += 4; }
             }
             if (pc_bit) {
-                uint32_t target = read32(regs[13]);
-                bx_write_pc(target, "POP {PC}");
+                multi_access();
+                uint32_t target = read32(sp);
+                regs[13] = sp;
+                bx_write_pc(target, "POP {PC}", true, true);
                 regs[13] += 4;
+            } else {
+                regs[13] = sp;
             }
             return;
         }
@@ -1035,9 +1364,11 @@ public:
                 bx_write_pc(read32(regs[13]), "POP {} (an empty register list, UNPREDICTABLE)");
                 return;
             }
+            uint32_t sp = regs[13];              // SP changes only once every load worked (S9)
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(regs[13])); regs[13] += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(sp)); sp += 4; }
             }
+            regs[13] = sp;
             return;
         }
 
@@ -1048,13 +1379,21 @@ public:
         }
 
         // ── Hints: NOP, YIELD, WFE, WFI, SEV ───────────────────────────────
-        // picosim has no interrupts or events, so WFI and WFE simply go on.
-        // BFxy with y != 0 is IT, which ARMv6-M does not have.
-        if (top8 == 0b10111111 && !(hw & 0xF)) return;
+        // WFI sleeps until an exception is pending; WFE until an event (or
+        // one), unless the event register is set; SEV sets it.  The other
+        // hints do nothing.  BFxy with y != 0 is IT, which ARMv6-M does not have.
+        if (top8 == 0b10111111 && !(hw & 0xF)) {
+            int op = (hw >> 4) & 0xF;
+            if (op == 2) do_wait(true);
+            else if (op == 3) do_wait(false);
+            else if (op == 4) { event_reg = true; sev_seen = ++bus->sev_count; }   // SEV: every core
+            return;
+        }
 
-        // ── CPSIE i / CPSID i: PRIMASK (no interrupts are simulated) ───────
+        // ── CPSIE i / CPSID i: PRIMASK ─────────────────────────────────────
         // The RP2040 ignores bits 3:0 (should be 0010): 0xB660-0xB67F all act (B1).
-        if ((hw & 0xFFE0) == 0xB660) { PRIMASK = (hw >> 4) & 1; return; }
+        // Clearing it lets a pending exception in one cycle later (measured).
+        if ((hw & 0xFFE0) == 0xB660) { set_primask((hw >> 4) & 1); return; }
 
         // ── STM / LDM ─────────────────────────────────────────────────────
         if (top5 == 0b11000) {   // STMIA
@@ -1067,7 +1406,7 @@ public:
             }
             uint32_t addr2 = regs[rn];
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { write32(addr2, regs[i]); addr2 += 4; }
+                if (rlist & (1 << i)) { multi_access(); write32(addr2, regs[i]); addr2 += 4; }
             }
             regs[rn] = addr2;
             return;
@@ -1081,7 +1420,7 @@ public:
             }
             uint32_t addr2 = regs[rn];
             for (int i = 0; i < 8; ++i) {
-                if (rlist & (1 << i)) { reg_write(i, read32(addr2)); addr2 += 4; }
+                if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(addr2)); addr2 += 4; }
             }
             if (!(rlist & (1 << rn))) regs[rn] = addr2;  // writeback if Rn not in list
             return;
@@ -1091,7 +1430,7 @@ public:
         if (top4 == 0b1101) {
             int cond = (hw >> 8) & 0xF;
             if (cond == 0xF) { exec_svc(hw & 0xFF); return; }
-            if (cond == 0xE) throw std::runtime_error(undefined_msg(hw, false));
+            if (cond == 0xE) throw HardwareFault(undefined_msg(hw, false));
             int32_t offset = sign_extend(hw & 0xFF, 8) * 2;
             if (check_cond(cond)) {
                 cur_rec.cond_taken = true;
@@ -1108,7 +1447,7 @@ public:
         }
 
         (void)addr;
-        throw std::runtime_error(undefined_msg(hw, false));
+        throw HardwareFault(undefined_msg(hw, false));
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -1173,12 +1512,12 @@ public:
             uint32_t addr2 = regs[rn];
             if (!l) {   // STM
                 for (int i = 0; i < 16; ++i) {
-                    if (rlist & (1 << i)) { write32(addr2, regs[i]); addr2 += 4; }
+                    if (rlist & (1 << i)) { multi_access(); write32(addr2, regs[i]); addr2 += 4; }
                 }
                 if (w) regs[rn] = addr2;
             } else {    // LDM
                 for (int i = 0; i < 16; ++i) {
-                    if (rlist & (1 << i)) { reg_write(i, read32(addr2)); addr2 += 4; }
+                    if (rlist & (1 << i)) { multi_access(); reg_write(i, read32(addr2)); addr2 += 4; }
                 }
                 if (w && !(rlist & (1 << rn))) regs[rn] = addr2;
             }
@@ -1314,7 +1653,7 @@ public:
         }
 
         (void)addr;
-        throw std::runtime_error(undefined_msg(word, true));
+        throw HardwareFault(undefined_msg(word, true));
     }
 
     // ── system instructions (ARMv6-M's other 32-bit encodings) ─────────────
@@ -1378,27 +1717,43 @@ public:
         regs[rd] = v;
     }
 
-    // MRS: picosim runs in Thread mode (IPSR = 0); the EPSR T bit reads as 0.
+    // MRS: the xPSR group gives the flags unless bit 2 of SYSm is set, and
+    // IPSR when bit 0 is (the EPSR T bit reads as 0).  MSP and PSP are the
+    // two stack pointers whichever is in use; CONTROL.SPSEL reads 0 in
+    // Handler mode.
     uint32_t sysreg_read(int sysm) const {
+        if (sysm & 0xE0) return 0;
+        if (((sysm >> 3) & 3) == 0)
+            return ((sysm & 4) ? 0u : ((uint32_t)N << 31 | (uint32_t)Z << 30 | (uint32_t)C << 29 | (uint32_t)V << 28)) |
+                   ((sysm & 1) ? IPSR : 0u);
         sysm = sysm_alias(sysm);
-        if (sysm < 0) return 0;
-        if (sysm < 8) return (sysm & 4) ? 0u : ((uint32_t)N << 31 | (uint32_t)Z << 30 | (uint32_t)C << 29 | (uint32_t)V << 28);
-        if (sysm == 8) return regs[13];
-        if (sysm == 9) return PSP;
+        if (sysm == 8) return get_msp();
+        if (sysm == 9) return get_psp();
         if (sysm == 16) return PRIMASK & 1;
         if (sysm == 20) return CONTROL & 3;
         return 0;
     }
 
+    // MSR: CONTROL.SPSEL can only change in Thread mode (Handler mode
+    // ignores it); lowering PRIMASK lets a pending exception in a cycle later.
     void sysreg_write(int sysm, uint32_t v) {
         sysm = sysm_alias(sysm);
         if (sysm < 0) return;
         if (sysm < 8) {
             if (!(sysm & 4)) { N = v >> 31 & 1; Z = v >> 30 & 1; C = v >> 29 & 1; V = v >> 28 & 1; }
-        } else if (sysm == 8) regs[13] = v & ~3u;
-        else if (sysm == 9) PSP = v & ~3u;
-        else if (sysm == 16) PRIMASK = v & 1;
-        else if (sysm == 20) CONTROL = v & 3;
+        } else if (sysm == 8) set_msp(v);
+        else if (sysm == 9) set_psp(v);
+        else if (sysm == 16) set_primask(v & 1);
+        else if (sysm == 20) {
+            if (IPSR) CONTROL = (CONTROL & 2) | (v & 1);
+            else set_control(v & 3);
+        }
+    }
+
+    void set_primask(uint32_t v) {
+        if ((PRIMASK & 1) && !(v & 1) && count_data) hold_req = std::max(hold_req, CPSIE_DELAY);
+        PRIMASK = v & 1;
+        exc_dirty = true;
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -1407,7 +1762,7 @@ public:
     //  Every instruction is a sequence of clocked FSM states.  All instructions
     //  share FETCH_ADDR → FETCH_MEMORY → FETCH_IR (plus FETCH2_* for 32-bit
     //  encodings), then DECODE appends the instruction-specific states.  The
-    //  sequences follow Chapter 7 of the course text; see docs/cycles.md.
+    //  sequences are picosim's teaching datapath; see docs/cycles.md.
     // ═════════════════════════════════════════════════════════════════════════
 
     enum Kind { K_ALU, K_ADR, K_LOAD, K_STORE, K_B, K_BCOND, K_BX, K_BLX,
@@ -1540,8 +1895,11 @@ public:
 
     // ── operand description for operate instructions ────────────────────────
 
+    // op is the ALUK value.  The datapath's ALUK names the ALU function, not
+    // the instruction: CMP is ALUK=SUB, CMN ADD and TST AND, with no LD.REG.
+    // mn is the instruction's own name, for the text.
     struct AluInfo {
-        std::string op;
+        std::string op, mn;
         int rd = -1, ra = -1, rb = -1;   // -1 = unused
         bool has_imm = false; uint32_t imm = 0;
         bool writes = true, flags = true;
@@ -1592,7 +1950,28 @@ public:
             a.op = "ADD"; a.rd = (hw >> 8) & 7; a.ra = 15; a.has_imm = true;
             a.imm = (uint32_t)(hw & 0xFF) << 2; a.flags = false;
         }
+        return aluk_of(a);
+    }
+
+    // The instruction's name stays in mn; op becomes the ALU function.
+    static AluInfo aluk_of(AluInfo a) {
+        a.mn = a.op;
+        if (a.op == "CMP") a.op = "SUB";
+        else if (a.op == "CMN") a.op = "ADD";
+        else if (a.op == "TST") a.op = "AND";
         return a;
+    }
+
+    // The flags an operation writes (LD.CC): add and subtract all four,
+    // shifts N Z C (C is unchanged by a shift of 0), the rest N and Z.
+    static std::string flags_written(const AluInfo& a, uint32_t shift_b) {
+        const std::string& k = a.op;
+        if (k == "ADD" || k == "SUB" || k == "ADC" || k == "SBC" || k == "NEG") return "NZCV";
+        if (k == "LSL" || k == "LSR" || k == "ASR" || k == "ROR") {
+            uint32_t amount = a.has_imm ? a.imm : (shift_b & 0xFF);
+            return amount ? "NZC" : "NZ";
+        }
+        return "NZ";
     }
 
     AluInfo alu_info32(uint32_t word) const {
@@ -1618,7 +1997,7 @@ public:
             else if (op4 == 0xC) { a.op = "MOVT"; a.ra = rd; a.imm = imm16; }
             else a.op = (op4 == 0x6 || op4 == 0xA) ? "SUB" : "ADD";
         }
-        return a;
+        return aluk_of(a);
     }
 
     // ── memory-access decode ─────────────────────────────────────────────────
@@ -1685,7 +2064,7 @@ public:
             begin_rec();
             MAR = regs[15];
             regs[15] += 2;
-            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=PC+2", "LD.PC"};
+            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=INC", "LD.PC"};
             ci.has_bus = true; ci.bus = MAR;
             ci.desc = "MAR <- PC (" + hex32(MAR) + "); PC <- PC + 2 = " + hex32(regs[15]);
         });
@@ -1715,7 +2094,7 @@ public:
         add("FETCH2_ADDR", "FETCH", [this](CycleInfo& ci) {
             MAR = regs[15];
             regs[15] += 2;
-            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=PC+2", "LD.PC"};
+            ci.signals = {"GatePC", "LD.MAR", "PCINC=+2", "PCMUX=INC", "LD.PC"};
             ci.has_bus = true; ci.bus = MAR;
             ci.desc = "MAR <- PC (" + hex32(MAR) + "); PC <- PC + 2 = " + hex32(regs[15]);
         });
@@ -1742,7 +2121,7 @@ public:
         bool wide = is_32bit_thumb((uint16_t)IR);
         uint32_t word = (IR << 16) | IR2;
         if (wide && strict && !is_v6m32((uint16_t)IR, (uint16_t)IR2))
-            throw std::runtime_error(undefined_msg(word, true));
+            throw HardwareFault(undefined_msg(word, true));
         Plan p = wide ? classify32(word) : classify16((uint16_t)IR);
         switch (p.kind) {
         case K_NOP:   build_nop(ci, wide, word); break;
@@ -1761,12 +2140,16 @@ public:
                       build_multi(ci, p, wide); break;
         case K_SVC: {
             int num = IR & 0xFF;
-            ci.desc = "Decode: SVC #" + std::to_string(num) + " -> exception entry";
-            add("SVC_CALL", "EXECUTE", [this, num](CycleInfo& c) {
-                c.signals = {"GateVEC", "EXCEPTION"};
-                c.has_bus = true; c.bus = 0x2C;   // SVCall is exception 11: vector at 11 x 4
-                c.desc = "Exception entry (simplified): GateVEC drives the SVCall vector address 0x0000002C; "
-                         "picosim then performs supervisor call #" + std::to_string(num) + " directly";
+            bool host = _insn_addr >= svc_host_lo && _insn_addr <= svc_host_hi;
+            ci.desc = "Decode: SVC #" + std::to_string(num) + (host ? " -> picosim's OS call" : " -> SVCall exception");
+            add("SVC_CALL", "EXECUTE", [this, num, host](CycleInfo& c) {
+                c.signals = {"EXCEPTION"};
+                if (host)
+                    c.desc = "picosim's OS service #" + std::to_string(num) + " (putchar, getchar), done by the "
+                             "simulator at once. On a Pico these calls do not use SVC, so no exception is taken here.";
+                else
+                    c.desc = "SVCall (exception 11) becomes pending: it is taken right after this instruction "
+                             "(exception entry: stack the registers, read the vector at VTOR + 0x2C)";
                 exec_svc(num);
             });
             break;
@@ -1781,7 +2164,7 @@ public:
             break;
         case K_UDF:
         default:
-            throw std::runtime_error(undefined_msg(wide ? word : IR, wide));
+            throw HardwareFault(undefined_msg(wide ? word : IR, wide));
         }
         if ((int)uops.size() != insn_total)
             throw std::logic_error("cycle plan mismatch at " + hexs(_insn_addr));
@@ -1798,15 +2181,20 @@ public:
             exec32(_insn_addr, word);
         } else if ((IR & 0xFFE0) == 0xB660) {
             exec16(_insn_addr, (uint16_t)IR);
-            ci.desc = std::string("Decode: ") + (PRIMASK ? "CPSID i: PRIMASK <- 1 (interrupts off)" :
-                      "CPSIE i: PRIMASK <- 0 (interrupts on)") + "; picosim simulates no interrupts" +
+            ci.desc = std::string("Decode: ") + (PRIMASK ? "CPSID i: PRIMASK <- 1 (interrupts off: only NMI and HardFault can be taken)" :
+                      "CPSIE i: PRIMASK <- 0 (interrupts on: a pending one is taken a cycle after this)") +
                       ((IR & 0xFFEF) == 0xB662 ? "" :
                        " (an UNPREDICTABLE encoding: bits 3:0 should be 0010; the Pico ignores them)");
         } else {
             static const char* hn[] = {"NOP", "YIELD", "WFE", "WFI", "SEV"};
             int op = (IR >> 4) & 0xF;
-            ci.desc = std::string("Decode: ") + (op < 5 ? hn[op] : "hint") + "; nothing to do" +
-                      (op == 2 || op == 3 ? " (picosim has no interrupts or events to wait for)" : "");
+            bool had_event = event_reg;
+            exec16(_insn_addr, (uint16_t)IR);
+            ci.desc = std::string("Decode: ") + (op < 5 ? hn[op] : "hint") + "; " +
+                      (op == 3 ? "the core sleeps until an exception is pending (taken or, with PRIMASK set, not)" :
+                       op == 2 ? (had_event ? std::string("the event register was set: it is cleared and the core goes on")
+                                            : std::string("the core sleeps until an event or a pending exception")) :
+                       op == 4 ? "the event register is set (a later WFE goes straight on)" : "nothing to do");
         }
     }
 
@@ -1851,9 +2239,12 @@ public:
         if (a.ra >= 0) sel.push_back(std::string("SR1=") + REGN[a.ra]);
         if (a.rb >= 0) sel.push_back(std::string("SR2=") + REGN[a.rb]);
         if (a.has_imm) sel.push_back("SR2MUX=IMM");
+        else if (a.rb >= 0) sel.push_back("SR2MUX=REG");
         sel.push_back("ALUK=" + a.op);
         ci.signals = sel;
-        ci.desc = "Decode: operate " + a.op + (a.flags ? "S" : "") + "; select operands and ALU function";
+        ci.desc = "Decode: operate " + a.mn + (a.flags && a.writes ? "S" : "") +
+                  "; select operands and ALU function" +
+                  (a.mn != a.op ? " (ALUK=" + a.op + ", with no register write)" : "");
         add("FETCH_OPERANDS", "FETCH OPERANDS", [this, a](CycleInfo& c) {
             // ALU A is only loaded when the operation has a first operand
             // (MOV, MVN, NEG, SXTB… use B alone).
@@ -1862,6 +2253,7 @@ public:
             if (a.ra >= 0) c.signals.push_back(std::string("SR1=") + REGN[a.ra]);
             if (a.rb >= 0) c.signals.push_back(std::string("SR2=") + REGN[a.rb]);
             if (a.has_imm) c.signals.push_back("SR2MUX=IMM");
+            else if (a.rb >= 0) c.signals.push_back("SR2MUX=REG");
             if (a.ra >= 0) c.signals.push_back("LD.ALUA");
             c.signals.push_back("LD.ALUB");
             std::string d = "ALU inputs: ";
@@ -1874,8 +2266,9 @@ public:
         add("EXECUTE_COMMIT", "EXECUTE", [this, a, wide, word](CycleInfo& c) {
             uint32_t pc_before = regs[15];
             if (wide) exec32(_insn_addr, word); else exec16(_insn_addr, (uint16_t)IR);
+            uint32_t shift_b = ALU_B;   // a shift's amount (before the edge)
             c.signals = {"ALUK=" + a.op};
-            std::string d = "ALU computes " + a.op;
+            std::string d = "ALU computes " + a.op + (a.mn != a.op ? " (for " + a.mn + ")" : "");
             if (a.writes) {
                 c.signals.push_back("GateALU");
                 c.signals.push_back(std::string("DR=") + REGN[a.rd]);
@@ -1894,9 +2287,13 @@ public:
                 if (a.rd == 15 && regs[15] != pc_before) c.branch = 1;
             }
             if (a.flags) {
+                // name only the flags this operation writes (LD.CC
+                // captures the flags the instruction is defined to set)
                 c.signals.push_back("LD.CC");
-                d += "; flags NZCV <- " + std::to_string(N) + std::to_string(Z) +
-                     std::to_string(C) + std::to_string(V);
+                std::string fw = flags_written(a, shift_b), fv;
+                for (char f : fw) fv += std::to_string(f == 'N' ? N : f == 'Z' ? Z : f == 'C' ? C : V);
+                d += "; flags " + fw + " <- " + fv +
+                     (fw == "NZCV" ? "" : fw == "NZC" ? " (V unchanged)" : " (C and V unchanged)");
             }
             c.desc = d;
         });
@@ -1925,8 +2322,14 @@ public:
     void build_mem(CycleInfo& ci, MemInfo m) {
         std::string sz = m.width == 4 ? "word" : m.width == 2 ? "halfword" : "byte";
         std::string a1 = m.lit ? "Align(PC,4)" : m.rn == 13 ? "SP" : "SR1";
-        ci.signals = {std::string(m.load ? "DR=" : "SR=") + REGN[m.rt], "ADDR1MUX=" + a1,
-                      "ADDR2MUX=" + m.off_src, "SIZE=" + sz};
+        // as the datapath's DECODE: DR for a load, SR1 for the base register (SR2
+        // for an index register); a store's data register is read through
+        // SR1 later, in FETCH_OPERANDS
+        ci.signals = {};
+        if (m.load) ci.signals.push_back(std::string("DR=") + REGN[m.rt]);
+        if (!m.lit && m.rn >= 0 && m.rn != 13) ci.signals.push_back(std::string("SR1=") + REGN[m.rn]);
+        if (m.rm >= 0) ci.signals.push_back(std::string("SR2=") + REGN[m.rm]);
+        ci.signals.insert(ci.signals.end(), {"ADDR1MUX=" + a1, "ADDR2MUX=" + m.off_src, "SIZE=" + sz});
         ci.desc = std::string("Decode: ") + (m.load ? "load " : "store ") + sz +
                   "; select address inputs";
         add("EVALUATE_ADDRESS", "EVALUATE ADDRESS", [this, m, a1](CycleInfo& c) {
@@ -2003,16 +2406,19 @@ public:
                 c.desc = "Target = PC(" + hex32(_insn_addr + 4) + ") + " + std::to_string(off) +
                          " = " + hex32(target) + "; branch taken, PC <- target";
             } else {
+                // BranchTaken=0 selects the sequential PC and LD.PC still loads it.
+                // The incrementer adds 0 (PCINC=+0), so the PC reloads the value fetch gave it.
+                c.signals.insert(c.signals.end(), {"PCINC=+0", "PCMUX=INC", "LD.PC"});
                 c.desc = std::string("Condition ") + cn[c4] + " false (NZCV=" + std::to_string(N) +
                          std::to_string(Z) + std::to_string(C) + std::to_string(V) +
-                         "); branch not taken, PC stays " + hex32(regs[15]);
+                         "); branch not taken, PC <- PC + 0 = " + hex32(regs[15]);
             }
         });
     }
 
     void build_bx(CycleInfo& ci, bool link) {
         int rm = (IR >> 3) & 0xF;
-        if (rm == 15 && strict) throw std::runtime_error(bx_pc_msg(link));
+        if (rm == 15 && strict) throw HardwareFault(bx_pc_msg(link));
         ci.signals = {std::string("SR1=") + REGN[rm]};
         ci.desc = std::string("Decode: ") + (link ? "BLX" : "BX") + " " + REGN[rm] + "; indirect branch";
         add("FETCH_OPERANDS", "FETCH OPERANDS", [this, rm](CycleInfo& c) {
@@ -2030,7 +2436,7 @@ public:
             });
         }
         add("EXECUTE_PC", "EXECUTE", [this, link, rm](CycleInfo& c) {
-            bx_write_pc(TMP, std::string(link ? "BLX " : "BX ") + REGN[rm] + " (= " + hexs(TMP) + ")");
+            bx_write_pc(TMP, std::string(link ? "BLX " : "BX ") + REGN[rm] + " (= " + hexs(TMP) + ")", !link);
             c.signals = {"ALUK=PASS", "GateALU", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC"};
             c.has_bus = true; c.bus = TMP;
             c.branch = 1;
@@ -2090,20 +2496,23 @@ public:
                          down ? "ADDR2MUX=-4n" : "ADDR2MUX=0", "GateADDR", "LD.MAR",
                          std::string("SR1=") + REGN[rn]};
             c.has_bus = true; c.bus = MAR;
-            c.desc = "MAR <- " + src_desc(rn) + (down ? " - " + std::to_string(total) : "") +
-                     " = " + hex32(MAR);
+            // POP / LDM start at the base itself: "MAR <- SP = 0x...", once
+            c.desc = down ? "MAR <- " + src_desc(rn) + " - " + std::to_string(total) + " = " + hex32(MAR)
+                          : "MAR <- " + src_desc(rn);
         });
         for (int i = 0; i < 16; ++i) {
             if (!(list & (1u << i))) continue;
             if (load) {
                 add("FETCH_OPERANDS", "FETCH OPERANDS", [this](CycleInfo& c) {
+                    multi_access();
                     MDR = read32(MAR);
                     c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
                     c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR);
                 });
                 if (i == 15) {
-                    add("EXECUTE_PC", "EXECUTE", [this, pc_how](CycleInfo& c) {
-                        bx_write_pc(MDR, pc_how);
+                    bool can_ret = p.kind == K_POP && !empty;
+                    add("EXECUTE_PC", "EXECUTE", [this, pc_how, can_ret, empty](CycleInfo& c) {
+                        bx_write_pc(MDR, pc_how, can_ret, !empty);
                         MAR += 4;
                         c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "MAR+4"};
                         c.has_bus = true; c.bus = MDR; c.branch = 1;
@@ -2126,6 +2535,7 @@ public:
                     c.desc = "MDR <- " + std::string(REGN[i]) + " = " + hex32(MDR);
                 });
                 add("STORE_RESULT", "STORE RESULT", [this](CycleInfo& c) {
+                    multi_access();
                     write32(MAR, MDR);
                     c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
                     c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + "; MAR <- MAR + 4";
@@ -2153,7 +2563,23 @@ public:
     CycleInfo step_cycle() {
         CycleInfo ci;
         if (halted) { ci.state = "HALTED"; ci.phase = "HALTED"; ci.desc = "Processor is halted"; return ci; }
-        if (!in_insn) { invstate_stop(); begin_fetch(); }
+        if (parked) { ci.state = "PARKED"; ci.phase = "PARKED"; ci.desc = "Core is asleep until launched"; return ci; }
+        if (!in_insn) {
+            if (sleeping && !sleep_until_wake()) {
+                ci.state = "SLEEP"; ci.phase = "SLEEP";
+                ci.desc = "Asleep in " + sleep_why + ": nothing in the program will wake the core (an interrupt "
+                          "from outside could: a pin, a key)";
+                return ci;
+            }
+            if (exc_check_needed()) {
+                int n = exc_service();
+                if (n) begin_exception(n);
+            }
+            if (!in_insn) {
+                if (abandon_near()) { if (int n = abandon_check()) begin_exception(n); }
+            }
+            if (!in_insn) { insn_t0 = m0_cycles; macc = 0; invstate_stop(); begin_fetch(); }
+        }
 
         uint32_t r0[16]; std::memcpy(r0, regs, sizeof r0);
         int f0[4] = {N, Z, C, V};
@@ -2162,17 +2588,19 @@ public:
 
         std::string state = uops[upc].state, phase = uops[upc].phase;
         auto fn = uops[upc].fn;   // copy: DECODE may grow uops
-        ci.state = state; ci.phase = phase; ci.index = (int)upc;
+        ci.state = state; ci.phase = phase; ci.index = (int)upc; ci.exc = exc_seq;
         mem_log = &mlog;
         // instruction fetches are not data accesses
-        count_data = phase != "FETCH";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
+        count_data = phase != "FETCH" && phase != "EXCEPTION";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
         try {
             fn(ci);
+            if (add_after_return_check) add_after_check();
         } catch (...) {
             // a fault: the PC points back at the instruction that caused it
             // (as the address a real HardFault reports)
             mem_log = nullptr; count_data = false; fetching = false; in_insn = false; uops.clear();
             regs[15] = _insn_addr;
+            exc_seq = 0; add_after_return_check = false;
             throw;
         }
         count_data = false;
@@ -2199,27 +2627,912 @@ public:
         if (upc >= uops.size()) {
             in_insn = false;
             ci.last = true;
-            bool wide = is_32bit_thumb((uint16_t)IR);
-            finish_rec((uint16_t)IR, (uint16_t)IR2, wide);
+            if (exc_seq) finish_exception();
+            else {
+                bool wide = is_32bit_thumb((uint16_t)IR);
+                finish_rec((uint16_t)IR, (uint16_t)IR2, wide);
+            }
             check_halt();
         }
         return ci;
     }
 
     // Name of the state the next step_cycle() will execute.
-    std::string next_state() const {
+    std::string next_state() {
         if (halted) return "HALTED";
-        if (!in_insn) return "FETCH_ADDR";
+        if (parked) return "PARKED";
+        if (!in_insn) {
+            if (sleeping) return "SLEEP";
+            if (exc_check_needed() && exc_service()) { exc_dirty = true; return "EXCEPTION_CHECK"; }
+            return "FETCH_ADDR";
+        }
         return uops[upc].state;
     }
 
     // ── SVC ──────────────────────────────────────────────────────────────────
+    // An SVC in picosim's OS (putchar, getchar: svc_host_lo..hi) calls the
+    // host directly: on a Pico these calls do not use SVC at all.  Anywhere
+    // else it is the SVCall exception (11), taken at the end of the SVC, or
+    // a HardFault when the execution priority is too high for SVCall
+    // (measured: SVC with PRIMASK set escalates).
 
     void exec_svc(int num) {
-        if (svc_handler) {
-            py::gil_scoped_acquire acquire;
-            svc_handler(num);
+        if (_insn_addr >= svc_host_lo && _insn_addr <= svc_host_hi) {
+            if (svc_handler) {
+                py::gil_scoped_acquire acquire;
+                svc_handler(num);
+            }
+            return;
         }
+        int ep = exec_priority();
+        if (exc_priority(EXC_SVCALL) >= ep)
+            throw HardwareFault(
+                "SVC #" + std::to_string(num) + " at " + hexs(_insn_addr) + " while " +
+                ((PRIMASK & 1) ? std::string("PRIMASK is set (interrupts off)")
+                               : "a handler of priority " + std::to_string(ep) + " runs (" + exc_label((int)IPSR) + ")") +
+                ": SVCall (priority " + std::to_string(exc_priority(EXC_SVCALL)) + ") cannot be taken, so the "
+                "Pico escalates it to a HardFault (measured on a Pico). Make the SVC where the execution "
+                "priority is lower (CPSIE i first), or give SVCall a higher priority in SHPR2.");
+        pend(EXC_SVCALL, m0_cycles);
+        svc_exception = true;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    //  Exceptions: NVIC, SCB, SysTick, entry and return (Stage 4)
+    //
+    //  At each instruction boundary the core checks for an exception to take
+    //  (exc_service): pending, enabled, takeable by now (pend_at, hold_until)
+    //  and of a higher priority than the execution priority.  Entry and
+    //  return are sequences of clocked states (as the datapath's other states), run by
+    //  step_cycle(); step() runs the same states at once.  Entry is a step of
+    //  its own (it is not an instruction); a return is part of the BX or POP
+    //  that starts it.  RP2040 time (m0_cycles) uses the numbers measured on
+    //  a Pico (EXC_ENTRY_CYCLES and the rest).
+    // ═════════════════════════════════════════════════════════════════════════
+
+    // Thread mode with CONTROL.SPSEL = 1 runs on PSP; everything else on MSP.
+    bool psp_in_use() const { return IPSR == 0 && (CONTROL & 2); }
+    uint32_t get_msp() const { return psp_in_use() ? sp_other : regs[13]; }
+    uint32_t get_psp() const { return psp_in_use() ? regs[13] : sp_other; }
+    void set_msp(uint32_t v) { v &= ~3u; if (psp_in_use()) sp_other = v; else regs[13] = v; }
+    void set_psp(uint32_t v) { v &= ~3u; if (psp_in_use()) regs[13] = v; else sp_other = v; }
+    // CONTROL as a debugger or MSR in Thread mode writes it: a change of
+    // SPSEL makes the other stack pointer the one in use.
+    void set_control(uint32_t v) {
+        bool was = psp_in_use();
+        CONTROL = v & 3;
+        if (psp_in_use() != was) std::swap(regs[13], sp_other);
+        exc_dirty = true;
+    }
+    uint32_t xpsr() const {
+        return (uint32_t)N << 31 | (uint32_t)Z << 30 | (uint32_t)C << 29 | (uint32_t)V << 28 | (1u << 24) | IPSR;
+    }
+
+    // Priority: NMI -2, HardFault -1, the rest 0, 64, 128 or 192 (2 bits, measured).
+    int exc_priority(int n) const {
+        if (n == EXC_NMI) return -2;
+        if (n == EXC_HARDFAULT) return -1;
+        if (n == EXC_SVCALL) return (SHPR2 >> 24) & 0xC0;
+        if (n == EXC_PENDSV) return (SHPR3 >> 16) & 0xC0;
+        if (n == EXC_SYSTICK) return (SHPR3 >> 24) & 0xC0;
+        if (n < EXC_IRQ0) return 256;
+        int irq = n - EXC_IRQ0;
+        return (NVIC_IPR[irq >> 2] >> (8 * (irq & 3))) & 0xC0;
+    }
+    // The priority an exception must beat: the active handlers' and PRIMASK's
+    // (256: none, Thread mode with PRIMASK clear).
+    int exec_priority(uint64_t without = 0) const {
+        int p = 256;
+        for (uint64_t a = exc_active & ~without; a; a &= a - 1) p = std::min(p, exc_priority(__builtin_ctzll(a)));
+        if (PRIMASK & 1) p = std::min(p, 0);
+        return p;
+    }
+    bool exc_enabled(int n) const {
+        return n < EXC_IRQ0 || ((NVIC_ISER >> (n - EXC_IRQ0)) & 1);
+    }
+    void pend(int n, uint64_t at) {
+        uint64_t b = 1ull << n;
+        if (!(exc_pending & b) && (SCR & 0x10u)) event_reg = true;   // SEVONPEND: a wake-up event for WFE
+        if (!(exc_pending & b) || at < pend_at[n]) pend_at[n] = at;
+        exc_pending |= b;
+        exc_dirty = true;
+    }
+    void unpend(int n) { exc_pending &= ~(1ull << n); exc_dirty = true; }
+
+    // ── SysTick (lazy: its count is worked out from the time when read) ──────
+    // CLKSOURCE 1 counts clk_sys (125 MHz), 0 the 1 us reference tick.
+    uint64_t syst_ticks_at(uint64_t t) const { return (SYST_CSR & 4) ? t : t / CLK_PER_US; }
+    uint64_t syst_time_of(uint64_t tick) const { return (SYST_CSR & 4) ? tick : tick * CLK_PER_US; }
+
+    // Count down to time t: the counter reloads from RVR the tick after it
+    // reaches 0 (period RVR + 1; RVR = 0 stops it at 0); reaching 0 sets
+    // COUNTFLAG and, with TICKINT, pends SysTick (all measured, campaign G).
+    void syst_update(uint64_t t) {
+        if (!(SYST_CSR & 1)) return;
+        uint64_t T = syst_ticks_at(t);
+        if (T <= syst_tick) return;
+        uint64_t n = T - syst_tick, t0 = syst_tick;
+        int64_t first = -1;
+        uint32_t c = syst_cvr;
+        if (c > 0) {
+            if (n < c) { syst_cvr = c - (uint32_t)n; syst_tick = T; return; }
+            first = (int64_t)(t0 + c); n -= c; t0 += c;
+        }
+        if (SYST_RVR == 0) syst_cvr = 0;
+        else {
+            uint64_t per = (uint64_t)SYST_RVR + 1, full = n / per, rem = n % per;
+            if (full && first < 0) first = (int64_t)(t0 + per);
+            syst_cvr = rem == 0 ? 0 : (uint32_t)(per - rem);
+        }
+        syst_tick = T;
+        if (first >= 0) {
+            syst_countflag = true;
+            if (SYST_CSR & 2) pend(EXC_SYSTICK, syst_time_of((uint64_t)first) + SYSTICK_PEND_DELAY);
+        }
+    }
+    // When SysTick next pends (NEVER if it will not).
+    uint64_t syst_next_pend() const {
+        if ((SYST_CSR & 3) != 3) return NEVER;
+        uint64_t k;
+        if (syst_cvr > 0) k = syst_tick + syst_cvr;
+        else if (SYST_RVR) k = syst_tick + SYST_RVR + 1;
+        else return NEVER;
+        return syst_time_of(k) + SYSTICK_PEND_DELAY;
+    }
+
+    // ── the boundary check ───────────────────────────────────────────────────
+    inline bool exc_check_needed() const {
+        // (Python bringing bus->next_event forward, a TIMER ALARMn write, calls
+        // events_moved() on every core, which sets exc_dirty: one compare here.)
+        return exc_dirty || m0_cycles >= next_check ||
+               (bus->irq_lines_c[core_id] & ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0));
+    }
+
+    // Brings SysTick, the peripherals' time events and the IRQ lines up to
+    // now; returns the exception to take now (0: none) and sets next_check.
+    int exc_service() {
+        uint64_t t = m0_cycles;
+        if (hold_req) { hold_until = std::max(hold_until, t + (uint64_t)hold_req); hold_req = 0; }
+        if (bus->event_cb && t >= bus->next_event) {
+            bus->active_core = core_id;
+            bus->next_event = NEVER;
+            bus->next_event = bus->event_cb(t);
+        }
+        syst_update(t);
+        uint32_t mask_out = ~(uint32_t)((exc_pending | exc_active) >> EXC_IRQ0);
+        uint32_t lines = bus->irq_lines_c[core_id] & mask_out;
+        if (lines && bus->lines_cb) {                          // a new line: as seen at this core's time
+            bus->active_core = core_id;
+            bus->irq_lines_c[core_id] = bus->lines_cb(core_id);
+            lines = bus->irq_lines_c[core_id] & mask_out;
+        }
+        uint64_t rise = t; uint32_t rise_mask = 0;
+        if (lines && bus->irq_rise_cb && insn_t0 < t) {        // when they really rose (step 2c)
+            bus->active_core = core_id;
+            std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(insn_t0);
+            if (r.first > insn_t0 && r.first <= t) { rise = r.first; rise_mask = r.second; }
+        }
+        for (; lines; lines &= lines - 1) {
+            int b = __builtin_ctz(lines);
+            pend(EXC_IRQ0 + b, (rise_mask >> b & 1) ? rise : t);
+        }
+        int best = 0, bestp = 1 << 10;
+        uint64_t next = NEVER;
+        for (uint64_t p = exc_pending; p; p &= p - 1) {
+            int n = __builtin_ctzll(p);
+            if (!exc_enabled(n)) continue;
+            if (pend_at[n] > t) { next = std::min(next, pend_at[n]); continue; }
+            int pr = exc_priority(n);
+            if (pr < bestp) { bestp = pr; best = n; }
+        }
+        int take = 0;
+        if (best && bestp < exec_priority()) {
+            if (t >= hold_until) take = best;
+            else next = std::min(next, hold_until);
+        }
+        next = std::min(next, syst_next_pend());
+        next = std::min(next, bus->next_event);
+        next_check = next;
+        exc_dirty = take != 0;
+        return take;
+    }
+
+    // ── fixed-latency entry (interrupt-timing-plan step 2a) ─────────────────
+    // On the chip an exception that becomes takeable part-way through LDM,
+    // STM, PUSH or POP is taken on time: the instruction is abandoned and
+    // runs again after the return (D4 exceptions.interrupted.*).  Measured
+    // windows: loads (LDM, POP) up to and including their last cycle,
+    // stores (STM, PUSH) before it.  Only exceptions the core itself knows
+    // the time of (SysTick, NVIC/SCB pends) and only when no peripheral
+    // event comes first, so a peripheral's time never runs backwards.
+    // Returns how many cycles from the start an exception at that offset
+    // abandons it (0: never).
+    uint64_t abandon_miss = 0;
+    // Step 2c: the cycle the current (last) instruction started, and how many
+    // cycles shorter this entry is because the exception became takeable
+    // while that instruction was finishing (the handler still starts 12
+    // cycles after the takeable time: fixed-latency entry).
+    uint64_t insn_t0 = 0;
+    int macc = 0;                     // data accesses so far in this instruction (multi_access)
+    // Stage 5 T5: cycles this core waited for a bus port the other core had
+    // (arbiter.py).  bus_wait(n) makes the current instruction (or, between
+    // instructions, the next one) n cycles later: its start, its later
+    // accesses and its end all move.
+    uint64_t bus_wait_cycles = 0;
+    void bus_wait(uint64_t n) {
+        if (!m0_ready || !n) return;
+        m0_cycles += n;
+        insn_t0 += n;
+        bus_wait_cycles += n;
+    }
+    inline void multi_access() {
+        if (macc++ && bus->interleave && !bus->hook_busy) interleave_at(insn_t0 + (uint64_t)macc);
+    }
+    __attribute__((noinline)) void interleave_at(uint64_t t) {
+        if (!bus->access_hook) return;
+        bus->hook_busy = true;
+        try { bus->access_hook(core_id, t); } catch (...) { bus->hook_busy = false; throw; }
+        bus->hook_busy = false;
+    }
+    int entry_shrink = 0;
+    int abandon_window(uint16_t hw) const {
+        int n;
+        if ((hw & 0xF000) == 0xC000) {                         // LDM / STM
+            n = __builtin_popcount(hw & 0xFF);
+            uint32_t base = regs[(hw >> 8) & 7];
+            if (mem_kind(base) == MK_IO) return 0;            // not measured
+            return (hw & 0x0800) ? 1 + n + 1 : 1 + n;          // LDM: <= last cycle; STM: < it
+        }
+        if ((hw & 0xFE00) == 0xB400) {                         // PUSH
+            n = __builtin_popcount(hw & 0xFF) + ((hw >> 8) & 1);
+            return 1 + n;
+        }
+        if ((hw & 0xFE00) == 0xBC00) {                         // POP
+            if (hw & 0x100) return 0;                          // POP {.., pc}: not measured
+            n = __builtin_popcount(hw & 0xFF);
+            return 1 + n + 1;
+        }
+        return 0;
+    }
+    // The first cycle after now at which a pending or coming exception the
+    // core knows of becomes takeable (NEVER: none).
+    uint64_t next_takeable_known() const {
+        uint64_t best = NEVER;
+        int ep = exec_priority();
+        for (uint64_t p = exc_pending; p; p &= p - 1) {
+            int n = __builtin_ctzll(p);
+            if (!exc_enabled(n) || exc_priority(n) >= ep) continue;
+            best = std::min(best, std::max(pend_at[n], hold_until));
+        }
+        if (exc_enabled(EXC_SYSTICK) && exc_priority(EXC_SYSTICK) < ep && !(exc_pending >> EXC_SYSTICK & 1))
+            best = std::min(best, std::max(syst_next_pend(), hold_until));
+        return best;
+    }
+    // Before an instruction starts: take an exception on time if it becomes
+    // takeable inside an abandonable instruction.  Returns the exception (0: none).
+    static const uint64_t ABANDON_MAX = 11;    // the longest window: POP {r0-r7} + 1, LDM 8 regs + 1
+    // The per-instruction test, inline: nothing the core or a peripheral has
+    // scheduled is near (next_check <= bus->next_event; a peripheral line rise
+    // is always a bus event), so nothing can land inside this instruction.
+    inline bool abandon_near() const { return next_check < m0_cycles + ABANDON_MAX; }
+    __attribute__((noinline)) int abandon_check() {
+        if (!m0_ready || hold_req) return 0;
+        uint32_t pc = regs[15];
+        if (mem_kind(pc) == MK_IO) return 0;
+        int lim = abandon_window((uint16_t)(mem_get(pc) | mem_get(pc + 1) << 8));
+        if (!lim) return 0;
+        uint64_t T = next_takeable_known();
+        // a peripheral line rising inside the window (only asked when an IRQ is enabled)
+        if (bus->irq_rise_cb && NVIC_ISER && T > m0_cycles + 1) {
+            bus->active_core = core_id;
+            std::pair<uint64_t, uint32_t> r = bus->irq_rise_cb(m0_cycles);
+            if (r.first > m0_cycles && r.first < m0_cycles + (uint64_t)lim) {
+                int ep = exec_priority();
+                for (uint32_t m = r.second; m; m &= m - 1) {
+                    int n = EXC_IRQ0 + __builtin_ctz(m);
+                    if (exc_enabled(n) && exc_priority(n) < ep && !((exc_pending | exc_active) >> n & 1)) {
+                        T = std::min(T, std::max(r.first, hold_until));
+                        break;
+                    }
+                }
+            }
+        }
+        if (T <= m0_cycles || T >= m0_cycles + (uint64_t)lim) return 0;
+        uint64_t t0 = m0_cycles;
+        m0_cycles = T;
+        exc_dirty = true;
+        int n = exc_service();            // brings the peripherals up to T, as at any boundary
+        if (!n) { m0_cycles = t0; abandon_miss++; }   // the look-ahead was wrong (tests: never)
+        return n;
+    }
+
+    // WFI/WFE wake on a pending, enabled exception that would preempt what
+    // runs now if PRIMASK were clear (ARMv6-M ARM B1.5.19 / WFI): one of the
+    // same or lower priority than an active handler does not wake it.
+    bool wake_pending() const {
+        int cur = 256;
+        for (uint64_t a = exc_active; a; a &= a - 1) cur = std::min(cur, exc_priority(__builtin_ctzll(a)));
+        for (uint64_t p = exc_pending; p; p &= p - 1) {
+            int n = __builtin_ctzll(p);
+            if (exc_enabled(n) && pend_at[n] <= m0_cycles && exc_priority(n) < cur) return true;
+        }
+        return false;
+    }
+
+    // WFI / WFE: sleep.  WFE with the event register set clears it and goes
+    // on.  With nothing enabled that could ever wake the core (no SysTick
+    // interrupt, no IRQ enabled in the NVIC, nothing pending) the core goes
+    // straight on: the chip did so in Level 5's B1 cases, and on a Pico
+    // running the SDK its own USB and timer interrupts wake it at once.
+    // Only an enabled exception counts: a Pico boots with SIO_IRQ_PROC0
+    // pending (core 1's ROM pushes a 0) but disabled, which wakes nothing.
+    // A WFE also sleeps while the other core runs (its SEV wakes it).
+    bool could_wake(bool wfe = false) const {
+        if (((SYST_CSR & 3) == 3 && SYST_RVR) || NVIC_ISER) return true;
+        for (uint64_t p = exc_pending; p; p &= p - 1)
+            if (exc_enabled(__builtin_ctzll(p))) return true;
+        return wfe && peer_running();
+    }
+    bool peer_running() const;
+    // Another core's SEV since this core last looked sets its event register.
+    void poll_sev() {
+        if (bus->sev_count != sev_seen) { sev_seen = bus->sev_count; event_reg = true; }
+    }
+    void do_wait(bool wfe) {
+        if (wfe) poll_sev();
+        if (wfe && event_reg) { event_reg = false; return; }
+        if (!could_wake(wfe)) return;
+        sleeping = true;
+        sleep_why = wfe ? "WFE" : "WFI";
+        exc_dirty = true;
+    }
+
+    // Asleep: time moves on to the next thing that can wake the core
+    // (SysTick, a peripheral's time event).  false: nothing in picosim will
+    // (it waits for the outside: a pin, a key) and the core stays asleep.
+    // Stage 5 T3: asleep, move time on to `limit` at most (the other core's
+    // time): true if something woke the core by then (it is awake, its time
+    // when it woke); false if it is still asleep (its time is `limit`).
+    bool sleep_to(uint64_t limit) {
+        if (!sleeping) return true;
+        for (int guard = 0; guard < 1000000; ++guard) {
+            exc_service();
+            if (sleep_why == "WFE") poll_sev();
+            if (wake_pending() || (sleep_why == "WFE" && event_reg)) {
+                sleeping = false;
+                exc_dirty = true;
+                return true;
+            }
+            uint64_t nxt = std::min(next_check, limit);
+            if (nxt <= m0_cycles) {
+                if (m0_cycles >= limit) return false;
+                nxt = m0_cycles + 1;
+            }
+            if (m0_ready) sleep_cycles += nxt - m0_cycles;
+            m0_cycles = nxt;
+            if (m0_cycles >= limit && next_check > limit) {
+                exc_service();                                   // anything due exactly at `limit`
+                if (sleep_why == "WFE") poll_sev();
+                if (wake_pending() || (sleep_why == "WFE" && event_reg)) { sleeping = false; exc_dirty = true; return true; }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    bool sleep_until_wake() {
+        for (int guard = 0; guard < 1000000; ++guard) {
+            exc_service();
+            if (sleep_why == "WFE") poll_sev();
+            if (wake_pending() || (sleep_why == "WFE" && event_reg)) {
+                // Woken by an event, the event register stays set: the next WFE
+                // goes straight on (measured, campaign I wfe_latch: one SEV gives
+                // two passes through a WFE loop)
+                sleeping = false;
+                exc_dirty = true;
+                return true;
+            }
+            uint64_t nxt = next_check;
+            if (nxt == NEVER) return false;
+            if (nxt <= m0_cycles) nxt = m0_cycles + 1;
+            if (m0_ready) sleep_cycles += nxt - m0_cycles;
+            m0_cycles = nxt;
+        }
+        return false;
+    }
+
+    // ── exception log (the views' rows for entries, returns, tail-chains) ────
+    struct ExcRec { uint64_t seq, time; int n, kind; uint32_t ret, handler, frame, exc_return; };
+    static const size_t EXC_LOG = 256;
+    std::vector<ExcRec> exc_log = std::vector<ExcRec>(EXC_LOG);
+    uint64_t exc_log_n = 0;
+    void log_exc(int n, int kind, uint32_t ret, uint32_t handler, uint32_t frame, uint32_t er) {
+        exc_log[exc_log_n % EXC_LOG] = {steps, m0_cycles, n, kind, ret, handler, frame, er};
+        exc_log_n++;
+    }
+
+    // ── entry ────────────────────────────────────────────────────────────────
+    // The frame (ARMv6-M B1.5.6): R0-R3, R12, LR, the return address and
+    // xPSR, 8 words at SP - 32 rounded down to 8 bytes (xPSR bit 9 says a
+    // word was skipped), on the stack in use; then Handler mode on MSP,
+    // LR = EXC_RETURN, PC = the vector at VTOR + 4n.
+    uint32_t ex_frame = 0, ex_ret = 0, ex_vec = 0, ex_return_code = 0;
+    bool     ex_psp = false, ex_realign = false;
+    int      ex_n = 0;
+    uint32_t unstacked[8] = {0};
+    int      tail_n = 0;
+    int      exc_extra = 0;          // RP2040 cycles an exception return or tail-chain adds to its instruction
+    bool     add_after_return_check = false;
+
+    static const char* stack_name(int i) {
+        static const char* nm[8] = {"R0", "R1", "R2", "R3", "R12", "LR", "PC", "xPSR"};
+        return nm[i];
+    }
+
+    void begin_exception(int n) {
+        {   // step 2c: takeable part-way through the instruction that just ended
+            uint64_t T = std::max(pend_at[n], hold_until);
+            entry_shrink = (m0_ready && T > insn_t0 && T < m0_cycles) ? (int)(m0_cycles - T) : 0;
+        }
+        uops.clear(); upc = 0; in_insn = true; exc_seq = n; insn_total = 21;
+        ex_n = n;
+        add("EXCEPTION_CHECK", "EXCEPTION", [this, n](CycleInfo& c) {
+            _insn_addr = regs[15];
+            steps++;
+            ex_ret = regs[15];
+            ex_psp = psp_in_use();
+            uint32_t sp = regs[13];
+            ex_frame = (sp - 32) & ~7u;
+            ex_realign = ex_frame != sp - 32;
+            if ((mem_kind(ex_frame) != MK_SRAM && mem_kind(ex_frame) != MK_SRAM_NS) || !in_one_memory(ex_frame, 32))
+                throw HardwareFault(
+                    "Exception entry (" + exc_label(n) + ") at " + hexs(ex_ret) + ": the 8-word stack frame "
+                    "would go at " + hex32(ex_frame) + " (SP = " + hex32(sp) + " - 32), outside SRAM. The Pico "
+                    "cannot save the registers there and locks up. Keep SP inside SRAM (0x20000000-0x20041FFF, or its 0x21000000 view).");
+            int ep = exec_priority();
+            uint32_t va = VTOR + 4u * (uint32_t)n;
+            if (unhandled_vector && in_one_memory(va, 4) && ram_get(va, 4) == unhandled_vector)
+                throw HardwareFault(
+                    exc_label(n) + " (exception " + std::to_string(n) + ") was taken at " + hexs(ex_ret) +
+                    ", but the program has no handler for it: define " + isr_name(n) + " (with .global and "
+                    ".thumb_func before the label), as the Pico SDK names it. Without one the SDK's default "
+                    "handler stops the Pico at a breakpoint.");
+            unpend(n);
+            ex_return_code = IPSR ? 0xFFFFFFF1u : ex_psp ? 0xFFFFFFFDu : 0xFFFFFFF9u;
+            c.signals = {"EXCEPTION", "INT.ACK"};
+            c.desc = exc_label(n) + " (exception " + std::to_string(n) + ", priority " +
+                     std::to_string(exc_priority(n)) + ") is pending and enabled and beats the execution priority (" +
+                     (ep > 255 ? std::string("none: Thread mode") : std::to_string(ep)) +
+                     "): take it. The interrupted code goes on at " + hex32(ex_ret) + " afterwards.";
+        });
+        add("EXC_ENTRY_SP", "EXCEPTION", [this](CycleInfo& c) {
+            uint32_t old = regs[13];
+            regs[13] = ex_frame;
+            MAR = ex_frame;
+            c.signals = {"ADDR1MUX=SP", "ADDR2MUX=-32", "ALIGN8", "GateADDR", "LD.MAR", "LD.SP"};
+            c.has_bus = true; c.bus = ex_frame;
+            c.desc = std::string(ex_psp ? "PSP" : "MSP") + " <- (" + hex32(old) + " - 32) rounded down to 8 = " +
+                     hex32(ex_frame) + "; MAR <- " + hex32(ex_frame) +
+                     (ex_realign ? " (a word skipped to align: xPSR bit 9 records it)" : "");
+        });
+        for (int i = 0; i < 8; ++i) {
+            add((std::string("STACK_") + stack_name(i)).c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
+                uint32_t v = i < 4 ? regs[i] : i == 4 ? regs[12] : i == 5 ? regs[14] : i == 6 ? ex_ret
+                           : xpsr() | (ex_realign ? 0x200u : 0u);
+                MDR = v;
+                c.signals = {i == 6 ? std::string("GatePC") : i == 7 ? std::string("GatePSR")
+                                                                     : std::string("SR1=") + stack_name(i),
+                             "LD.MDR"};
+                c.has_bus = true; c.bus = v;
+                c.desc = "MDR <- " + std::string(stack_name(i)) + " = " + hex32(v) +
+                         (i == 6 ? " (the return address)" : i == 7 ? " (flags, IPSR, Thumb bit)" : "");
+            });
+            add((std::string("STACK_") + stack_name(i) + "_WRITE").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
+                ram_put(MAR, 4, MDR);
+                if (mem_log) mem_log->push_back({MAR, 4, 0, false, MDR});
+                c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
+                c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + " (stacked " + stack_name(i) + ")";
+                MAR += 4;
+            });
+        }
+        add_vector_states(n, false);
+    }
+
+    // VECTOR_ADDRESS, VECTOR_READ, LOAD_HANDLER_PC (entry and tail-chain).
+    void add_vector_states(int n, bool tail) {
+        add("VECTOR_ADDRESS", "EXCEPTION", [this, n](CycleInfo& c) {
+            MAR = VTOR + 4u * (uint32_t)n;
+            c.signals = {"GateVEC", "LD.MAR"};
+            c.has_bus = true; c.bus = MAR;
+            c.desc = "MAR <- VTOR + 4 x " + std::to_string(n) + " = " + hex32(VTOR) + " + " +
+                     std::to_string(4 * n) + " = " + hex32(MAR) + " (" + exc_label(n) + "'s vector)";
+        });
+        add("VECTOR_READ", "EXCEPTION", [this](CycleInfo& c) {
+            if (!in_one_memory(MAR, 4))
+                throw HardwareFault("Exception entry (" + exc_label(ex_n) + "): the vector table entry at " + hex32(MAR) +
+                                    " (VTOR = " + hex32(VTOR) + ") is outside ROM, flash and SRAM. The Pico would "
+                                    "lock up. Point VTOR at a vector table.");
+            MDR = ram_get(MAR, 4);
+            ex_vec = MDR;
+            c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+            c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the handler's address)";
+        });
+        add("LOAD_HANDLER_PC", "EXCEPTION", [this, n, tail](CycleInfo& c) {
+            if (!tail) {
+                // Handler mode runs on MSP; the stack the frame went on keeps its new SP
+                if (ex_psp) std::swap(regs[13], sp_other);
+                CONTROL &= ~2u;
+                regs[14] = ex_return_code;
+            }
+            IPSR = (uint32_t)n;
+            exc_active |= 1ull << n;
+            exc_dirty = true;
+            sleeping = false;
+            bx_write_pc(ex_vec, "The vector for " + exc_label(n), false);
+            if (!(ex_vec & 1))
+                invstate_msg = "The vector table entry for " + exc_label(n) + " (at " + hex32(VTOR + 4u * n) + ") is " +
+                               hex32(ex_vec) + ", with bit 0 clear. The Pico takes a HardFault (INVSTATE) at the "
+                               "handler. Put .thumb_func before the handler's label (or .type name, %function), "
+                               "so that its address has bit 0 set.";
+            c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "LD.LR", "LD.IPSR"};
+            c.has_bus = true; c.bus = ex_vec; c.branch = 1;
+            c.desc = "PC <- " + hex32(ex_vec) + " & ~1 = " + hex32(regs[15]) + "; " +
+                     (tail ? std::string("LR keeps EXC_RETURN ") + hex32(regs[14]) + " (tail-chained)"
+                           : "LR <- EXC_RETURN " + hex32(regs[14])) +
+                     "; IPSR <- " + std::to_string(n) + " (Handler mode, " + exc_label(n) + ")";
+        });
+    }
+
+    // ── return ───────────────────────────────────────────────────────────────
+    // A BX or POP that puts an EXC_RETURN value (0xFxxxxxxx) in the PC in
+    // Handler mode returns from the exception (ARMv6-M B1.5.8): unstack the
+    // frame, or tail-chain straight into the next pending exception.
+    void add_return_states(uint32_t v) {
+        add("EXC_RETURN_CHECK", "EXCEPTION", [this, v](CycleInfo& c) {
+            int cur = (int)IPSR;
+            bool to_thread = v == 0xFFFFFFF9u || v == 0xFFFFFFFDu;
+            bool others = (exc_active & ~(1ull << cur)) != 0;
+            if ((v != 0xFFFFFFF1u && !to_thread) || to_thread == others)
+                throw HardwareFault(
+                    "Exception return from " + exc_label(cur) + " at " + hexs(_insn_addr) + " with " + hex32(v) +
+                    ": " + (v != 0xFFFFFFF1u && !to_thread
+                            ? std::string("not an EXC_RETURN value the Cortex-M0+ has (0xFFFFFFF1, 0xFFFFFFF9 or 0xFFFFFFFD)")
+                            : to_thread ? std::string("it returns to Thread mode while another handler is still active")
+                                        : std::string("it returns to Handler mode but no other handler is active")) +
+                    ". The Pico takes a HardFault. Return with bx lr, with LR as the exception left it.");
+            // Tail-chain: something pending beats the priority we would return to
+            int bx = m0_ready ? m0_insn_cycles((uint16_t)IR, (uint16_t)IR2, is_32bit_thumb((uint16_t)IR)) : 0;
+            uint64_t t = m0_cycles + (uint64_t)std::max(0, bx);
+            syst_update(t);
+            int ep = exec_priority(1ull << cur), best = 0, bestp = 1 << 10;
+            if (t >= hold_until)
+                for (uint64_t p = exc_pending; p; p &= p - 1) {
+                    int n = __builtin_ctzll(p);
+                    if (!exc_enabled(n) || pend_at[n] > t) continue;
+                    int pr = exc_priority(n);
+                    if (pr < bestp) { bestp = pr; best = n; }
+                }
+            exc_active &= ~(1ull << cur);
+            exc_dirty = true;
+            ex_return_code = v;
+            ex_psp = v == 0xFFFFFFFDu;
+            ex_frame = ex_psp ? get_psp() : get_msp();
+            MAR = ex_frame;
+            c.signals = {"EXC_RETURN", "LD.MAR"};
+            c.has_bus = true; c.bus = v;
+            if (best && bestp < ep) {
+                ex_n = best;
+                tail_n = best;
+                unpend(best);
+                exc_extra = TAIL_CHAIN_CYCLES - std::max(0, bx);
+                exc_entries++;
+                log_exc(best, 2, _insn_addr, 0, ex_frame, v);
+                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) +
+                         ". " + exc_label(best) + " is pending and beats the priority the return would go back "
+                         "to, so the processor tail-chains: the frame stays on the stack and the next handler starts.";
+            } else {
+                tail_n = 0;
+                exc_extra = EXC_RETURN_CYCLES - std::max(0, bx);
+                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) + " to " +
+                         (v == 0xFFFFFFF1u ? std::string("Handler mode (the handler it preempted)")
+                                           : std::string("Thread mode on ") + (ex_psp ? "PSP" : "MSP")) +
+                         ". MAR <- the frame at " + hex32(ex_frame);
+            }
+            add_after_return_check = true;
+        });
+    }
+
+    void add_unstack_states() {
+        for (int i = 0; i < 8; ++i) {
+            add((std::string("UNSTACK_") + stack_name(i)).c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
+                if (mem_kind(MAR) != MK_SRAM && mem_kind(MAR) != MK_SRAM_NS)
+                    throw HardwareFault("Exception return: the frame at " + hex32(ex_frame) + " is outside SRAM; "
+                                        "the Pico would lock up.");
+                MDR = ram_get(MAR, 4);
+                c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+                c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the stacked " + stack_name(i) + ")";
+            });
+            add((std::string("UNSTACK_") + stack_name(i) + "_LOAD").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
+                unstacked[i] = MDR;
+                if (i < 4) regs[i] = MDR;
+                else if (i == 4) regs[12] = MDR;
+                else if (i == 5) regs[14] = MDR;
+                MAR += 4;
+                c.signals = {i < 6 ? std::string("DR=") + stack_name(i) : std::string("LD.TMP"), "GateMDR", "MAR+4"};
+                c.has_bus = true; c.bus = MDR;
+                c.desc = std::string(i < 6 ? stack_name(i) : i == 6 ? "the return address" : "xPSR (kept for RESUME)") +
+                         " <- MDR = " + hex32(MDR) + "; MAR <- MAR + 4";
+            });
+        }
+        add("RESUME", "EXCEPTION", [this](CycleInfo& c) {
+            const uint32_t* w = unstacked;
+            uint32_t v = ex_return_code;
+            uint32_t newsp = ex_frame + 32 + ((w[7] & 0x200) ? 4 : 0);
+            uint32_t msp = get_msp(), psp = get_psp();
+            if (v == 0xFFFFFFFDu) psp = newsp; else msp = newsp;
+            IPSR = v == 0xFFFFFFF1u ? (w[7] & 0x3F) : 0;
+            if (v == 0xFFFFFFFDu) CONTROL |= 2u; else if (!IPSR) CONTROL &= ~2u;
+            if (psp_in_use()) { regs[13] = psp; sp_other = msp; } else { regs[13] = msp; sp_other = psp; }
+            N = w[7] >> 31 & 1; Z = w[7] >> 30 & 1; C = w[7] >> 29 & 1; V = w[7] >> 28 & 1;
+            regs[15] = w[6] & ~1u;
+            invstate_pending = false;
+            exc_dirty = true;
+            log_exc((int)IPSR, 1, regs[15], 0, ex_frame, v);
+            c.signals = {"LD.PC", "LD.PSR", "LD.SP", "PCMUX=BUS"};
+            c.has_bus = true; c.bus = regs[15]; c.branch = 1;
+            c.desc = "PC <- " + hex32(regs[15]) + ", flags <- xPSR " + hex32(w[7]) + ", " +
+                     std::string(v == 0xFFFFFFFDu ? "PSP" : "MSP") + " <- " + hex32(newsp) +
+                     (IPSR ? "; back in Handler mode (" + exc_label((int)IPSR) + ")" : std::string("; back in Thread mode"));
+        });
+    }
+
+    // BX / POP of an EXC_RETURN value in Handler mode (from bx_write_pc).
+    void start_exc_return(uint32_t v) {
+        regs[15] = v & ~1u;
+        if (in_insn) {             // step_cycle: the states follow in this instruction
+            size_t before = uops.size();
+            add_return_states(v);
+            insn_total += (int)(uops.size() - before);
+        } else {                   // step(): they run when the instruction has executed
+            exc_return_value = v;
+            exc_return_pending = true;
+        }
+    }
+
+    // After EXC_RETURN_CHECK ran: the states for an unstack or a tail-chain.
+    void add_after_check() {
+        add_after_return_check = false;
+        size_t before = uops.size();
+        if (tail_n) {
+            int n = tail_n;
+            add("TAIL_CHAIN", "EXCEPTION", [this, n](CycleInfo& c) {
+                c.signals = {"EXCEPTION", "INT.ACK"};
+                c.desc = exc_label(n) + " (exception " + std::to_string(n) + ") is taken without unstacking: "
+                         "the saved frame at " + hex32(ex_frame) + " serves both handlers.";
+            });
+            add_vector_states(n, true);
+        } else {
+            add_unstack_states();
+        }
+        if (in_insn) insn_total += (int)(uops.size() - before);
+    }
+
+    // step(): run the exception states of a return at once (its BX or POP
+    // has just executed).
+    void run_return_inline() {
+        exc_return_pending = false;
+        uops.clear(); upc = 0;
+        add_return_states(exc_return_value);
+        bool cd = count_data;
+        count_data = false;
+        try {
+            while (upc < uops.size()) {
+                CycleInfo ci;
+                auto fn = uops[upc].fn;
+                fn(ci);
+                upc++; cycles++;
+                if (add_after_return_check) add_after_check();
+            }
+        } catch (...) { count_data = cd; uops.clear(); upc = 0; throw; }
+        count_data = cd;
+        uops.clear(); upc = 0;
+    }
+
+    // step(): take exception n now (its states, run at once).
+    void take_exception(int n) {
+        begin_exception(n);
+        while (in_insn && !halted) step_cycle();
+    }
+
+    // Entry finished (the last state of its sequence).
+    void finish_exception() {
+        exc_seq = 0;
+        exc_entries++;
+        if (m0_ready) m0_cycles += EXC_ENTRY_CYCLES - entry_shrink;
+        entry_shrink = 0;
+        log_exc(ex_n, 0, ex_ret, regs[15], ex_frame, regs[14]);
+        last_exc = exc_label(ex_n);
+    }
+
+    // ── the System Control Space (word registers) ─────────────────────────────
+    // The addresses picosim has: anything else in 0xE000E000-0xE000EFFF
+    // goes to Python (a "not simulated" stop).
+    static bool scs_known(uint32_t a) {
+        if (a >= 0xE000E010u && a <= 0xE000E01Cu) return true;          // SysTick
+        if (a == 0xE000E100u || a == 0xE000E180u || a == 0xE000E200u || a == 0xE000E280u) return true;
+        if (a >= 0xE000E400u && a <= 0xE000E41Cu) return true;          // IPR0-7
+        if (a >= 0xE000ED00u && a <= 0xE000ED24u && a != 0xE000ED18u) return true;   // CPUID .. SHCSR
+        if (a >= 0xE000ED90u && a <= 0xE000EDA0u) return true;          // MPU
+        return false;
+    }
+    bool scs_peek(uint32_t a, uint32_t& v) {   // for a sub-word store: the word as it is, no side effects
+        if (!scs_known(a)) return false;
+        bool cd = count_data; count_data = false;
+        scs_read(a, v);
+        count_data = cd;
+        return true;
+    }
+
+    uint32_t icsr() const {
+        int nxt = 0, np = 1 << 10;
+        for (uint64_t p = exc_pending; p; p &= p - 1) {
+            int n = __builtin_ctzll(p);
+            if (!exc_enabled(n)) continue;
+            int pr = exc_priority(n);
+            if (pr < np) { np = pr; nxt = n; }
+        }
+        return IPSR | ((uint32_t)nxt << 12) | ((exc_pending >> EXC_IRQ0) ? 1u << 22 : 0u) |
+               ((exc_pending >> EXC_SYSTICK & 1) ? 1u << 26 : 0u) | ((exc_pending >> EXC_PENDSV & 1) ? 1u << 28 : 0u) |
+               ((exc_pending >> EXC_NMI & 1) ? 1u << 31 : 0u);
+    }
+
+    bool scs_read(uint32_t a, uint32_t& v) {
+        uint64_t t = m0_cycles;
+        switch (a) {
+        case 0xE000E010u:
+            syst_update(t);
+            v = SYST_CSR | (syst_countflag ? 1u << 16 : 0u);
+            if (count_data) syst_countflag = false;   // the core's read clears it (a debugger's does not: measured)
+            return true;
+        case 0xE000E014u: v = SYST_RVR; return true;
+        case 0xE000E018u: syst_update(t); v = syst_cvr; return true;
+        case 0xE000E01Cu: v = 0x0000270Fu; return true;   // SYST_CALIB (measured; the SVD says 0)
+        case 0xE000E100u: case 0xE000E180u: v = NVIC_ISER; return true;
+        case 0xE000E200u: case 0xE000E280u:
+            v = (uint32_t)(exc_pending >> EXC_IRQ0) | (bus->irq_lines_c[core_id] & ~(uint32_t)(exc_active >> EXC_IRQ0));
+            return true;
+        case 0xE000ED00u: v = CPUID_VALUE; return true;
+        case 0xE000ED04u: syst_update(t); v = icsr(); return true;
+        case 0xE000ED08u: v = VTOR; return true;
+        case 0xE000ED0Cu: v = 0xFA050000u; return true;
+        case 0xE000ED10u: v = SCR; return true;
+        case 0xE000ED14u: v = 0x00000208u; return true;    // CCR: STKALIGN, UNALIGN_TRP (measured)
+        case 0xE000ED1Cu: v = SHPR2; return true;
+        case 0xE000ED20u: v = SHPR3; return true;
+        case 0xE000ED24u: v = (exc_pending >> EXC_SVCALL & 1) ? 1u << 15 : 0u; return true;
+        case 0xE000ED90u: v = 0x00000800u; return true;    // MPU_TYPE: 8 regions
+        case 0xE000ED94u: v = MPU_CTRL; return true;
+        case 0xE000ED98u: v = MPU_RNR; return true;
+        case 0xE000ED9Cu: v = MPU_RBAR[MPU_RNR & 7] | (MPU_RNR & 7); return true;
+        case 0xE000EDA0u: v = MPU_RASR[MPU_RNR & 7]; return true;
+        }
+        if (a >= 0xE000E400u && a <= 0xE000E41Cu) { v = NVIC_IPR[(a - 0xE000E400u) >> 2]; return true; }
+        return false;
+    }
+
+    void scs_write(uint32_t a, uint32_t v) {
+        uint64_t t = m0_cycles;
+        bool core = count_data;     // an instruction's store (not the debugger's)
+        switch (a) {
+        case 0xE000E010u:
+            syst_update(t);
+            SYST_CSR = v & 7;
+            syst_tick = syst_ticks_at(t);
+            exc_dirty = true;
+            return;
+        case 0xE000E014u: syst_update(t); SYST_RVR = v & 0xFFFFFFu; exc_dirty = true; return;
+        case 0xE000E018u:
+            // An instruction's store writes in its data phase, one cycle after
+            // m0_cycles (the instruction's start).  Measured 2026-12-03: with it,
+            // D4's interrupted LDM/STM/PUSH/POP tables match the chip on every
+            // row (docs/internal/interrupt-timing-plan.md).
+            if (core) t += 1;
+            syst_update(t);
+            syst_cvr = 0; syst_countflag = false; syst_tick = syst_ticks_at(t);
+            exc_dirty = true;
+            return;
+        case 0xE000E01Cu: return;
+        case 0xE000E100u: NVIC_ISER |= v; break;
+        case 0xE000E180u: NVIC_ISER &= ~v; break;
+        case 0xE000E200u:
+            for (uint32_t m = v; m; m &= m - 1) pend(EXC_IRQ0 + __builtin_ctz(m), t);
+            break;
+        case 0xE000E280u:
+            for (uint32_t m = v; m; m &= m - 1) unpend(EXC_IRQ0 + __builtin_ctz(m));
+            break;
+        case 0xE000ED00u: return;
+        case 0xE000ED04u:
+            if (v >> 31 & 1) pend(EXC_NMI, t);
+            if (v >> 28 & 1) pend(EXC_PENDSV, t);
+            else if (v >> 27 & 1) unpend(EXC_PENDSV);
+            if (v >> 26 & 1) pend(EXC_SYSTICK, t);
+            else if (v >> 25 & 1) unpend(EXC_SYSTICK);
+            break;
+        case 0xE000ED08u: VTOR = v & 0xFFFFFF00u; return;
+        case 0xE000ED0Cu:
+            if ((v >> 16) == 0x05FAu && (v & 4) && core)
+                throw TeachingStop("The program asked for a system reset (AIRCR.SYSRESETREQ, the instruction at " +
+                                   hexs(_insn_addr) + "). The Pico would restart from the boot ROM; picosim stops here.");
+            return;
+        case 0xE000ED10u:
+            if ((v & 2u) && core)
+                throw TeachingStop("Not simulated: the instruction at " + hexs(_insn_addr) + " sets SCR.SLEEPONEXIT "
+                                   "(bit 1 of 0xE000ED10). On the Pico the core would go back to sleep after each "
+                                   "handler returns to Thread mode; picosim does not simulate that. This stop is a "
+                                   "limit of picosim, not a mistake in the program.");
+            SCR = v & 0x16u; return;
+        case 0xE000ED14u: return;
+        case 0xE000ED1Cu: SHPR2 = v & 0xC0000000u; break;
+        case 0xE000ED20u: SHPR3 = v & 0xC0C00000u; break;
+        case 0xE000ED24u: return;
+        case 0xE000ED90u: return;
+        case 0xE000ED94u:
+            if ((v & 1) && core)
+                throw std::runtime_error("Not simulated: the instruction at " + hexs(_insn_addr) + " turns the MPU on "
+                    "(MPU_CTRL). On the Pico the MPU would check every access from now on; picosim does not "
+                    "simulate the MPU's protection, so it stops here. This stop is a limit of picosim.");
+            MPU_CTRL = v & 7; return;
+        case 0xE000ED98u: MPU_RNR = v & 0xF; return;
+        case 0xE000ED9Cu:
+            if (v & 0x10) MPU_RNR = v & 7;
+            MPU_RBAR[MPU_RNR & 7] = v & 0xFFFFFF00u; return;
+        case 0xE000EDA0u: MPU_RASR[MPU_RNR & 7] = v & 0xFFFFFF3Fu; return;
+        default:
+            if (a >= 0xE000E400u && a <= 0xE000E41Cu) { NVIC_IPR[(a - 0xE000E400u) >> 2] = v & 0xC0C0C0C0u; break; }
+            return;
+        }
+        // NVIC and SCB stores that can make an exception takeable act a little later
+        exc_dirty = true;
+        if (core) hold_req = std::max(hold_req, STORE_PEND_DELAY);
+    }
+
+    // Copy every exception-related register from another core (explain.py's
+    // forecasts run a scratch copy of the machine).
+    void copy_exc_state(const CPUCore& o) {
+        PRIMASK = o.PRIMASK; CONTROL = o.CONTROL; sp_other = o.sp_other; IPSR = o.IPSR;
+        exc_pending = o.exc_pending; exc_active = o.exc_active;
+        std::memcpy(pend_at, o.pend_at, sizeof pend_at);
+        VTOR = o.VTOR; SHPR2 = o.SHPR2; SHPR3 = o.SHPR3; SCR = o.SCR; NVIC_ISER = o.NVIC_ISER;
+        std::memcpy(NVIC_IPR, o.NVIC_IPR, sizeof NVIC_IPR);
+        MPU_CTRL = o.MPU_CTRL; MPU_RNR = o.MPU_RNR;
+        std::memcpy(MPU_RBAR, o.MPU_RBAR, sizeof MPU_RBAR); std::memcpy(MPU_RASR, o.MPU_RASR, sizeof MPU_RASR);
+        SYST_CSR = o.SYST_CSR; SYST_RVR = o.SYST_RVR; syst_cvr = o.syst_cvr; syst_tick = o.syst_tick;
+        syst_countflag = o.syst_countflag;
+        hold_until = o.hold_until; hold_req = o.hold_req;
+        svc_host_lo = o.svc_host_lo; svc_host_hi = o.svc_host_hi; unhandled_vector = o.unhandled_vector;
+        sleeping = o.sleeping; sleep_why = o.sleep_why; event_reg = o.event_reg;
+        sev_seen = bus->sev_count;          // this core's own bus: nothing new from it
+        m0_cycles = o.m0_cycles;
+        exc_dirty = true;
+    }
+};
+
+inline bool CPUCore::peer_running() const {
+    const CPUCore* o = bus->core_ptr[1 - core_id];
+    return o && !o->parked && !o->halted;
+}
+
+// ── System ───────────────────────────────────────────────────────────────────
+// The RP2040: two cores on one bus.  Core 1 starts parked, as it sleeps in
+// the boot ROM after reset.  (Running both on one clock is T3.)
+
+struct System {
+    std::shared_ptr<Bus> bus;
+    std::shared_ptr<CPUCore> cores[2];
+
+    System() : bus(std::make_shared<Bus>()) {
+        for (int i = 0; i < 2; ++i) cores[i] = std::make_shared<CPUCore>(bus, i);
+        cores[1]->parked = true;
     }
 };
 
@@ -2233,27 +3546,91 @@ PYBIND11_MODULE(_picosim_core, m) {
     m.attr("ROM_BASE") = ROM_BASE;     m.attr("ROM_SIZE") = ROM_SIZE;
     m.attr("FLASH_BASE") = FLASH_BASE; m.attr("FLASH_SIZE") = FLASH_SIZE;
     m.attr("SRAM_BASE") = SRAM_BASE;   m.attr("SRAM_SIZE") = SRAM_SIZE;
+    m.attr("SRAM_NS_BASE") = SRAM_NS_BASE; m.attr("SRAM_NS_SIZE") = SRAM_NS_SIZE;
+    py::register_exception<HardwareFault>(m, "HardwareFault", PyExc_RuntimeError);
+    py::register_exception<TeachingStop>(m, "TeachingStop", PyExc_RuntimeError);
     m.attr("CODE_SLOTS") = CODE_SLOTS;
+    m.attr("EXC_ENTRY_CYCLES") = EXC_ENTRY_CYCLES;   m.attr("EXC_RETURN_CYCLES") = EXC_RETURN_CYCLES;
+    m.attr("TAIL_CHAIN_CYCLES") = TAIL_CHAIN_CYCLES; m.attr("SVC_CYCLES") = SVC_CYCLES;
+    m.attr("SYSTICK_PEND_DELAY") = SYSTICK_PEND_DELAY; m.attr("STORE_PEND_DELAY") = STORE_PEND_DELAY;
+    m.attr("CPSIE_DELAY") = CPSIE_DELAY; m.attr("CLK_PER_US") = CLK_PER_US;
 
-    py::class_<CPUCore>(m, "CPUCore")
+    py::class_<Bus, std::shared_ptr<Bus>>(m, "Bus",
+        "ROM, flash, SRAM and the peripheral callbacks, shared by the cores on it")
         .def(py::init<>())
+        .def_readwrite("peripheral_read",  &Bus::peripheral_read)
+        .def_readwrite("peripheral_write", &Bus::peripheral_write)
+        .def_readonly("active_core", &Bus::active_core,
+             "The core whose peripheral access is going on (or was the last)")
+        .def("get_memory", [](const Bus& b) {
+            return py::bytes(reinterpret_cast<const char*>(b.sram), SRAM_SIZE);
+        }, "All of SRAM (0x20000000-0x20041FFF).")
+        .def_property("irq_lines",
+             [](const Bus& b) { return b.irq_lines_c[0]; },
+             [](Bus& b, uint32_t v) { b.irq_lines_c[0] = b.irq_lines_c[1] = v; },
+             "IRQ0-31 request lines (bit n = IRQ n asserted): reads core 0's, sets both cores'")
+        .def("core_irq_lines", [](const Bus& b, int c) {
+            if (c != 0 && c != 1) throw py::index_error("core must be 0 or 1");
+            return b.irq_lines_c[c];
+        }, py::arg("core"))
+        .def("set_core_irq_lines", [](Bus& b, int c, uint32_t v) {
+            if (c != 0 && c != 1) throw py::index_error("core must be 0 or 1");
+            b.irq_lines_c[c] = v;
+        }, py::arg("core"), py::arg("lines"))
+        .def_readwrite("lines_cb", &Bus::lines_cb,
+             "lines_cb(core) -> that core's IRQ lines at its own time (bus.active_core = core)")
+        .def("set_irq", [](Bus& b, int n, bool level) {
+            if (n < 0 || n > 31) throw py::index_error("IRQ number must be 0-31");
+            for (uint32_t& l : b.irq_lines_c) { if (level) l |= 1u << n; else l &= ~(1u << n); }
+        }, py::arg("n"), py::arg("level"))
+        .def_readwrite("event_cb", &Bus::event_cb,
+             "event_cb(now) -> next event time: the peripherals' time events (RP2040 cycles)")
+        .def_readwrite("next_event", &Bus::next_event)
+        .def_readwrite("access_hook", &Bus::access_hook,
+             "access_hook(core, cycle): before an LDM/STM/PUSH/POP's 2nd and later accesses (E4)")
+        .def_readwrite("interleave", &Bus::interleave, "Call access_hook (both cores running)")
+        .def_readonly("sev_count", &Bus::sev_count, "SEVs so far (any core): each core's event register sees a new one")
+        .def_readwrite("irq_rise_cb", &Bus::irq_rise_cb,
+             "irq_rise_cb(now) -> (cycle, IRQ mask): when a peripheral line next rises (read-only)");
+
+    py::class_<CPUCore, std::shared_ptr<CPUCore>>(m, "CPUCore")
+        .def(py::init<>(), "A core with a bus of its own")
+        .def(py::init<std::shared_ptr<Bus>, int>(), py::arg("bus"), py::arg("core_id") = 0,
+             "A core on a shared bus")
+        .def_property_readonly("bus", [](const CPUCore& s) { return s.bus_ref; })
+        .def_readonly("core_id", &CPUCore::core_id)
+        .def_readwrite("parked", &CPUCore::parked,
+             "Asleep, as core 1 is after reset: step and run do nothing")
 
         // ── raw memory access (loading, the debugger) ─────────────────────
         // Addresses are the RP2040's; a range must lie inside one of ROM,
-        // flash or SRAM.  These never fault on ROM or flash.
+        // flash or SRAM (either view).  These never fault on ROM or flash.
         .def("load_memory", [](CPUCore& self, py::bytes data, uint32_t addr) {
             auto buf = data.cast<std::string_view>();
             if (!buf.size()) return;
             if (!self.in_one_memory(addr, buf.size()))
                 throw std::runtime_error("load_memory: " + hex32(addr) + " + " + std::to_string(buf.size()) +
                                          " bytes is not inside ROM, flash or SRAM");
-            for (size_t i = 0; i < buf.size(); ++i) self.mem_set(addr + (uint32_t)i, (uint8_t)buf[i]);
+            // one block copy into the memory's array (byte by byte only for the
+            // SRAM view whose addresses are not one straight run)
+            const int k = mem_kind(addr);
+            if (k == MK_ROM) {
+                std::memcpy(self.bus->rom + (addr - ROM_BASE), buf.data(), buf.size());
+            } else if (k == MK_SRAM) {
+                std::memcpy(self.bus->sram + (addr - SRAM_BASE), buf.data(), buf.size());
+            } else if (k == MK_FLASH) {
+                const size_t o = addr - FLASH_BASE;
+                if (o + buf.size() > self.bus->flash.size()) self.bus->flash.resize(o + buf.size(), FLASH_ERASED);
+                std::memcpy(self.bus->flash.data() + o, buf.data(), buf.size());
+            } else {
+                for (size_t i = 0; i < buf.size(); ++i) self.mem_set(addr + (uint32_t)i, (uint8_t)buf[i]);
+            }
         }, py::arg("data"), py::arg("addr"))
         .def("get_memory", [](CPUCore& self) {
-            return py::bytes(reinterpret_cast<const char*>(self.sram), SRAM_SIZE);
+            return py::bytes(reinterpret_cast<const char*>(self.bus->sram), SRAM_SIZE);
         }, "All of SRAM (0x20000000-0x20041FFF): the memory a program changes.")
         .def("get_flash", [](CPUCore& self) {
-            return py::bytes(reinterpret_cast<const char*>(self.flash.data()), self.flash.size());
+            return py::bytes(reinterpret_cast<const char*>(self.bus->flash.data()), self.bus->flash.size());
         }, "Flash from 0x10000000 as loaded (the rest reads as erased, 0xFF).")
         .def("get_mem_slice", [](CPUCore& self, uint32_t addr, uint32_t length) {
             if (length && !self.in_one_memory(addr, length))
@@ -2269,7 +3646,7 @@ PYBIND11_MODULE(_picosim_core, m) {
             self.mem_set(addr, val);
         })
         .def_static("mem_kind", [](uint32_t addr) {
-            static const char* K[] = {"io", "rom", "flash", "sram"};
+            static const char* K[] = {"io", "rom", "flash", "sram", "sram"};   // either view of SRAM
             return std::string(K[mem_kind(addr)]);
         }, "'rom', 'flash', 'sram' or 'io' (anything else) for an address.")
         .def_static("code_slot", [](uint32_t addr) -> py::object {
@@ -2323,13 +3700,100 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_property_readonly("access", [](const CPUCore& s) {
             return s.fetching ? "fetch" : s.count_data ? "data" : "debug";
         }, "What is reading memory right now: an instruction 'fetch', an instruction's 'data' access, or 'debug' (the API)")
-        .def_readwrite("PRIMASK", &CPUCore::PRIMASK)
-        .def_readwrite("CONTROL", &CPUCore::CONTROL)
-        .def_readwrite("PSP", &CPUCore::PSP)
+        .def_property("PRIMASK", [](const CPUCore& s) { return s.PRIMASK; },
+                      [](CPUCore& s, uint32_t v) { s.PRIMASK = v & 1; s.exc_dirty = true; })
+        .def_property("CONTROL", [](const CPUCore& s) { return s.CONTROL; },
+                      [](CPUCore& s, uint32_t v) { s.set_control(v); },
+                      "CONTROL (nPRIV, SPSEL); setting SPSEL in Thread mode makes the other SP the one in use")
+        .def_property("PSP", [](const CPUCore& s) { return s.get_psp(); }, [](CPUCore& s, uint32_t v) { s.set_psp(v); })
+        .def_property("MSP", [](const CPUCore& s) { return s.get_msp(); }, [](CPUCore& s, uint32_t v) { s.set_msp(v); })
+        .def_readonly("IPSR", &CPUCore::IPSR, "The exception being handled (0: Thread mode)")
+        .def_property_readonly("xpsr", &CPUCore::xpsr)
+        .def_property_readonly("psp_in_use", &CPUCore::psp_in_use)
+        .def_readwrite("unhandled_vector", &CPUCore::unhandled_vector,
+             "The OS's default handler (Thumb address): an exception vectored there stops, naming the missing isr_ name")
+        .def_static("exc_label", [](int n) { return exc_label(n); })
+        .def_static("isr_name", [](int n) { return isr_name(n); })
+        .def_readonly("abandon_miss", &CPUCore::abandon_miss)
+        .def_readonly("next_check", &CPUCore::next_check, "the next time the core looks at its exceptions and the peripherals' events")
+        .def("sleep_to", [](CPUCore& c, uint64_t limit) { py::gil_scoped_release r; return c.sleep_to(limit); },
+             "asleep: let time pass up to `limit` (the other core's time); true if the core woke")
+        .def("events_moved", [](CPUCore& c) { c.exc_dirty = true; },
+             "the bus's next_event came forward (a peripheral write): look again at the next boundary")
+        .def_readwrite("svc_host_lo", &CPUCore::svc_host_lo)
+        .def_readwrite("svc_host_hi", &CPUCore::svc_host_hi,
+             "SVCs from addresses svc_host_lo..svc_host_hi call svc_handler (picosim's OS); others are SVCall exceptions")
+        .def_readonly("sleeping", &CPUCore::sleeping, "Asleep in WFI/WFE, and nothing in picosim will wake it yet")
+        .def_readonly("sleep_why", &CPUCore::sleep_why)
+        .def_readwrite("event_reg", &CPUCore::event_reg)
+        .def_readonly("exc_entries", &CPUCore::exc_entries, "Exceptions taken so far")
+        .def_readonly("sleep_cycles", &CPUCore::sleep_cycles, "RP2040 cycles spent asleep")
+        .def_property_readonly("in_exception_seq", [](const CPUCore& s) { return s.in_insn && s.exc_seq != 0; })
+        .def("wake", [](CPUCore& s) {
+            // something outside (a pin, a key) may have pended an exception
+            s.exc_dirty = true;
+            if (s.sleeping) s.sleep_until_wake();
+            return !s.sleeping;
+        }, "Check whether the sleeping core can wake now; True when awake")
+        .def("pend", [](CPUCore& s, int n) {
+            if (n < 1 || n >= EXC_COUNT) throw py::index_error("exception number must be 1-47");
+            s.pend(n, s.m0_cycles);
+        })
+        .def("copy_exc_state", &CPUCore::copy_exc_state, py::arg("other"),
+             "Copy the exception, NVIC, SysTick and stack-pointer state (and m0_cycles) from another core")
+        .def("scs_read", [](CPUCore& s, uint32_t a) -> py::object {
+            uint32_t v; bool cd = s.count_data; s.count_data = false;
+            bool ok = s.scs_read(a & ~3u, v); s.count_data = cd;
+            return ok ? py::object(py::int_(v)) : py::object(py::none());
+        }, "A System Control Space register as the debugger sees it (None: not simulated)")
+        .def("exc_state", [](CPUCore& s) {
+            s.syst_update(s.m0_cycles);
+            py::dict d;
+            auto bits = [](uint64_t m) { std::vector<int> v; for (; m; m &= m - 1) v.push_back(__builtin_ctzll(m)); return v; };
+            d["ipsr"] = s.IPSR; d["mode"] = s.IPSR ? "Handler" : "Thread";
+            d["exception"] = s.IPSR ? py::object(py::str(exc_label((int)s.IPSR))) : py::object(py::none());
+            d["pending"] = bits(s.exc_pending); d["active"] = bits(s.exc_active);
+            d["iser"] = s.NVIC_ISER; d["irq_lines"] = s.bus->irq_lines_c[s.core_id];
+            d["priorities"] = std::vector<uint32_t>(s.NVIC_IPR, s.NVIC_IPR + 8);
+            d["shpr2"] = s.SHPR2; d["shpr3"] = s.SHPR3; d["vtor"] = s.VTOR; d["scr"] = s.SCR;
+            d["exec_priority"] = s.exec_priority();
+            d["primask"] = s.PRIMASK; d["control"] = s.CONTROL;
+            d["msp"] = s.get_msp(); d["psp"] = s.get_psp(); d["sp_name"] = s.psp_in_use() ? "PSP" : "MSP";
+            d["systick"] = py::dict(py::arg("csr") = s.SYST_CSR | (s.syst_countflag ? 1u << 16 : 0u),
+                                    py::arg("rvr") = s.SYST_RVR, py::arg("cvr") = s.syst_cvr);
+            d["sleeping"] = s.sleeping; d["sleep_why"] = s.sleep_why; d["event"] = s.event_reg;
+            d["entries"] = s.exc_entries;
+            return d;
+        }, "The exception state for the views: mode, pending, active, NVIC, SysTick, MSP/PSP")
+        .def("exceptions", [](const CPUCore& s, size_t n) {
+            py::list out;
+            uint64_t have = std::min<uint64_t>(s.exc_log_n, CPUCore::EXC_LOG);
+            n = std::min<uint64_t>(n, have);
+            static const char* K[3] = {"entry", "return", "tail-chain"};
+            for (uint64_t k = s.exc_log_n - n; k < s.exc_log_n; ++k) {
+                const auto& r = s.exc_log[k % CPUCore::EXC_LOG];
+                py::dict d;
+                d["seq"] = r.seq; d["time"] = r.time; d["n"] = r.n; d["kind"] = K[r.kind];
+                d["name"] = r.n ? exc_label(r.n) : std::string("Thread");
+                d["ret"] = r.ret; d["handler"] = r.handler; d["frame"] = r.frame; d["exc_return"] = r.exc_return;
+                out.append(d);
+            }
+            return out;
+        }, py::arg("n") = 64, "The last n exception entries, returns and tail-chains, oldest first")
+        // a BX / BLX / POP {PC} to an even address: the fault waiting at the
+        // target (Explain's forecast copies it, review panel S8)
+        .def_readwrite("invstate_pending", &CPUCore::invstate_pending)
+        .def_readwrite("invstate_pc", &CPUCore::invstate_pc)
+        .def_readwrite("invstate_msg", &CPUCore::invstate_msg)
 
         // ── callbacks ─────────────────────────────────────────────────────
-        .def_readwrite("peripheral_read",  &CPUCore::peripheral_read)
-        .def_readwrite("peripheral_write", &CPUCore::peripheral_write)
+        // the bus's (shared by every core on it)
+        .def_property("peripheral_read",
+            [](const CPUCore& s) { return s.bus->peripheral_read; },
+            [](CPUCore& s, std::function<uint32_t(uint32_t, int)> f) { s.bus->peripheral_read = std::move(f); })
+        .def_property("peripheral_write",
+            [](const CPUCore& s) { return s.bus->peripheral_write; },
+            [](CPUCore& s, std::function<void(uint32_t, uint32_t, int)> f) { s.bus->peripheral_write = std::move(f); })
         .def_readwrite("svc_handler",      &CPUCore::svc_handler)
 
         // ── execution ─────────────────────────────────────────────────────
@@ -2338,6 +3802,9 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def("run", &CPUCore::run,
              py::arg("max_steps") = -1,
              "Run until halted (or max_steps if >= 0). Releases the GIL.")
+        .def("run_until", &CPUCore::run_until, py::arg("max_steps"), py::arg("stops"),
+             "Run up to max_steps, stopping at a (sorted) stop address after the first "
+             "instruction, and just before any SVC #3 (getchar). Returns instructions run.")
         .def("is_32bit_thumb", [](CPUCore&, uint16_t hw) {
             return CPUCore::is_32bit_thumb(hw);
         })
@@ -2361,6 +3828,7 @@ PYBIND11_MODULE(_picosim_core, m) {
             d["branch"] = ci.branch < 0 ? py::object(py::none()) : py::object(py::bool_(ci.branch == 1));
             d["insn_addr"] = ci.insn_addr; d["index"] = ci.index; d["total"] = ci.total;
             d["last"] = ci.last; d["changes"] = changes;
+            d["exception"] = ci.exc;   // nonzero: a cycle of exception n's entry (not an instruction)
             return d;
         }, "Advance exactly one clock cycle; returns a description of the cycle.")
         .def("next_state", &CPUCore::next_state)
@@ -2370,6 +3838,22 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_property_readonly("insn_total", [](const CPUCore& s) { return s.insn_total; })
         .def_readwrite("cycles", &CPUCore::cycles)
         // ── live RP2040 cycle count (picosim/timing.py install) ───────────
+        .def("m0_set_table", [](CPUCore& s, py::bytes narrow,
+                                const std::vector<std::vector<uint32_t>>& wide,
+                                int load_extra, int store_extra, int mul) {
+            // the same table as 65,536 uint16 codes (this machine's byte order,
+            // timing._m0_table_args) in one bytes object: one copy instead of
+            // converting 65,536 Python ints
+            auto buf = narrow.cast<std::string_view>();
+            if (buf.size() != 0x10000 * 2) throw std::invalid_argument("m0_set_table: 131072 bytes expected");
+            for (const auto& w : wide)
+                if (w.size() != 5) throw std::invalid_argument("m0_set_table: wide rows are [m1, v1, m2, v2, code]");
+            s.m0_narrow.resize(0x10000);
+            std::memcpy(s.m0_narrow.data(), buf.data(), buf.size());
+            s.m0_wide = wide;
+            s.m0_apb_load_extra = load_extra; s.m0_apb_store_extra = store_extra; s.m0_mul = mul;
+            s.m0_ready = true;
+        }, "Turn on the live RP2040 cycle count from a bytes table (timing.install calls this)")
         .def("m0_set_table", [](CPUCore& s, const std::vector<uint16_t>& narrow,
                                 const std::vector<std::vector<uint32_t>>& wide,
                                 int load_extra, int store_extra, int mul) {
@@ -2380,6 +3864,9 @@ PYBIND11_MODULE(_picosim_core, m) {
             s.m0_apb_load_extra = load_extra; s.m0_apb_store_extra = store_extra; s.m0_mul = mul;
             s.m0_ready = true;
         }, "Turn on the live RP2040 cycle count (timing.install calls this)")
+        .def("bus_wait", &CPUCore::bus_wait, py::arg("n"),
+             "Wait n cycles for a bus port (Stage 5 T5 contention): the current or next instruction moves later")
+        .def_readwrite("bus_wait_cycles", &CPUCore::bus_wait_cycles, "RP2040 cycles spent waiting for the bus")
         .def_readwrite("m0_cycles", &CPUCore::m0_cycles,
              "RP2040 (Cortex-M0+) cycles of the instructions completed so far (timing.py's m0plus rules)")
         .def_readwrite("m0_untimed", &CPUCore::m0_untimed,
@@ -2458,6 +3945,19 @@ PYBIND11_MODULE(_picosim_core, m) {
         }, py::arg("n") = 64, "The last n completed instructions with their data accesses by region.")
         .def_static("insn_cycle_count", [](uint16_t hw1, uint16_t hw2) {
             return CPUCore::insn_cycle_count(hw1, hw2);
+        })
+        ;
+
+    py::class_<System, std::shared_ptr<System>>(m, "System",
+        "The RP2040's two cores on one bus; core 1 starts parked")
+        .def(py::init<>())
+        .def_readonly("bus", &System::bus)
+        .def("core", [](const System& s, int i) {
+            if (i != 0 && i != 1) throw py::index_error("core must be 0 or 1");
+            return s.cores[i];
+        }, py::arg("i"))
+        .def_property_readonly("cores", [](const System& s) {
+            return std::vector<std::shared_ptr<CPUCore>>{s.cores[0], s.cores[1]};
         })
         ;
 }

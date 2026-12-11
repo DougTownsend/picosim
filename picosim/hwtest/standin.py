@@ -43,6 +43,8 @@ try:
 except ImportError:          # optional: pip install unicorn
     U = A = None
 
+from ..arbiter import accesses
+from ..cpu import CPU
 from ..gpio import GPIO
 from ..timing import pico_row, is_wide, APB_LOAD_EXTRA, APB_STORE_EXTRA
 
@@ -146,6 +148,8 @@ class Chip:
         self.demcr = VC_HARDERR          # the debug domain keeps it over a reset
         self.reset()
 
+    dual = None                          # the second core and its scheduler (Dual), once core 1 is used
+
     def reset(self):
         self.gpio = GPIO()
         # The pads' clock: the core's cycles, plus time for each debugger
@@ -154,7 +158,12 @@ class Chip:
         # pull set through the debugger never reached the pin (gpio.py's pull
         # timing, 2026-11-17).
         self.debug_cycles = 0
-        self.gpio.clock = lambda: self.cycles + self.debug_cycles
+        self.gpio.clock = lambda: (self.dual.now() if self.dual else self.cycles) + self.debug_cycles
+        self.dual = None                 # a reset puts core 1 back in its boot ROM, halted
+        self._reset_core()
+
+    def _reset_core(self):
+        """The state each core has of its own (Dual swaps it), as at reset."""
         self.sio = None                  # divider, interpolators, spinlocks (_sio_model)
         self.cycles = 0
         self.syst = {'csr': 0, 'rvr': 0, 'cvr': 0}
@@ -227,11 +236,16 @@ class Chip:
         self.uc.mem_write(self._striped(off), (value & ((1 << (8 * size)) - 1)).to_bytes(size, 'little'))
 
     def _sio_read(self, uc, off, size, ud):
+        if self.dual is not None and self.dual.sio.handles(SIO[0] + (off & ~3)):
+            return self.dual.sio.read32(SIO[0] + (off & ~3))     # CPUID, FIFOs, spinlocks (picosim's sio.py)
         if SIO_MODEL[0] <= off < SIO_MODEL[1]:      # divider, interpolators, spinlocks, FIFO_ST
             return self._sio_model().read(off & ~3, self.cycles)
         return self.gpio.read32(SIO[0] + (off & ~3)) if off != 0 else 0   # CPUID = 0 (core 0)
 
     def _sio_write(self, uc, off, size, value, ud):
+        if self.dual is not None and self.dual.sio.handles(SIO[0] + (off & ~3)):
+            self.dual.sio.write32(SIO[0] + (off & ~3), value)
+            return
         if SIO_MODEL[0] <= off < SIO_MODEL[1]:
             self._sio_model().write(off & ~3, value, self.cycles)
             return
@@ -429,6 +443,8 @@ class Chip:
             uc.reg_write(A.UC_ARM_REG_PC, pc + 2)
             self._tick(1)
             return 'ok'
+        if self.dual is not None and hw1 in (0xBF20, 0xBF30, 0xBF40):
+            return self.dual.hint(pc, hw1)           # WFE, WFI, SEV with two cores: picosim's rules
         if exc:
             if not self.tbit:
                 self.fault_reason = "INVSTATE: executing with EPSR.T = 0"
@@ -711,13 +727,341 @@ class Chip:
                 raise ValueError(a)
 
 
+# ── the second core (Stage 5 T5) ─────────────────────────────────────────────
+#
+# Core 1 lives on the same Unicorn machine as core 0: the same memory and
+# peripherals, its own registers (a saved Unicorn context) and its own
+# SysTick, NVIC, SCB, event register and divider (PER_CORE).  Dual swaps
+# the two in and out.  Nothing here exists until a debugger uses core 1
+# (its own GDB port, StandIn.port1), so single-core runs are untouched.
+#
+# The cores take turns by picosim's own scheduler: Dual borrows cpu.CPU's
+# run_cores, catch_up, _interleave and the arbiter's helpers unchanged
+# (they are written against a few CPUCore attributes, which _CoreView
+# gives), with picosim's arbiter (arbiter.py) and SIO (sio.py: CPUID, the
+# FIFOs, the spinlocks).  WFE, WFI and SEV follow picosim's core
+# (picosim_core.cpp's do_wait, sleep_to, poll_sev).  So a dual-core result
+# on the stand-in agrees with picosim by construction, like its SysTick: it
+# checks the test runner and the instructions, not the chip's timing.
+# One difference: Unicorn runs an LDM/STM/PUSH/POP whole, so the other
+# core's instructions that picosim runs between its later accesses run
+# just after it instead (the arbitration is the same).
+
+CORE1_BOOT = 0x100                    # picosim's core 1 ROM loop (memmap.CORE1_BOOT)
+CORE1_STACK = 0x20041000              # memmap.CORE1_STACK
+NEVER = (1 << 64) - 1
+PER_CORE = ('sio', 'cycles', 'syst', 'ipsr', 'active', 'pending', 'npriv', 'vtor', 'iser', 'ipr',
+            'shpr2', 'shpr3', 'scr', 'lockup', 'sleeping', 'event', 'tbit', 'fault_reason', 'demcr')
+WFE, WFI, SEV = 0xBF20, 0xBF30, 0xBF40
+
+
+def _core1_rom():
+    """picosim's core 1 boot ROM loop (core1_rom.s), as picosim's ROM has it."""
+    from ..loader import build_core1_rom_elf
+    from ..sim import load_elf
+    mem = load_elf(build_core1_rom_elf())[0]
+    return bytes(mem.rom[CORE1_BOOT:CORE1_BOOT + 0x100])
+
+
+class _CoreView:
+    """One of the stand-in's two cores, with the CPUCore attributes picosim's
+    scheduler uses (m0_cycles, sleeping, parked, halted, step, sleep_to …)."""
+    in_insn = False
+
+    def __init__(self, d, i):
+        self.d, self.core_id = d, i
+        self.parked = False
+        self.halted = False            # stopped: a BKPT, a fault, or the debugger holds it
+        self.stop = None               # why it stopped ('bkpt', 'fault', 'catch', 'lockup')
+        self.steps = 0
+        self.insn_t0 = 0
+        self.bus_wait_cycles = 0
+        self.sleep_why = ''
+        self.sev_seen = 0
+        self.ctx = self.regs = self.attrs = None
+
+    # its state: live on the chip while it is the active core, saved otherwise
+    def _get(self, name):
+        return getattr(self.d.chip, name) if self.d.active == self.core_id else self.attrs[name]
+
+    def _set(self, name, v):
+        if self.d.active == self.core_id:
+            setattr(self.d.chip, name, v)
+        else:
+            self.attrs[name] = v
+
+    m0_cycles = property(lambda s: s._get('cycles'))
+    sleeping = property(lambda s: s._get('sleeping'), lambda s, v: s._set('sleeping', v))
+    event_reg = property(lambda s: s._get('event'), lambda s, v: s._set('event', v))
+
+    def get_reg(self, n):
+        if self.d.active == self.core_id:
+            return self.d.chip.uc.reg_read(_reg(REGS[n])) & 0xFFFFFFFF
+        return self.regs[n]
+
+    pc = property(lambda s: s.get_reg(15))
+    lr = property(lambda s: s.get_reg(14))
+
+    def read16(self, a):
+        return int.from_bytes(self.d.chip.uc.mem_read(a, 2), 'little')
+
+    def read8(self, a):
+        return self.d.chip.uc.mem_read(a, 1)[0]
+
+    def check_halt(self):
+        pass
+
+    # ── running ─────────────────────────────────────────────────────────────
+
+    def step(self):
+        """One instruction (CPUCore.step): the bus's access hook runs for an
+        LDM/STM/PUSH/POP's later accesses, after it (see the note above)."""
+        d = self.d
+        d.activate(self.core_id)
+        if self.halted or self.sleeping:
+            return
+        hook = d.bus.interleave and not d.hook_busy
+        acc = accesses(self) if hook else []
+        chip = d.chip
+        self.insn_t0 = chip.cycles
+        r = chip.step()
+        self.steps += 1
+        if r == 'sleep':
+            self.sleep_why = 'WFI'
+        elif r != 'ok':
+            self.halted, self.stop = True, r
+            if self.core_id == 1:
+                d.c1_reply = 'S05'
+        if len(acc) > 1:
+            d.hook_busy = True
+            try:
+                for off, _, _ in acc[1:]:
+                    d._interleave(self.core_id, self.insn_t0 + off)
+            finally:
+                d.hook_busy = False
+            d.activate(self.core_id)
+
+    def bus_wait(self, n):
+        if n:
+            self.d.activate(self.core_id)
+            self.d.chip._tick(n)
+            self.insn_t0 += n
+            self.bus_wait_cycles += n
+
+    def run(self, n, stops=None):
+        """CPUCore.run / run_until: this core alone, until it stops, is
+        parked (core1_wake), has run n instructions or (stops) reaches one
+        of them after at least one instruction."""
+        k = 0
+        while k < n and not self.halted and not self.parked:
+            if self.sleeping:
+                if not self.sleep_until_wake():
+                    break
+                continue
+            if stops and k and self.pc in stops:
+                break
+            self.step()
+            k += 1
+        return k
+
+    def run_until(self, n, stops):
+        return self.run(n, set(stops))
+
+    # ── sleeping (picosim_core.cpp: could_wake, poll_sev, sleep_to) ─────────
+
+    def poll_sev(self):
+        if self.d.sev_count != self.sev_seen:
+            self.sev_seen = self.d.sev_count
+            self.event_reg = True
+
+    def peer_running(self):
+        o = self.d.cores[1 - self.core_id]
+        return not o.parked and not o.halted
+
+    def could_wake(self, wfe=False):
+        self.d.activate(self.core_id)
+        c = self.d.chip
+        if ((c.syst['csr'] & 3) == 3 and c.syst['rvr']) or c.iser or c._waiting():
+            return True
+        return wfe and self.peer_running()
+
+    def wake_pending(self):
+        self.d.activate(self.core_id)
+        return bool(self.d.chip._waiting())
+
+    @property
+    def next_check(self):
+        s = self._get('syst')
+        if (s['csr'] & 3) == 3 and s['rvr']:
+            return self.m0_cycles + (s['cvr'] or s['rvr'] + 1)
+        return NEVER
+
+    def _advance(self, t):
+        self.d.activate(self.core_id)
+        if t > self.d.chip.cycles:
+            self.d.chip._tick(t - self.d.chip.cycles)
+
+    def _woken(self):
+        if self.sleep_why == 'WFE':
+            self.poll_sev()
+        if self.wake_pending() or (self.sleep_why == 'WFE' and self.event_reg):
+            self.sleeping = False
+            return True
+        return False
+
+    def sleep_to(self, limit):
+        if not self.sleeping:
+            return True
+        for _ in range(1000000):
+            if self._woken():
+                return True
+            nxt = min(self.next_check, limit)
+            if nxt <= self.m0_cycles:
+                if self.m0_cycles >= limit:
+                    return False
+                nxt = self.m0_cycles + 1
+            self._advance(nxt)
+            if self.m0_cycles >= limit and self.next_check > limit:
+                return self._woken()
+        return False
+
+    def sleep_until_wake(self):
+        for _ in range(1000000):
+            if self._woken():
+                return True
+            nxt = self.next_check
+            if nxt == NEVER:
+                return False
+            self._advance(max(nxt, self.m0_cycles + 1))
+        return False
+
+
+class Dual:
+    """The stand-in's two cores and picosim's scheduler for them."""
+    # picosim's own scheduling code (cpu.py), on _CoreView cores
+    run_cores = CPU.run_cores
+    catch_up = CPU.catch_up
+    core1_prelude = CPU.core1_prelude
+    core1_wake = CPU.core1_wake
+    core1_running = CPU.core1_running
+    _step_core = CPU._step_core
+    _interleave = CPU._interleave
+    _first = CPU._first
+    _first_access = CPU._first_access
+    _wins_tie = CPU._wins_tie
+    _arbitrate = CPU._arbitrate
+    _blocked = CPU._blocked
+    _at_getchar = CPU._at_getchar
+
+    def __init__(self, chip):
+        from ..arbiter import Arbiter
+        from ..sio import SIO as PicoSIO
+        self.chip = chip
+        self.active = 0
+        self.cores = [_CoreView(self, 0), _CoreView(self, 1)]
+        self._core = self.cores[0]
+        self.bus = type('Bus', (), {'interleave': False})()
+        self.arbiter = Arbiter(priority=lambda: 0)       # BUS_PRIORITY: the stand-in has no BUSCTRL
+        self.sio = PicoSIO(core_id=lambda: self.active, on_write=self.core1_wake)
+        self._plan = [None, None]
+        self._held_fault = None
+        self._fast_run = False
+        self._core1_waiting = False
+        self.key_waiting = None
+        self.waiting_key = False
+        self.hook_busy = False
+        self.sev_count = 0
+        self.booted = False            # core 1 has run its boot ROM to its first sleep
+        self.c1_reply = None           # core 1's stop reply, for its GDB connection
+        uc = chip.uc
+        rom = _core1_rom()
+        uc.mem_write(CORE1_BOOT, rom)
+        uc.ctl_remove_cache(CORE1_BOOT, CORE1_BOOT + len(rom))
+        # core 1 as after reset: in its boot ROM loop, halted by the debugger
+        c0 = self.cores[0]
+        self._save(c0)
+        chip._reset_core()
+        uc.reg_write(A.UC_ARM_REG_SP, CORE1_STACK)
+        uc.reg_write(A.UC_ARM_REG_PC, CORE1_BOOT)
+        self._save(self.cores[1])
+        self.cores[1].halted = True
+        self._load(c0)
+
+    def _save(self, v):
+        uc = self.chip.uc
+        v.ctx = uc.context_save()
+        v.regs = [uc.reg_read(_reg(REGS[n])) & 0xFFFFFFFF for n in range(16)]
+        v.attrs = {a: getattr(self.chip, a) for a in PER_CORE}
+
+    def _load(self, v):
+        self.chip.uc.context_restore(v.ctx)
+        for a, val in v.attrs.items():
+            setattr(self.chip, a, val)
+
+    def activate(self, i):
+        """Put core i's state on the chip (Unicorn's registers and the
+        chip's per-core attributes)."""
+        if self.active == i:
+            return
+        self._save(self.cores[self.active])
+        self.active = i
+        self._load(self.cores[i])
+
+    def now(self):
+        return max(v.m0_cycles for v in self.cores)
+
+    def hint(self, pc, hw1):
+        """WFE, WFI or SEV on the active core (picosim_core.cpp's exec of
+        the hints and do_wait)."""
+        chip, v = self.chip, self.cores[self.active]
+        chip.uc.reg_write(A.UC_ARM_REG_PC, pc + 2)
+        chip._tick(chip._cost(hw1, 0, None))
+        if hw1 == SEV:
+            chip.event = True                      # every core, this one included
+            self.sev_count += 1
+            v.sev_seen = self.sev_count
+            return 'ok'
+        wfe = hw1 == WFE
+        if wfe:
+            v.poll_sev()
+            if chip.event:
+                chip.event = False
+                return 'ok'
+        if not v.could_wake(wfe):
+            return 'ok'                            # nothing could ever wake it: it goes on
+        chip.sleeping = True
+        v.sleep_why = 'WFE' if wfe else 'WFI'
+        return 'ok'
+
+    def set_clocks(self, c0, c1):
+        """Start both cores' clocks where picosim's are (the test runner's
+        `standin clocks`): the debugger's own code has moved the stand-in's
+        core 0 on, and the order of the two cores' accesses depends on it."""
+        for v, t in zip(self.cores, (c0, c1)):
+            v._set('cycles', int(t))
+        self.arbiter.reset()
+
+    def boot_core1(self):
+        """The debugger resumes core 1 the first time after a reset: it runs
+        its boot ROM loop to its first sleep, then waits there (picosim's
+        core1_prelude)."""
+        c1 = self.cores[1]
+        c1.halted = False
+        if not self.booted:
+            self.booted = True
+            self.core1_prelude()
+            self.activate(0)
+
+
 class StandIn:
     """A GDB server for one client at a time, on 127.0.0.1:port."""
 
-    def __init__(self, port=0):
+    def __init__(self, port=0, chip=None, lock=None, core=0):
         if U is None:
             raise RuntimeError("the stand-in needs Unicorn: pip install unicorn")
-        self.chip = Chip()
+        self.chip = chip or Chip()
+        self.core = core
+        self.lock = lock or threading.RLock()     # both cores' servers share the chip
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.sock.bind(('127.0.0.1', port))
@@ -728,12 +1072,20 @@ class StandIn:
         self.held_stop = None
         self.ack = True
         self._stop = False
+        # core 1's own GDB server on the next free port, as OpenOCD gives each
+        # RP2040 core one (without USE_CORE): see Dual
+        self.core1 = StandIn(0, self.chip, self.lock, 1) if core == 0 else None
+        self.port1 = self.core1.port if self.core1 else None
 
     def start(self):
         threading.Thread(target=self.serve, daemon=True).start()
+        if self.core1:
+            self.core1.start()
         return self
 
     def close(self):
+        if self.core1:
+            self.core1.close()
         self._stop = True
         try:
             self.sock.close()
@@ -834,6 +1186,35 @@ class StandIn:
         return reply
 
     def handle(self, p):
+        if p == 'c':
+            return self._cont1() if self.core else self._cont()
+        with self.lock:
+            chip = self.chip
+            if self.core == 0:
+                if chip.dual is not None:
+                    chip.dual.activate(0)
+                return self._handle(p)
+            if p == '?' or (p[:1] in 'qQ' and not p.startswith('qRcmd')):
+                return self._handle(p)             # the connection's own set-up
+            d = chip.dual or self._dual_on()
+            d.activate(1)
+            try:
+                if p == 's':                       # core 1 alone, one instruction
+                    c1 = d.cores[1]
+                    c1.halted = False
+                    c1.step()
+                    c1.halted, d.c1_reply = True, None
+                    return 'S05'
+                return self._handle(p)
+            finally:
+                if chip.dual is d:
+                    d.activate(0)
+
+    def _dual_on(self):
+        self.chip.dual = Dual(self.chip)
+        return self.chip.dual
+
+    def _handle(self, p):
         chip = self.chip
         if p.startswith('qSupported'):
             return 'PacketSize=4000;qXfer:features:read+;QStartNoAckMode+;hwbreak+'
@@ -874,8 +1255,6 @@ class StandIn:
         if p == 's':
             chip.step()
             return 'S05'
-        if p == 'c':
-            return self._cont()
         if p[:2] in ('Z1', 'z1', 'Z0', 'z0'):
             a = int(p.split(',')[1], 16)
             (self.bps.add if p[0] == 'Z' else self.bps.discard)(a)
@@ -911,10 +1290,15 @@ class StandIn:
             said = "Open On-Chip Debugger 0.12.0 (picosim stand-in)\n"
         elif words[:2] == ['adapter', 'speed']:
             said = "adapter speed: 5000 kHz\n"
+        elif words[:2] == ['standin', 'clocks'] and chip.dual is not None:
+            # the test runner: start both cores' clocks where picosim's are (Dual.set_clocks)
+            chip.dual.set_clocks(int(words[2], 0), int(words[3], 0))
         return said.encode().hex() if said else 'OK'
 
     def _cont(self):
         chip = self.chip
+        if chip.dual is not None and chip.dual.booted:
+            return self._cont_dual()
         first = True
         n = 0
         while True:
@@ -929,6 +1313,75 @@ class StandIn:
             n += 1
             if n % 4096 == 0 and self._interrupted():
                 return 'S02'
+
+    # instructions per run_cores call while two cores run: each command to
+    # core 1's server waits for the chunk in progress (the shared lock)
+    DUAL_CHUNK = 256
+
+    def _cont_dual(self):
+        """Core 0 runs, and core 1 with it while the debugger lets it run:
+        picosim's run_cores, a chunk at a time (the lock is free between
+        chunks for core 1's server).  Core 0 stops on a BKPT, a fault or a
+        breakpoint; core 1's BKPT or fault stops core 1 only (its server
+        sends the stop reply)."""
+        chip = self.chip
+        with self.lock:
+            d = chip.dual
+            c0 = d.cores[0]
+            c0.halted, c0.stop = False, None
+            start = c0.steps
+        while True:
+            with self.lock:
+                if chip.dual is not d:
+                    return self._halted('S05')
+                try:
+                    n = d.run_cores(self.DUAL_CHUNK, stops=self.bps or None)
+                finally:
+                    d.activate(0)
+                if c0.halted or (self.bps and c0.steps > start and c0.pc in self.bps):
+                    if c0.halted and c0.stop == 'bkpt':
+                        c0.halted = False      # stopped on it, not run: it can be resumed
+                    return self._halted('S05')
+                if n == 0:
+                    stuck = True
+                else:
+                    stuck = False
+            if stuck:
+                return self._stuck()
+            if self._interrupted():
+                return 'S02'
+            # let core 1's server take the lock (it waits to send a stop reply
+            # or take a resume): Python's lock is not fair, so without a pause
+            # this thread takes it back at once and core 1 starves (~0.5 s a stop)
+            time.sleep(0.0005)
+
+    def _cont1(self):
+        """Core 1 resumed.  The first time after a reset it runs its boot ROM
+        loop to its first sleep; after that it runs only along with core 0
+        (Dual), so it stands still while core 0 is halted, as picosim's core
+        1 does when core 0's main returns (decision E6).  Returns its stop
+        reply: a BKPT or fault of its own, a reset, or the debugger's ^C."""
+        chip = self.chip
+        with self.lock:
+            d = chip.dual or self._dual_on()
+            d.c1_reply = None
+            d.boot_core1()
+            if d.cores[1].halted:
+                return 'S05'
+        while not self._stop:
+            with self.lock:
+                if chip.dual is not d:
+                    return 'S05'                   # reset: core 1 halted with the chip
+                if d.c1_reply:
+                    reply, d.c1_reply = d.c1_reply, None
+                    return reply
+            if self._interrupted():
+                with self.lock:
+                    if chip.dual is d:
+                        d.cores[1].halted = True
+                return 'S02'
+            time.sleep(0.002)
+        raise ConnectionError
 
     def _stuck(self):
         """Locked up or asleep for good: the core runs on (doing nothing)

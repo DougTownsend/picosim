@@ -18,6 +18,12 @@ The rules are the proposal's §7:
                   F's reset of core 1 before each program it starts, as the
                   SDK's multicore_reset_core1() does (user approved
                   2026-11-17);
+                  and the SIO FIFO, written only by campaign I's own
+                  core 0 routines (never by the debugger) to launch core 1
+                  through the boot ROM handshake into its test routines
+                  at 0x20031000-0x20031FFF (user approved 2026-12-03),
+                  and BUSCTRL BUS_PRIORITY's PROC0/PROC1 bits, only when
+                  campaign I asks, put back after (approved 2026-12-03);
   allowlist       IO_BANK0, PADS_BANK0, RESETS (allowed peripherals' bits,
                   through the SET/CLR/XOR aliases only), SIO GPIO, divider,
                   interpolators and spinlocks, TIMER, PWM, UART, SPI, I2C, ADC,
@@ -124,11 +130,12 @@ def _peripheral(addr):
 
 
 def check_write(addr, width=4, value=0, pins=frozenset(), allow_aircr=False, why='',
-                allow_core1_reset=False):
+                allow_core1_reset=False, allow_bus_priority=False):
     """Raise SafetyError unless writing `value` (`width` bytes) to `addr` is
     allowed.  pins: the GPIOs this run may drive.  allow_core1_reset: let
     exactly PSM_PROC1 through PSM.FRCE_OFF's SET or CLR alias (nothing else
-    in PSM)."""
+    in PSM).  allow_bus_priority: let BUSCTRL BUS_PRIORITY take its PROC0
+    (bit 0) and PROC1 (bit 4) bits only (campaign I, approved 2026-12-03)."""
     pins = frozenset(pins)
     where = f"0x{addr:08X}" + (f" ({why})" if why else '')
     if allow_core1_reset and width == 4 and value == PSM_PROC1 \
@@ -173,6 +180,8 @@ def check_write(addr, width=4, value=0, pins=frozenset(), allow_aircr=False, why
         if value & ~RESETS_ALLOWED:
             raise SafetyError(f"refused: RESETS bits 0x{value & ~RESETS_ALLOWED:08X} at {where} "
                               "would reset a block discovery must not touch")
+        return
+    if name == 'BUSCTRL' and off == 0 and allow_bus_priority and width == 4 and not value & ~0x11:
         return
     if name == 'BUSCTRL' and off not in BUSCTRL_COUNTERS:
         raise SafetyError(f"refused: a write to BUSCTRL {where}: only its performance counters may be written")

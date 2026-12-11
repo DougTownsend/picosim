@@ -19,6 +19,7 @@ answer if the two ever disagree).  Here:
 import glob
 import os
 import random
+import tempfile
 import unittest
 
 from picosim import timing
@@ -95,6 +96,14 @@ class ProgramsTest(unittest.TestCase):
                     except Exception:            # noqa: BLE001 - a program that faults ends there
                         break
                 total, untimed = profile_cycles(core)
+                # beyond the instructions (Stage 4, measured): 12 per exception entry,
+                # a return 13 in place of its BX's 2, a tail-chain 11; time asleep in WFI
+                from picosim._picosim_core import EXC_ENTRY_CYCLES, EXC_RETURN_CYCLES, TAIL_CHAIN_CYCLES
+                log = core.exceptions(256)
+                total += (EXC_ENTRY_CYCLES * sum(e['kind'] == 'entry' for e in log)
+                          + (EXC_RETURN_CYCLES - 2) * sum(e['kind'] == 'return' for e in log)
+                          + (TAIL_CHAIN_CYCLES - 2) * sum(e['kind'] == 'tail-chain' for e in log)
+                          + core.sleep_cycles)
                 self.assertEqual((core.m0_cycles, core.m0_untimed), (total, untimed))
                 ran += 1
         self.assertGreater(ran, 10)
@@ -120,13 +129,11 @@ class RulesTest(unittest.TestCase):
     """A few instructions by hand, against Table 81 and the APB measurement."""
 
     def run_body(self, body, steps):
-        src = os.path.join(ROOT, 'tests', '_live_cycles_tmp.s')
-        with open(src, 'w') as f:
-            f.write(".syntax unified\n.cpu cortex-m0plus\n.thumb\nmain:\n" + body + "\n")
-        try:
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'body.s')
+            with open(src, 'w') as f:
+                f.write(".syntax unified\n.cpu cortex-m0plus\n.thumb\nmain:\n" + body + "\n")
             h = Harness(src)
-        finally:
-            os.remove(src)
         core = h.core
         # run to main, then count only the body
         main = h.prog.label_map['main']

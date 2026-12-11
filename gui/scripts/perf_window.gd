@@ -31,6 +31,7 @@ var mul_select: OptionButton
 var wait_select: OptionButton
 var machine_select: OptionButton
 var n_select: OptionButton
+var top_select: OptionButton  # Costliest instructions: sort by RP2040 or multi-cycle cycles
 var chart
 var pipe_text: RichTextLabel
 var btn_prev: Button
@@ -236,7 +237,26 @@ func _build_metrics() -> void:
 	mix_bars = BarList.new()
 	v.add_child(mix_bars)
 	set_meta("metrics_tail", _rich(v))
-	set_meta("metrics_headings", [h1, h2])   # hidden until something has run
+	# costliest instructions, sorted by the machine the student picks (G5)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	v.add_child(row)
+	var h3 := _rich(row)
+	h3.text = "[b]Costliest instructions[/b]"
+	h3.size_flags_horizontal = Control.SIZE_FILL
+	h3.custom_minimum_size.x = 190
+	var l := Label.new()
+	l.text = "Sort by"
+	row.add_child(l)
+	top_select = OptionButton.new()
+	top_select.add_item("RP2040 (Pico) cycles")
+	top_select.add_item("Multi-cycle cycles")
+	top_select.tooltip_text = "Which machine's cycles put an instruction at the top of the list"
+	top_select.focus_mode = Control.FOCUS_NONE
+	top_select.item_selected.connect(func(_i): if not data.is_empty() and data.get("loaded", false): _fill_metrics())
+	row.add_child(top_select)
+	set_meta("metrics_top", _rich(v))
+	set_meta("metrics_headings", [h1, h2, row])   # hidden until something has run
 
 
 func _build_compare() -> void:
@@ -365,17 +385,30 @@ func _fill_metrics() -> void:
 		phase_bars.set_rows([])
 		mix_bars.set_rows([])
 		get_meta("metrics_tail").text = ""
+		get_meta("metrics_top").text = ""
 		for hd in get_meta("metrics_headings"):
 			hd.visible = false
 		return
 	for hd in get_meta("metrics_headings"):
 		hd.visible = true
 	t += "[table=4]" + _hcell("Machine") + _hcell("Cycles") + _hcell("CPI") + _hcell("Time at %d MHz" % int(mhz))
+	var flash := int(s.get("flash_insns", 0)) > 0
 	for m in ["multicycle", "m0plus", "pipe3"]:
 		var e: Dictionary = s["machines"][m]
-		t += _cell(names[m]) + _cell(_n(e["cycles"])) + _cell(_f(e["cpi"])) + _cell(_time(e["cycles"], mhz))
+		var lbm := " (lower bound)" if flash and m == "m0plus" else ""
+		t += _cell(names[m]) + _cell(_n(e["cycles"]) + lbm) + _cell(_f(e["cpi"])) + _cell(_time(e["cycles"], mhz) + lbm)
 	t += "[/table]\n"
 	t += "[color=%s]%s instructions completed. CPI = cycles per instruction. The RP2040 runs at 125 MHz by default (Pico SDK); the other two machines are teaching designs, shown at the same clock for comparison.[/color]\n" % [dim, _n(s["insns"])]
+	# B6: the count Stretch goals use (challenge.measure): only the program's own code
+	var own: Dictionary = s.get("own", {})
+	if not own.is_empty():
+		t += "\n[b]Your code only[/b] (what Stretch goals count): %s instructions, [b]%s RP2040 (Pico) cycles[/b]%s, %s multi-cycle cycles.\n" % [
+			_n(own["insns"]), _n(own["machines"]["m0plus"]["cycles"]), " (lower bound)" if flash else "",
+			_n(own["machines"]["multicycle"]["cycles"])]
+		t += "[color=%s]The totals above also count picosim's OS code, such as the code inside putchar.[/color]\n" % dim
+	if flash:
+		t += "[color=%s]• Lower bound (assumes XIP cache hits): %s instructions ran from flash. The RP2040 count assumes each one was already in the flash cache (XIP cache). A cache miss takes many more cycles, so a real Pico can be slower.[/color]\n" % [
+			dim, _n(s["flash_insns"])]
 	var un := int(s["machines"]["m0plus"]["untimed"])
 	if un > 0:
 		t += "[color=%s]• %s SVC / BKPT (or non-ARMv6-M) instructions are not in the pipeline totals: the datasheet gives no fixed count for them (Table 81 note e), and picosim runs SVC calls directly. CPI is over the %s timed instructions.[/color]\n" % [
@@ -410,19 +443,23 @@ func _fill_metrics() -> void:
 	var apb := int(s["data"]["reads"][2]) + int(s["data"]["writes"][2])
 	if apb > 0:
 		tail += "[color=%s]• APB accesses (IO_BANK0, PADS_BANK0, …): Table 81 assumes zero wait states, but the bus bridge adds some. A load from an APB peripheral is counted as 4 cycles and a store as 5, as measured on a real RP2040 with Testing.[/color]\n" % dim
+	if int(s["data"]["reads"][0]) > 0:
+		tail += "[color=%s]• A load from flash (0x10000000 and up) is counted as an XIP cache hit, like an instruction fetched from flash. If any of these memory loads read flash, the RP2040 cycles and time are a lower bound, even for code running from SRAM: a cache miss takes many more cycles.[/color]\n" % dim
 	if int(s["data"]["reads"][1]) + int(s["data"]["writes"][1]) > 0:
 		tail += "[color=%s]• SIO accesses go over the Cortex-M0+'s single-cycle IOPORT: on the RP2040 each such load or store takes 1 cycle instead of 2.[/color]\n" % dim
 	var b: Dictionary = s["branches"]
 	tail += "\n[b]Control flow[/b]\n• %s conditional branches, %s taken (%s%%).\n• %s times the PC was redirected (taken branches, calls, returns): each one makes a pipeline throw away what it had fetched — 1 cycle on the 2-stage RP2040, 2 on the 3-stage design.\n" % [
 		_n(b["cond"]), _n(b["cond_taken"]), _f(100.0 * b["cond_taken"] / maxf(1.0, b["cond"]), 1), _n(b["pc_writes"])]
-	tail += "\n[b]Costliest instructions (multi-cycle cycles)[/b]\n[table=5]" + _hcell("Address") + _hcell("Instruction") + _hcell("Runs") + _hcell("Multi-cycle") + _hcell("RP2040")
-	for r in s["top"]:
+	get_meta("metrics_tail").text = tail
+	var by_pico := top_select.selected == 0
+	tail = "[table=5]" + _hcell("Address") + _hcell("Instruction") + _hcell("Runs") + _hcell("Multi-cycle") + _hcell("RP2040")
+	for r in (s.get("top_m0plus", s["top"]) if by_pico else s["top"]):
 		var p = r["cycles"]["m0plus"]
 		tail += _cell("[code]%08X[/code]" % int(r["addr"])) + _cell("[code]%s[/code]" % _esc(str(r["text"]))) + \
 			_cell(_n(r["execs"])) + _cell(_n(r["cycles"]["multicycle"]) if r["cycles"]["multicycle"] != null else "—") + \
 			_cell(_n(p) if p != null else "not timed")
 	tail += "[/table]\n"
-	get_meta("metrics_tail").text = tail
+	get_meta("metrics_top").text = tail
 
 
 static func _sum(a: Array) -> int:
@@ -449,7 +486,9 @@ func _fill_compare() -> void:
 		var a := float(s["machines"][m]["cycles"])
 		var b := float(c["machines"][m]["cycles"])
 		var ch := "same" if a == b else ("%+.1f%%" % (100.0 * (b - a) / a))
-		t += _cell(names[m]) + _cell(_n(a)) + _cell("[b]%s[/b]" % _n(b)) + _cell(ch) + _cell(_f(c["machines"][m]["cpi"])) + _cell(_time(b, mhz))
+		var lb_s := " (lower bound)" if m == "m0plus" and int(s.get("flash_insns", 0)) > 0 else ""
+		var lb_c := " (lower bound)" if m == "m0plus" and int(c.get("flash_insns", 0)) > 0 else ""
+		t += _cell(names[m]) + _cell(_n(a) + lb_s) + _cell("[b]%s[/b]%s" % [_n(b), lb_c]) + _cell(ch) + _cell(_f(c["machines"][m]["cpi"])) + _cell(_time(b, mhz) + lb_c)
 	t += "[/table]\n"
 	var p2 := float(c["machines"]["m0plus"]["cycles"])
 	if p2 > 0:
@@ -465,8 +504,9 @@ func _fill_compare() -> void:
 	t += "\n[b]What each option does[/b]\n"
 	t += "• [b]Multiplier[/b] — the Cortex-M0+ can be built with a fast single-cycle multiplier or a small iterative one that takes 32 cycles. The RP2040 has the fast one. Only MULS changes: 1 → 32 cycles on the pipelines, and its EXECUTE_COMMIT state takes 32 cycles instead of 1 on the multi-cycle machine.\n"
 	t += "• [b]Memory wait states[/b] — slower memory: every MEM.EN cycle of the multi-cycle machine (instruction fetches, loads and stores) waits this many extra cycles. It is not applied to the pipelines: how a pipelined core hides or exposes wait states depends on its prefetch timing, which ARM does not publish for the Cortex-M0+, so a number there would be a guess.\n"
-	t += "• [b]Pipeline depth[/b] — the three machines themselves: no overlap (multi-cycle), 2 stages (RP2040) and 3 stages. More stages overlap more work, but a taken branch throws away more: 1 refill cycle on 2 stages, 2 on 3 stages.\n"
-	t += "\n[color=%s]Exact for each model: cycle counts are computed from this run's actual instructions, branch outcomes and memory addresses. RP2040 counts are datasheet Table 81 (zero wait states).[/color]" % dim
+	var any_flash := int(s.get("flash_insns", 0)) > 0 or int(c.get("flash_insns", 0)) > 0
+	t += "\n[color=%s]Exact for each model: cycle counts are computed from this run's actual instructions, branch outcomes and memory addresses. RP2040 counts are datasheet Table 81 (zero wait states).%s Loads from flash are also counted as XIP cache hits, so if the program loads data from flash (even from code in SRAM) the RP2040 counts and times are a lower bound.[/color]" % [
+		dim, " For code in flash they are a lower bound (assumes XIP cache hits)." if any_flash else ""]
 	compare.text = t
 
 
@@ -489,6 +529,12 @@ func _fill_pipeline() -> void:
 	var sch: Dictionary = data.get("schedule", {})
 	if sch.is_empty():
 		return
+	# B7: number cycles from the program's start, as the main window does:
+	# the run's clock on this machine (untimed SVC / BKPT drawn as 1 cycle)
+	# is the last cycle laid out, so schedule cycle t is shown as t + cyc0
+	var mc: Dictionary = data["custom"]["machines"].get(str(sch["machine"]), {})
+	var clock := int(mc.get("cycles", 0)) + int(mc.get("untimed", 0))
+	chart.cyc0 = clock - int(sch["total"]) + 1
 	chart.set_schedule(sch)
 	if follow or selected > chart.cmax or selected < chart.cmin:
 		selected = chart.last_exec
@@ -513,7 +559,7 @@ func _scroll_to_latest() -> void:
 func _pipe_explain(sch: Dictionary, t: int) -> String:
 	var depth := int(sch["depth"])
 	var dim := _c("dim")
-	var out := "[b]Cycle %d[/b]\n" % (t - int(chart.cmin))
+	var out := "[b]Cycle %d[/b]\n" % (t + int(chart.cyc0))
 	if sch["rows"].is_empty():
 		return "Nothing has run yet."
 	var names := {"F": "Fetch", "D": "Decode", "E": "Execute"}
@@ -623,6 +669,7 @@ class PipeChart extends Control:
 	var cmax := 0
 	var last_exec := 0
 	var selected := -1
+	var cyc0 := 0             # the cycle number shown for schedule cycle 0 (B7)
 	var xoff := 0.0           # horizontal scroll: the label column stays in view
 
 	func _init() -> void:
@@ -666,9 +713,12 @@ class PipeChart extends Control:
 			var r: Dictionary = rows[i]
 			var y := HEAD + i * ROW_H
 			var k := 0
+			var held := "F"   # the stage a "W" (waiting) cell is held in
 			for p in r["stages"]:
 				var c := int(p[0])
 				var st := str(p[1])
+				if st == "F" or st == "D":
+					held = st
 				var rect := Rect2(_col_x(c) + 1, y + 2, CELL - 2, ROW_H - 4)
 				var letter := st
 				if r["flushed"]:
@@ -689,13 +739,18 @@ class PipeChart extends Control:
 						draw_rect(rect, cols["E"], false, 2.0)
 						draw_string(font, rect.position + Vector2(7, 14), "R", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.c("text"))
 						continue
-				draw_rect(rect, cols[st])
+				if st == "W":
+					# waiting in a stage until the next one is free: outlined
+					draw_rect(rect, cols[held], false, 2.0)
+					draw_string(font, rect.position + Vector2(6, 14), "W", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.c("text"))
+					continue
+				draw_rect(rect, cols.get(st, dim))
 				draw_string(font, rect.position + Vector2(8, 14), letter, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, on)
 		# sticky label column: instruction names stay visible while cycles scroll
 		draw_rect(Rect2(xoff, 0, LABEL_W, size.y), Palette.c("surface"))
 		draw_rect(Rect2(xoff, 0, size.x, HEAD), Palette.c("surface"))
 		for c in range(cmin, cmax + 1):
-			var n := c - cmin
+			var n := c + cyc0
 			if n % 5 == 0 and _col_x(c) >= xoff + LABEL_W:
 				draw_string(font, Vector2(_col_x(c) + 3, 38), str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, dim)
 		draw_string(font, Vector2(xoff + 4, 38), "cycle →", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, dim)
@@ -715,7 +770,7 @@ class PipeChart extends Control:
 			draw_string(font, Vector2(lx + 3, 16), e[2], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, on)
 			draw_string(font, Vector2(lx + 18, 16), e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.c("muted"))
 			lx += 74
-		draw_string(font, Vector2(lx, 16), "R refill  ✕ discarded  ? not timed", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.c("muted"))
+		draw_string(font, Vector2(lx, 16), "W waiting  R refill  ✕ discarded  ? not timed", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.c("muted"))
 
 	func _cell_at(at: Vector2) -> Array:
 		if sch.is_empty() or at.x < xoff + LABEL_W:
@@ -736,11 +791,12 @@ class PipeChart extends Control:
 		var ci := _cell_at(at)
 		var rows: Array = sch.get("rows", [])
 		if ci[1] < 0 or ci[1] >= rows.size():
-			return "Cycle %d (click to inspect)" % (ci[0] - cmin) if ci[0] >= cmin else ""
+			return "Cycle %d (click to inspect)" % (ci[0] + cyc0) if ci[0] >= cmin else ""
 		var r: Dictionary = rows[ci[1]]
 		for p in r["stages"]:
 			if int(p[0]) == ci[0]:
-				var nm: String = {"F": "Fetch", "D": "Decode", "E": "Execute"}[str(p[1])]
-				return "Cycle %d · %s\n%08X  %s%s" % [ci[0] - cmin, nm, int(r["addr"]), str(r["text"]),
+				var nm: String = {"F": "Fetch", "D": "Decode", "E": "Execute",
+					"W": "Waiting (held until the next stage is free)"}.get(str(p[1]), str(p[1]))
+				return "Cycle %d · %s\n%08X  %s%s" % [ci[0] + cyc0, nm, int(r["addr"]), str(r["text"]),
 					"\n(discarded: wrong path after a branch)" if r["flushed"] else ""]
 		return "%08X  %s" % [int(r["addr"]), str(r["text"])]

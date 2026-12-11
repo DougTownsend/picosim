@@ -62,8 +62,8 @@ const C_LOW := Color("5b6472")
 const C_IN := Color("61afef")
 const C_CHANGED := Color("f2cc60")
 const C_CHIP_TEXT := Color("7f8794")
-# Colours of things drawn on the board stay fixed; text and the background
-# around it follow the colour scheme (set in _load_colors).
+# Colors of things drawn on the board stay fixed; text and the background
+# around it follow the color scheme (set in _load_colors).
 var C_BG: Color
 var C_TEXT: Color
 var C_DIM: Color

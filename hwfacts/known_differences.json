@@ -1,23 +1,4 @@
 {
  "about": "Differences between picosim and the real RP2040 that are understood. tests/test_hwfacts.py fails only on a difference that is not listed here. Each entry matches by class (faults, decoder, flags, memory, timing), a regex on the encoding's name (from picosim/discover/v6m.py), and optionally regexes on the detail and on 'code' (the first instruction's bytes in hex as stored: '00bc' is 0xBC00). 'reason' is shown in report.md; 'todo' is what is still to decide or do.",
- "known": [
-  {
-   "class": "decoder",
-   "name": "^MRS Rd,spec_reg$",
-   "code": "^eff3",
-   "detail": "^r[0-9]+: chip",
-   "reason": "MRS Rd, MSP while Thread mode runs on PSP (CONTROL.SPSEL = 1, as the agent does): the RP2040 returns MSP. picosim has one SP and returns the SP in use.",
-   "todo": "Decided 2026-11-12 (plan §9, S19 proposal 1): build MSP and PSP in Stage 4, with exception entry and return. Not built yet: remove this entry when it is.",
-   "measured": "B5, chip1, 2026-11-12 (run 20261112-144532): 20 cases"
-  },
-  {
-   "class": "decoder",
-   "name": "^MSR spec_reg,Rn$",
-   "code": "^80f3",
-   "detail": "^sp: chip",
-   "reason": "MSR MSP, Rn while Thread mode runs on PSP: the RP2040 changes MSP, not the SP in use. picosim has one SP and changes it.",
-   "todo": "Decided 2026-11-12 (plan §9, S19 proposal 1): build MSP and PSP in Stage 4, with exception entry and return. Not built yet: remove this entry when it is.",
-   "measured": "B5, chip1, 2026-11-12 (run 20261112-144532): 3 cases"
-  }
- ]
+ "known": []
 }

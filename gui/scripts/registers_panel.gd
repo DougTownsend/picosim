@@ -26,6 +26,7 @@ var dp_labels := {}
 var info_label: Label
 var title_label: Label
 var change_label: Label
+var exc_label: Label             # Thread/Handler mode, MSP/PSP, pending exceptions (Stage 4)
 var _rows := {}                  # address -> Disassembly row, for "changed by"
 var dp_row: HBoxContainer
 var format_select: OptionButton
@@ -68,11 +69,11 @@ func _ready() -> void:
 		_format_chosen = true
 	else:
 		reg_format = _level_format()
+	# connected first, so the format is right before set_level (below) redraws
 	Level.changed.connect(func():
 		if not _format_chosen:
 			reg_format = _level_format()
-			format_select.select(reg_format)
-		update_state(Backend.state))
+			format_select.select(reg_format))
 	format_select = OptionButton.new()
 	for f in FORMATS:
 		format_select.add_item(f)
@@ -128,7 +129,7 @@ func _ready() -> void:
 			"C": "C — Carry: an add carried out of bit 31, or a subtract (CMP) did not need to borrow",
 			"V": "V — Overflow: the last result, read as a signed number, did not fit in 32 bits (its sign came out wrong)"}[f] + \
 			"\nSet by instructions ending in S (ADDS, SUBS, MOVS…) and by CMP. Click to change it."
-		cb.toggled.connect(func(on): Backend.send("set_flag", {"flag": f, "value": 1 if on else 0}))
+		cb.toggled.connect(func(on): Backend.send("set_flag", _to_core({"flag": f, "value": 1 if on else 0})))
 		row.add_child(cb)
 		flag_boxes[f] = cb
 	row.add_child(HelpButton.new("branches", "Flags and branches"))
@@ -140,6 +141,14 @@ func _ready() -> void:
 	change_label.add_theme_font_override("font", font)
 	_font(change_label, 14)
 	v.add_child(change_label)
+
+	exc_label = Label.new()
+	exc_label.clip_text = true
+	exc_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	exc_label.add_theme_font_override("font", font)
+	_font(exc_label, 14)
+	exc_label.visible = false
+	v.add_child(exc_label)
 
 	var dp := HBoxContainer.new()
 	dp_row = dp
@@ -190,7 +199,7 @@ func _measure() -> void:
 	var old_info := info_label.text
 	for n in DP_NAMES:
 		dp_labels[n].text = "%s 0x00000000" % n
-	info_label.text = "Next state: FETCH_ADDR (at instruction boundary)\nInstructions: 0   Cycles: 0"
+	info_label.text = "Next state: FETCH_ADDR (at instruction boundary)\nInstructions: 0   Datapath cycles: 0"
 	info_label.custom_minimum_size.y = 36
 	change_label.custom_minimum_size.y = 36
 	base_size = content.get_combined_minimum_size()
@@ -240,7 +249,7 @@ func _on_reg_submitted(text: String, i: int) -> void:
 	if v == null:
 		_refresh_reg(i)
 		return
-	Backend.send("set_reg", {"reg": i, "value": v})
+	Backend.send("set_reg", _to_core({"reg": i, "value": v}))
 	reg_edits[i].release_focus()
 
 
@@ -290,9 +299,20 @@ func _on_format(i: int) -> void:
 	update_state(Backend.state)
 
 
+## Stage 5 T6: the core the panel shows (main.gd's core tabs put
+## "view_core" in the state it passes); edits go to that core.
+var view_core := 0
+
+func _to_core(args: Dictionary) -> Dictionary:
+	if view_core != 0:
+		args["core"] = view_core
+	return args
+
+
 func update_state(st: Dictionary) -> void:
 	if not st.get("loaded", false):
 		return
+	view_core = int(st.get("view_core", 0))
 	var changed: Array = st.get("changed", [])
 	for i in 16:
 		var e := reg_edits[i]
@@ -325,24 +345,100 @@ func update_state(st: Dictionary) -> void:
 		Backend.set_text(l, "%s %s" % [n, Backend.hex16(dpv[n]) if n.begins_with("IR") else Backend.hex32(dpv[n])])
 		Backend.set_color(l, "font_color", Palette.c("changed") if changed.has(n) else Palette.c("dim"))
 	_show_changes(st)
-	var state_txt: String = st["next_state"]
-	var where := ""
-	if st["in_insn"]:
-		where = ("cycle %d; the total is known after DECODE" % int(st["cycle_index"])) if int(st["insn_total"]) < 0 \
-			else "cycle %d of %d" % [int(st["cycle_index"]), int(st["insn_total"])]
-	else:
-		where = "at instruction boundary"
-	if Level.at_least(3):
-		Backend.set_text(info_label, "Next state: %s (%s)\nInstructions: %d   Cycles: %d" % [
+	_show_exceptions(st)
+	# On the 2-stage pipeline there is no FSM, MAR, MDR or IR: show the
+	# pipeline's own cycle and instruction counts instead.
+	var pv = st.get("pipe")
+	var piped: bool = pv is Dictionary and not (pv as Dictionary).is_empty()
+	dp_row.visible = Level.at_least(3) and not piped
+	if piped:
+		var e = pv.get("E")
+		var ex := "Execute: empty"
+		if e is Dictionary:
+			ex = "Execute: %d of %d cycles" % [int(e["k"]), int(e["cycles"])] if bool(e["timed"]) else "Execute: not timed"
+		Backend.set_text(info_label, "Pipeline cycle %d · %s\nInstructions finished: %d" % [
+			int(pv["cycle"]), ex, int(pv["insns"])])
+	elif Level.at_least(3):
+		var state_txt: String = st["next_state"]
+		var where := ""
+		if st["in_insn"]:
+			# cycle_index counts the cycles already done; the next state is the one after them
+			where = ("%d cycle%s done; total known after FETCH_IR" % [
+				int(st["cycle_index"]), "" if int(st["cycle_index"]) == 1 else "s"]) if int(st["insn_total"]) < 0 \
+				else "%d of %d cycles done" % [int(st["cycle_index"]), int(st["insn_total"])]
+		else:
+			where = "at instruction boundary"
+		Backend.set_text(info_label, "Next state: %s (%s)\nInstructions: %d   Datapath cycles: %d" % [
 			state_txt, where, int(st["steps"]), int(st["cycles"])])
 	info_label.visible = Level.at_least(3)    # below that, the toolbar already counts instructions
 	# Partway through an instruction the CPU diagram shows each box's value
 	# during the cycle (old → new for what the edge loads); say that this
 	# panel is the "after" side, so the two never seem to disagree.
-	var mid: bool = Level.at_least(3) and st["in_insn"]
-	Backend.set_text(title_label, "Registers · after this cycle's clock edge" if mid else "Registers")
-	title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
+	var mid: bool = Level.at_least(3) and st["in_insn"] and not piped
+	if piped:
+		Backend.set_text(title_label, "Registers · after entering Execute")
+		title_label.tooltip_text = "picosim runs each instruction whole as it enters Execute, so its results are already here while it holds Execute for the rest of its cycles."
+	else:
+		Backend.set_text(title_label, ("Core %d · " % view_core if st.has("view_core") else "") +
+			("Registers · after this cycle's clock edge" if mid else "Registers"))
+		title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
 	info_label.tooltip_text = info_label.text
+	if piped:
+		info_label.tooltip_text += "\nPipeline cycles are the RP2040's own clock cycles (Pico cycles), counted from where the 2-stage pipeline started."
+
+
+## One line on exceptions once a program uses them (or from level 3):
+## Thread or Handler mode, which stack pointer SP is, what is pending, and
+## whether the core sleeps in WFI.
+func _show_exceptions(st: Dictionary) -> void:
+	var ex = st.get("exceptions")
+	if typeof(ex) != TYPE_DICTIONARY:
+		exc_label.visible = false
+		return
+	# a pending IRQ that is not enabled (ISER) is only a line that is high: on
+	# the chip core 1's boot ROM leaves a 0 in core 0's FIFO, so SIO_IRQ_PROC0
+	# (IRQ 15) is pending in every program; it does not mean the program uses
+	# exceptions, and it is shown apart, from level 3
+	var iser := int(ex.get("iser", 0))
+	var pend_on := []
+	var pend_off := []
+	var pnums: Array = ex.get("pending", [])
+	var pnames: Array = ex.get("pending_names", [])
+	for i in pnums.size():
+		var n := int(pnums[i])
+		var label := str(pnames[i]) if i < pnames.size() else str(n)
+		if n < 16 or ((iser >> (n - 16)) & 1) == 1:
+			pend_on.append(label)
+		else:
+			pend_off.append(label)
+	var used: bool = int(ex.get("ipsr", 0)) != 0 or not pend_on.is_empty() \
+		or int(ex.get("entries", 0)) > 0 or str(ex.get("sp_name", "MSP")) == "PSP" \
+		or bool(st.get("sleeping", false)) or (int(ex.get("systick", {}).get("csr", 0)) & 1) != 0
+	exc_label.visible = used or Level.at_least(3)
+	if not exc_label.visible:
+		return
+	var parts := []
+	if int(ex.get("ipsr", 0)) != 0:
+		parts.append("Handler mode: %s" % str(ex.get("exception", "")))
+	else:
+		parts.append("Thread mode")
+	parts.append("SP = %s" % str(ex.get("sp_name", "MSP")))
+	if not pend_on.is_empty():
+		parts.append("pending: " + ", ".join(PackedStringArray(pend_on)))
+	if not pend_off.is_empty() and Level.at_least(3):
+		parts.append("line high, not enabled: " + ", ".join(PackedStringArray(pend_off)))
+	if int(ex.get("primask", 0)) != 0:
+		parts.append("PRIMASK on")
+	if bool(st.get("sleeping", false)):
+		parts.append("asleep (%s)" % str(ex.get("sleep_why", "WFI")))
+	Backend.set_text(exc_label, " · ".join(PackedStringArray(parts)))
+	var act: Array = ex.get("active_names", [])
+	exc_label.tooltip_text = ("Thread mode runs the program; Handler mode runs an exception handler (IPSR = its number).\n" +
+		"MSP %s   PSP %s   (Handler mode always uses MSP; Thread mode uses PSP when CONTROL.SPSEL = 1)\n" +
+		"Active: %s\nExceptions taken so far: %d\nVTOR %s") % [
+		Backend.hex32(int(ex.get("msp", 0))), Backend.hex32(int(ex.get("psp", 0))),
+		", ".join(PackedStringArray(act.map(func(x): return str(x)))) if not act.is_empty() else "none",
+		int(ex.get("entries", 0)), Backend.hex32(int(ex.get("vtor", 0)))]
 
 
 func _on_program(prog: Dictionary) -> void:
