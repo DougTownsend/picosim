@@ -153,6 +153,9 @@ var _shown_t := -1000000         # the pipeline cycle drawn
 var _movers: Array = []          # [{tok, from, to, w0, w1, a0, a1, cross}]
 var _prog := 1.0                 # 0 → 1 over the animation
 var still := false               # snapshot mode (user-guide pictures): no animation
+## What the last _draw drew, recorded as it drew it (read-only, for the R1
+## self-check tests/gui/selfcheck): describe() / describe_texts().
+var _drawn := {"texts": [], "head": "", "tokens": [], "rows": []}
 var _dur := 0.0
 
 
@@ -386,18 +389,21 @@ func _text(pos: Vector2, s: String, sz: float, col: Color, f: Font = null, cente
 	if center_w > 0:
 		var tw := fnt.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		pos.x += (center_w * _scale - tw) / 2.0
+	_drawn["texts"].append(s)
 	draw_string(fnt, pos, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 
 
-## Text cut to fit `max_w` virtual units.
-func _fit(pos: Vector2, s: String, sz: float, col: Color, f: Font, max_w: float) -> void:
+## Text cut to fit `max_w` virtual units; returns the text drawn.
+func _fit(pos: Vector2, s: String, sz: float, col: Color, f: Font, max_w: float) -> String:
 	var fs := _fs(sz)
 	var room := max_w * _scale
 	if f.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > room:
 		while s.length() > 1 and f.get_string_size(s + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > room:
 			s = s.left(s.length() - 1)
 		s += "…"
+	_drawn["texts"].append(s)
 	draw_string(f, pos, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	return s
 
 
 func _arrow(pts: PackedVector2Array, col: Color, width: float, dashed: bool) -> void:
@@ -584,6 +590,7 @@ func _redirecting() -> bool:
 # ── main draw ───────────────────────────────────────────────────────────────
 
 func _draw() -> void:
+	_drawn = {"texts": [], "head": "", "tokens": [], "rows": []}
 	draw_rect(Rect2(Vector2.ZERO, size), C_BG)
 	_scale = min(size.x / W, size.y / H)
 	if _scale <= 0.0:
@@ -599,6 +606,7 @@ func _draw() -> void:
 	var head := "RP2040 Cortex-M0+  ·  2-stage pipeline  ·  cycle %d" % cycle
 	if insns > 0:
 		head += "  ·  %d instructions finished  ·  CPI %.2f" % [insns, float(cycle - (int(e["k"]) if e != null else 0)) / insns]
+	_drawn["head"] = head
 	_text(_p(20, 17), head, 13, C_TEXT)
 
 	# stage regions with their lane labels
@@ -657,7 +665,7 @@ func _draw() -> void:
 			var pos: Vector2 = m["from"].lerp(m["to"], f)
 			var w: float = lerpf(m["w0"], m["w1"], f)
 			var a: float = lerpf(m["a0"], m["a1"], f)
-			_draw_token(m["tok"], m["slot"], pos, w, a, m["cross"])
+			_draw_token(m["tok"], m["slot"], pos, w, a, m["cross"], float(m["a1"]) < 0.5)
 	else:
 		for slot in ["F", "E"]:
 			var tok = pipe.get(slot)
@@ -671,6 +679,7 @@ func _draw() -> void:
 	var tag := "model · flash code assumes XIP cache hits"
 	var tfs := _fs(9.5)
 	var tw := font.get_string_size(tag, HORIZONTAL_ALIGNMENT_LEFT, -1, tfs).x
+	_drawn["texts"].append(tag)
 	draw_string(font, _p(W - 8, H - 4) - Vector2(tw, 0), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, tfs, C_DIM)
 
 	_draw_strip()
@@ -816,8 +825,16 @@ func _draw_box(id: String, active: bool) -> void:
 
 
 ## One instruction: a pill labelled with its address and assembly text.
-func _draw_token(tok: Dictionary, slot: String, c: Vector2, w: float, alpha: float, cross: bool) -> void:
+func _draw_token(tok: Dictionary, slot: String, c: Vector2, w: float, alpha: float, cross: bool,
+		leaving := false) -> void:
+	# the token as it is (or, while it moves, as it ends up) drawn in `slot`;
+	# a leaving one fades out on its way out of the slot
+	var rec := {"slot": slot, "leaving": leaving, "alpha": alpha, "text": "", "note": ""}
+	_drawn["tokens"].append(rec)
 	if alpha <= 0.01:
+		# not faded in yet: it shows this once it does
+		rec["text"] = "%08X  %s" % [int(tok["addr"]), str(tok["text"])]
+		rec["note"] = "✕ flushed: wrong path" if cross else _token_note(tok, slot)
 		return
 	var col := _token_color(tok)
 	var r := _token_rect(c, w)
@@ -844,11 +861,11 @@ func _draw_token(tok: Dictionary, slot: String, c: Vector2, w: float, alpha: flo
 	var mc := C_MUTED
 	mc.a = alpha
 	var txt := "%08X  %s" % [int(tok["addr"]), str(tok["text"])]
-	_fit(r.position + Vector2(14, 19) * _scale, txt, 12.5, tc, mono, w - 22)
+	rec["text"] = _fit(r.position + Vector2(14, 19) * _scale, txt, 12.5, tc, mono, w - 22)
 	var note := _token_note(tok, slot) if slot != "" else ""
 	if cross:
 		note = "✕ flushed: wrong path"
-	_fit(r.position + Vector2(14, 37) * _scale, note, 10, C_FLUSH if (flushed or cross) else mc, font, w - 22)
+	rec["note"] = _fit(r.position + Vector2(14, 37) * _scale, note, 10, C_FLUSH if (flushed or cross) else mc, font, w - 22)
 	if flushed or cross:
 		var fc := C_FLUSH
 		fc.a = alpha * 0.8
@@ -889,7 +906,9 @@ func _draw_strip() -> void:
 		var col := _token_color(tok)
 		draw_circle(_p(26, y + rh / 2.0), 4.5 * _scale, col)
 		var lc := C_DIM if bool(tok["flushed"]) else C_TEXT
-		_fit(_p(36, y + rh / 2.0 + 4), "%08X  %s" % [int(tok["addr"]), str(tok["text"])], 10, lc, mono, x0 - 44)
+		var row := {"text": _fit(_p(36, y + rh / 2.0 + 4), "%08X  %s" % [int(tok["addr"]), str(tok["text"])], 10, lc, mono, x0 - 44),
+			"cells": {}}
+		_drawn["rows"].append(row)
 		for cell in tok["cells"]:
 			var u := int(cell[0])
 			var code := str(cell[1])
@@ -898,6 +917,7 @@ func _draw_strip() -> void:
 			var fill := C_STAGE_E if code in ["E", "R"] else C_STAGE_F
 			fill.a = a
 			var label: String = {"F": "Fetch", "E": "Execute", "R": "refill", "W": "waiting"}[code]
+			row["cells"][u] = "✕ flushed" if bool(tok["flushed"]) else label
 			if bool(tok["flushed"]):
 				var g := C_PANEL_ALT
 				g.a = a
@@ -976,6 +996,18 @@ static func stage_text(p: Dictionary) -> Dictionary:
 		else:
 			ft += " is fetched over the AHB-Lite bus. It will execute next cycle if Execute is free."
 	return {"E": et, "F": ft}
+
+
+## What the view last drew: {head, tokens: [{slot, leaving, alpha, text,
+## note}], rows: [{text, cells: {cycle: label}}], texts}.  A token is
+## recorded while it moves into its slot, even before it fades in.
+## Read-only, for the R1 self-check.
+func describe() -> Dictionary:
+	return _drawn.duplicate(true)
+
+
+func describe_texts() -> Array:
+	return _drawn["texts"].duplicate()
 
 
 static func _esc(s: String) -> String:

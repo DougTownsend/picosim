@@ -560,7 +560,7 @@ func _build_toolbar() -> Control:
 	btn_cycle = _button("Step cycle", "Advance one clock cycle. Key: C (F11)", _step_cycle)
 	btn_insn = _button("Step instruction", "Run one instruction, then stop. Key: S (F10)", _step_insn)
 	btn_over = _button("Step over", "Run a whole function call (bl) and stop at the line after it. Key: O\nAny other instruction is just stepped", func(): Backend.send("step_over"))
-	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction. Key: B\nPartway through an instruction it goes back one cycle", func(): Backend.send("step_back"))
+	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction. Key: B", _step_back)
 	btn_run = _button("Run", "Run the program by itself, or pause it. Key: Space (F5)", _toggle_run)
 	btn_run.custom_minimum_size.x = 70
 	for b in [btn_open, examples_menu, btn_reload, btn_settings, _sep()]:
@@ -1035,6 +1035,8 @@ func _apply_level() -> void:
 	var lv: int = Level.current
 	level_select.select(lv - 1)
 	level_select.text = "Level %d" % lv
+	btn_back.tooltip_text = "Undo the last step: go back one instruction. Key: B" + \
+		("\nPartway through an instruction it goes back one clock cycle" if lv >= 3 else "")
 	if lv < 4 and (machine_select.selected == 1 or _pipe_pending):
 		machine_select.select(0)
 		_on_machine(0)
@@ -1326,6 +1328,12 @@ func _step_insn() -> void:
 	Backend.send("step_insn")
 
 
+## Step back: one instruction, or from Level 3 (where clock cycles are
+## taught) one clock cycle when partway through an instruction.
+func _step_back() -> void:
+	Backend.send("step_back", {} if Level.at_least(3) else {"whole": true})
+
+
 func _toggle_run() -> void:
 	if Backend.state.get("running", false):
 		Backend.send("pause")
@@ -1569,7 +1577,7 @@ func _step_key(k: InputEventKey) -> bool:
 		KEY_S:
 			if not btn_insn.disabled: _step_insn()
 		KEY_B:
-			if not btn_back.disabled: Backend.send("step_back")
+			if not btn_back.disabled: _step_back()
 		KEY_O:
 			if Level.at_least(2) and not btn_over.disabled: Backend.send("step_over")
 		KEY_C:
@@ -1586,6 +1594,14 @@ func _step_key(k: InputEventKey) -> bool:
 # ── backend events ──────────────────────────────────────────────────────────
 
 func _on_state(st: Dictionary) -> void:
+	# Show the panels (or the welcome page) before updating them: a panel
+	# that is hidden skips the update (the Memory tab, the cycle inspector),
+	# so the first program loaded would otherwise wait for the next step.
+	var loaded: bool = st.get("loaded", false)
+	var opening := loaded == welcome.visible
+	if opening:
+		welcome.visible = not loaded
+		panels.visible = loaded
 	core_tabs.update_state(st)
 	_show_core_badge(st)
 	var vst := _view_state(st)
@@ -1620,10 +1636,7 @@ func _on_state(st: Dictionary) -> void:
 			pipe_caption.text = cap
 			pipe_caption.get_v_scroll_bar().value = scroll
 	_update_controls()
-	var loaded: bool = st.get("loaded", false)
-	if loaded == welcome.visible:
-		welcome.visible = not loaded
-		panels.visible = loaded
+	if opening:
 		if loaded:
 			var cfg := ConfigFile.new()
 			cfg.load(SETTINGS)

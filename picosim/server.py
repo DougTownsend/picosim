@@ -1497,10 +1497,15 @@ class Server:
             return (c.steps - 1, c.cycle_index)
         return (c.steps, 0)
 
-    def _back_target(self):
-        """Where one Step back goes, or None at the very start."""
+    def _back_target(self, whole=False):
+        """Where one Step back goes, or None at the very start.  `whole`
+        (Levels 1-2, where clock cycles are not taught yet): partway through
+        an instruction (waiting in getchar for a key), undo the last whole
+        instruction instead of one clock cycle."""
         c = self.core
         done, k = self._pos()
+        if whole:
+            k = 0
         if k > 1:
             return (done, k - 1)                 # one cycle back, same instruction
         if k == 1:
@@ -1643,7 +1648,7 @@ class Server:
             return
         self.running = False
         self.stop_at = None
-        target = self._back_target()
+        target = self._back_target(bool(msg.get('whole')))
         if target is None:
             return self.error("Already at the start of the program: there is nothing to step back to.")
         before = self._pos()

@@ -8,12 +8,16 @@ const HelpButton := preload("res://scripts/help_button.gd")
 
 signal cycle_selected(info: Dictionary)
 
-const PHASES := ["FETCH", "DECODE", "EVALUATE ADDRESS", "FETCH OPERANDS", "EXECUTE", "STORE RESULT"]
+## EXCEPTION is not one of the instruction cycle's six phases: exception
+## entry and return (Stage 4) run as cycles of their own, and its chip shows
+## only while the cycles listed include one.
+const PHASES := ["FETCH", "DECODE", "EVALUATE ADDRESS", "FETCH OPERANDS", "EXECUTE", "STORE RESULT", "EXCEPTION"]
 const StateInfo := preload("res://scripts/state_info.gd")
 ## Palette key for each phase's color.
 const PHASE_KEYS := {
 	"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
 	"FETCH OPERANDS": "cyan", "EXECUTE": "red", "STORE RESULT": "green",
+	"EXCEPTION": "sel",
 }
 
 var insn_label: Label
@@ -82,7 +86,7 @@ func _ready() -> void:
 	for p in PHASES:
 		var chip := Label.new()
 		chip.text = {"FETCH": "F", "DECODE": "D", "EVALUATE ADDRESS": "EA",
-			"FETCH OPERANDS": "FO", "EXECUTE": "EX", "STORE RESULT": "SR"}[p]
+			"FETCH OPERANDS": "FO", "EXECUTE": "EX", "STORE RESULT": "SR", "EXCEPTION": "EXC"}[p]
 		chip.tooltip_text = p
 		chip.mouse_filter = Control.MOUSE_FILTER_PASS
 		chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -93,6 +97,7 @@ func _ready() -> void:
 		chip.add_theme_stylebox_override("normal", csb)
 		phase_row.add_child(chip)
 		phase_chips[p] = chip
+	phase_chips["EXCEPTION"].visible = false
 
 	list = ItemList.new()
 	list.tooltip_text = "This instruction's clock cycles so far, numbered from 0: click one to see it on the diagram"
@@ -293,6 +298,7 @@ func _next() -> void:
 
 func _show_selected() -> void:
 	btn_prev.disabled = selected <= 0
+	phase_chips["EXCEPTION"].visible = history.any(func(h): return str(h.get("phase", "")) == "EXCEPTION")
 	for p in phase_chips:
 		var chip: Label = phase_chips[p]
 		var csb: StyleBoxFlat = chip.get_theme_stylebox("normal")
