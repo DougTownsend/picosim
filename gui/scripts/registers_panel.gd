@@ -166,7 +166,7 @@ func _ready() -> void:
 
 	info_label = Label.new()
 	info_label.clip_text = true
-	info_label.custom_minimum_size.y = 36
+	info_label.custom_minimum_size.y = 20   # one line: the next FSM state
 	info_label.mouse_filter = Control.MOUSE_FILTER_PASS
 	info_label.add_theme_font_override("font", font)
 	_font(info_label, 14)
@@ -199,8 +199,8 @@ func _measure() -> void:
 	var old_info := info_label.text
 	for n in DP_NAMES:
 		dp_labels[n].text = "%s 0x00000000" % n
-	info_label.text = "Next state: FETCH_ADDR (at instruction boundary)\nInstructions: 0   Datapath cycles: 0"
-	info_label.custom_minimum_size.y = 36
+	info_label.text = "Next state: FETCH_ADDR"
+	info_label.custom_minimum_size.y = 20   # one line: the next FSM state
 	change_label.custom_minimum_size.y = 36
 	base_size = content.get_combined_minimum_size()
 	info_label.text = old_info
@@ -238,7 +238,7 @@ func _fit() -> void:
 			f[0].add_theme_font_size_override("font_size", int(round(f[1] * s)))
 		for w in _widths:
 			w[0].custom_minimum_size.x = w[1] * s
-		info_label.custom_minimum_size.y = 36 * s
+		info_label.custom_minimum_size.y = 20 * s
 		change_label.custom_minimum_size.y = 36 * s
 	content.position = Vector2.ZERO
 	content.size = Vector2(avail.x, maxf(avail.y, content.get_combined_minimum_size().y))
@@ -351,26 +351,11 @@ func update_state(st: Dictionary) -> void:
 	var pv = st.get("pipe")
 	var piped: bool = pv is Dictionary and not (pv as Dictionary).is_empty()
 	dp_row.visible = Level.at_least(3) and not piped
-	if piped:
-		var e = pv.get("E")
-		var ex := "Execute: empty"
-		if e is Dictionary:
-			ex = "Execute: %d of %d cycles" % [int(e["k"]), int(e["cycles"])] if bool(e["timed"]) else "Execute: not timed"
-		Backend.set_text(info_label, "Pipeline cycle %d · %s\nInstructions finished: %d" % [
-			int(pv["cycle"]), ex, int(pv["insns"])])
-	elif Level.at_least(3):
-		var state_txt: String = st["next_state"]
-		var where := ""
-		if st["in_insn"]:
-			# cycle_index counts the cycles already done; the next state is the one after them
-			where = ("%d cycle%s done; total known after FETCH_IR" % [
-				int(st["cycle_index"]), "" if int(st["cycle_index"]) == 1 else "s"]) if int(st["insn_total"]) < 0 \
-				else "%d of %d cycles done" % [int(st["cycle_index"]), int(st["insn_total"])]
-		else:
-			where = "at instruction boundary"
-		Backend.set_text(info_label, "Next state: %s (%s)\nInstructions: %d   Datapath cycles: %d" % [
-			state_txt, where, int(st["steps"]), int(st["cycles"])])
-	info_label.visible = Level.at_least(3)    # below that, the toolbar already counts instructions
+	# G1-a: the counts are said once, in Explain's header (and the run's
+	# totals in the toolbar); here only the FSM state that comes next.
+	if not piped and Level.at_least(3):
+		Backend.set_text(info_label, "Next state: %s" % str(st["next_state"]))
+	info_label.visible = Level.at_least(3) and not piped
 	# Partway through an instruction the CPU diagram shows each box's value
 	# during the cycle (old → new for what the edge loads); say that this
 	# panel is the "after" side, so the two never seem to disagree.
@@ -382,9 +367,7 @@ func update_state(st: Dictionary) -> void:
 		Backend.set_text(title_label, ("Core %d · " % view_core if st.has("view_core") else "") +
 			("Registers · after this cycle's clock edge" if mid else "Registers"))
 		title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
-	info_label.tooltip_text = info_label.text
-	if piped:
-		info_label.tooltip_text += "\nPipeline cycles are the RP2040's own clock cycles (Pico cycles), counted from where the 2-stage pipeline started."
+	info_label.tooltip_text = "The FSM state the next clock cycle runs. Explain this step says how far through the instruction the CPU is."
 
 
 ## One line on exceptions once a program uses them (or from level 3):

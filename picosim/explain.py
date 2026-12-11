@@ -1689,6 +1689,48 @@ def _edit_now(srv):
             'detail': [[1, "Step back undoes this too, and Reload puts everything back as the file says."]]}
 
 
+_REG_INDEX = {**{f"R{i}": i for i in range(13)}, 'SP': 13, 'LR': 14, 'PC': 15}
+
+
+def cycle_snaps(start, history, i):
+    """The machine just before and just after cycle `i` of the instruction
+    on hand, rebuilt from `start` (snap() when the instruction began) and
+    the cycles' recorded changes: (pre, post), each with regs, flags and
+    datapath as snap() has them."""
+    def apply(sn, info):
+        for ch in info['changes']:
+            if ch['kind'] == 'reg' and ch['name'] in _REG_INDEX:
+                sn['regs'][_REG_INDEX[ch['name']]] = ch['new']
+            elif ch['kind'] == 'flag':
+                sn['flags'][ch['name']] = ch['new']
+            elif ch['kind'] == 'datapath':
+                sn['datapath'][ch['name']] = ch['new']
+    pre = dict(start, regs=list(start['regs']), flags=dict(start['flags']),
+               datapath=dict(start['datapath']))
+    for info in history[:i]:
+        apply(pre, info)
+    post = dict(pre, regs=list(pre['regs']), flags=dict(pre['flags']), datapath=dict(pre['datapath']))
+    apply(post, history[i])
+    return pre, post
+
+
+def past_cycle(srv, i):
+    """G1-a: Explain's words for an earlier cycle of the instruction on hand,
+    picked in the cycle inspector: {kind: 'past_cycle', index, now, next: None},
+    or None when there is no such cycle to tell."""
+    c = srv.core
+    if c is None or srv.insn_snap is None or not 0 <= i < len(srv.history):
+        return None
+    pre, post = cycle_snaps(srv.insn_snap, srv.history, i)
+    info = srv.history[i]
+    now = srv.explainer.cycle_now(info, pre, post, srv.prog.asm_map.get(info['insn_addr'], '???'), c)
+    later = len(srv.history) - 1 - i
+    now['simple'] = (f"Looking back: {later} cycle{'s' if later != 1 else ''} of this instruction "
+                     f"{'have' if later != 1 else 'has'} run since this one. " + now['simple'] +
+                     " Click the newest cycle in the cycle inspector, or step, to come back.")
+    return {'kind': 'past_cycle', 'index': i, 'now': now, 'next': None}
+
+
 def build(srv):
     """The explanation of the server's last user action: {kind, now, next}.
     Each section is {head, simple, detail: [[level, text]], …}; an

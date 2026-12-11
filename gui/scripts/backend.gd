@@ -41,6 +41,7 @@ signal hw_message(msg: Dictionary)
 signal machine_waiting(msg: Dictionary)
 ## Inside a datapath block (picosim/inside.py): gates and truth table for one bit.
 signal inside_received(data: Dictionary)
+signal explain_cycle_received(data: Dictionary)   # G1-a: an earlier cycle, for Explain
 
 var tcp := StreamPeerTCP.new()
 var port := 0
@@ -198,6 +199,8 @@ func _handle(msg: Variant) -> void:
 			machine_waiting.emit(msg)
 		"inside":
 			inside_received.emit(msg)
+		"explain_cycle":
+			explain_cycle_received.emit(msg)
 		"serial_ports":
 			serial_ports_listed.emit(msg["ports"])
 		"flash_done":

@@ -162,9 +162,26 @@ func _save(key: String, value: Variant) -> void:
 	cfg.save(SETTINGS)
 
 
+## G1-a: an earlier cycle picked in the cycle inspector ({} for none),
+## shown until the live explanation changes (the student steps).
+var _past: Dictionary = {}
+var _past_live = null              # the live explanation's id when it was asked for
+
+
+func show_past(e: Variant) -> void:
+	_past = e if e is Dictionary else {}
+	var live = Backend.state.get("explain")
+	_past_live = live.get("id") if live is Dictionary else null
+	_key = null
+	update_state(_st if not _st.is_empty() else Backend.state)
+
+
 func update_state(st: Dictionary) -> void:
-	var h := "core 0: what its last step did, and what happens next" if int(st.get("view_core", 0)) == 1 \
-		else "what the last step did, and what happens next"
+	var h := counter(st) if Level.at_least(3) and st.get("loaded", false) else ""
+	if h == "":
+		h = "what the last step did, and what happens next"
+	if int(st.get("view_core", 0)) == 1:
+		h = "core 0: " + h
 	if hint.text != h:
 		hint.text = h
 	_st = st
@@ -175,6 +192,11 @@ func update_state(st: Dictionary) -> void:
 		e = {"kind": "pico"}
 	if not (e is Dictionary):
 		return
+	if not _past.is_empty():
+		if e.get("id") == _past_live and e.get("kind") != "running":
+			e = _past
+		else:
+			_past = {}                     # the student stepped: back to the live explanation
 	# the machine too: the encoding's "→ block" lines and the timing depend on it
 	var key := [e.get("kind"), e.get("id"), detail, enc_open, Level.current, str(st.get("machine", "multicycle"))]
 	if key == _key:
@@ -182,6 +204,27 @@ func update_state(st: Dictionary) -> void:
 	_key = key
 	body.text = _build(e)
 	body.scroll_to_line(0)
+
+
+## G1-a: at Levels 3-4 this is the one place that says where the CPU is in
+## the program (the toolbar keeps the run's totals): the step, as the
+## walkthrough numbers it, and how far through it the cycles are.
+static func counter(st: Dictionary) -> String:
+	var pv = st.get("pipe")
+	if pv is Dictionary and not (pv as Dictionary).is_empty():
+		var e = pv.get("E")
+		var ex := "Execute is empty"
+		if e is Dictionary:
+			ex = ("Execute: cycle %d of %d" % [int(e["k"]), int(e["cycles"])]) if bool(e["timed"]) else "Execute: not timed"
+		return "pipeline cycle %d · %s" % [int(pv["cycle"]), ex]
+	var n := int(st.get("steps", 0))
+	if not st.get("in_insn", false):
+		return "before step %d" % (n + 1) if not st.get("halted", false) else "finished after step %d" % n
+	var k := int(st.get("cycle_index", 0))
+	var total := int(st.get("insn_total", -1))
+	if total < 0:
+		return "step %d · %d datapath cycle%s done" % [n, k, "" if k == 1 else "s"]
+	return "step %d · %d of %d datapath cycles done" % [n, k, total]
 
 
 ## The explanation as BBCode.

@@ -926,25 +926,15 @@ static func _empty_e_text(p: Dictionary) -> String:
 	return "(empty: the pipeline starts here; the next instruction is being fetched)"
 
 
-## BBCode explaining the cycle shown (main.gd's caption panel).
-static func caption(p: Dictionary, footnote := true) -> String:
+
+## G1-a: one line under the pipeline (Explain this step tells the cycle).
+static func caption_line(p: Dictionary) -> String:
 	if p.is_empty():
 		return ""
-	var dim := Palette.hex("dim")
-	var st := stage_text(p)
-	var out := "[b]Pipeline cycle %d[/b]\n" % int(p["cycle"])
-	out += "\n[color=%s][b]Decode + Execute[/b][/color] — %s\n" % [Palette.hex("stage_e"), st["E"]]
-	out += "\n[color=%s][b]Fetch[/b][/color] — %s\n" % [Palette.hex("stage_f"), st["F"]]
-	if not footnote:
-		return out
 	var e = p.get("E")
-	var hold := " It then holds Execute for the rest of its cycles."
-	if e != null and bool(e["timed"]):
-		hold = " The one in Execute entered it %s and holds Execute for %d cycle%s in all." % [
-			"this cycle" if int(e["k"]) == 1 else ("1 cycle ago" if int(e["k"]) == 2 else "%d cycles ago" % (int(e["k"]) - 1)),
-			int(e["cycles"]), "" if int(e["cycles"]) == 1 else "s"]
-	out += "\n[color=%s]picosim runs each instruction whole as it enters Execute: its results are committed at once, so the registers already show them.%s Step cycle (F11) moves the pipeline one cycle; Step instruction (F10) jumps to the next instruction's first Execute cycle.[/color]" % [dim, hold]
-	return out
+	var what := "Execute is empty" if e == null else "Execute: [code]%s[/code]" % _esc(str(e["text"]))
+	return "[b]Pipeline cycle %d[/b] · %s   [color=%s](Explain this step says what each stage does)[/color]" % [
+		int(p["cycle"]), what, Palette.hex("dim")]
 
 
 ## What each stage holds in cycle view `p`, in BBCode: {"E": …, "F": …}.
