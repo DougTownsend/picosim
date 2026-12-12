@@ -404,6 +404,15 @@ class CPU:
         self.busctrl = BusCtrl()
         self.arbiter = Arbiter(priority=(lambda b=self.busctrl: b.value))
         self._plan = [None, None]       # per core: [its instruction's accesses, the next one's index]
+        # The two-core loop of run_cores in C++ (R3): the same rules, about
+        # 40x faster.  PICOSIM_PY_SCHED=1 runs the Python loop below instead
+        # (the reference tests/test_sched_native.py compares it with).
+        self._sched = None
+        if hasattr(_core_mod, 'Sched') and os.environ.get('PICOSIM_PY_SCHED') != '1':
+            from .arbiter import APB_BUSY_LOAD, APB_BUSY_STORE
+            self._sched = _core_mod.Sched()
+            self._sched.apb_busy_load, self._sched.apb_busy_store = APB_BUSY_LOAD, APB_BUSY_STORE
+            self._sched.priority = (lambda b=self.busctrl: b.value)
         # The server's "is a key waiting?" (None: always, as the CLI's stdin
         # and Step back's replay).  A core about to call getchar with no key
         # does not run; the run stops with waiting_key set (as core 0's
@@ -607,6 +616,15 @@ class CPU:
                 if not woke or c0.halted:
                     break                                   # ended, a stop, getchar, or asleep for good
                 continue
+            if self._sched is not None:
+                k, why = self._run_both(c0, c1, max_steps - n, n, stops, core0_steps)
+                n += k
+                if why == 2:
+                    self.waiting_key = True                 # a getchar with no key: wait for one
+                    return n
+                if why == 1:
+                    continue                                # core 1 stopped: core 0 alone
+                break
             self.bus.interleave = True
             a, b = (c0, c1) if self._first(c0, c1) is c0 else (c1, c0)
             if a.sleeping and not a.sleep_to(b.m0_cycles):
@@ -636,6 +654,34 @@ class CPU:
         if not c0.halted:
             n += self.catch_up()
         return n
+
+    _PORT_IDX = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 'ROM': 6, 'APB': 7}
+    _PORT_KEY = {v: k for k, v in _PORT_IDX.items()}
+
+    def _run_both(self, c0, c1, max_steps, n_before, stops, core0_steps):
+        """run_cores' two-core loop in C++ (Sched.run_both), with the
+        arbiter's state handed over and back.  Returns (instructions, why)."""
+        a, s, P, K = self.arbiter, self._sched, self._PORT_IDX, self._PORT_KEY
+        s.load_arbiter([(P[p], t, c) for p, (t, c) in a.granted.items()],
+                       [(P[p], c, t) for (p, c), t in a.last.items()],
+                       a.apb_free, tuple(a.waits),
+                       [(c, t, w, P[p]) for c, t, w, p in a.log])
+        try:
+            return s.run_both(c0, c1, max_steps, n_before, stops is not None, list(stops or ()),
+                              -1 if core0_steps is None else core0_steps, self.key_waiting)
+        except Exception as e:                              # a fault: say which core
+            if s.fault_core == 1 and e.args and isinstance(e.args[0], str) \
+                    and not e.args[0].startswith('Core 1'):
+                e.args = (f"Core 1: {e.args[0]}",) + e.args[1:]
+            raise
+        finally:
+            g, last, apb, waits, log = s.store_arbiter()
+            a.granted = {K[p]: (t, c) for p, t, c in g}
+            a.last = {(K[p], c): t for p, c, t in last}
+            a.apb_free = apb
+            a.waits = list(waits)
+            a.log = [(c, t, w, K[p]) for c, t, w, p in log]
+            self._plan = [None, None]
 
     def progress_mark(self):
         """Changes whenever either core moves (an instruction or time asleep)."""

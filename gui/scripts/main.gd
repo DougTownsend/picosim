@@ -1413,7 +1413,7 @@ func _on_connect() -> void:
 
 func _on_machine(idx: int) -> void:
 	_pipe_pending = false
-	if notice_bar.key == "pipe_wait":
+	if notice_bar.key in ["pipe_wait", "pipe_on"]:      # about the machine before: no longer true
 		notice_bar.hide_notice()
 	Backend.send("set_machine", {"machine": MACHINES[idx]})
 	_apply_machine()

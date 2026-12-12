@@ -289,7 +289,9 @@ func _follow(st: Dictionary) -> void:
 		var pv = st.get("pipe")
 		var e = pv.get("E") if pv is Dictionary else null
 		if e is Dictionary:
-			i -= 1
+			# the step in Execute: its own number (the core may be partway
+			# through the next one already, as in getchar waiting for a key)
+			i = int(e["seq"]) - 1 if e.get("seq") != null else i - 1
 			k = int(e.get("k", 1)) + (1 if i == 0 else 0)   # step 0's first cycle is the first fetch
 			addr = int(e.get("addr", -1))
 		elif i == 0:

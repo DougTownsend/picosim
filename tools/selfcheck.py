@@ -13,6 +13,7 @@ over every example at every level, then:
     python3 tools/selfcheck.py                  # everything
     python3 tools/selfcheck.py --quick          # 3 examples, short runs
     python3 tools/selfcheck.py --examples examples/01_hello.s --levels 1 3
+    python3 tools/selfcheck.py --fuzz 40 --seed 7   # D4: then 40 random actions each
 
 Writes reports/selfcheck-<commit>.json and prints a summary.  Exit status 1
 when there is any R1 mismatch or R2 failure.
@@ -197,6 +198,10 @@ def main():
     ap.add_argument('--cycles', type=int, default=30)
     ap.add_argument('--back', type=int, default=5)
     ap.add_argument('--quick', action='store_true', help='3 examples, 15 steps, 10 cycles, 3 back')
+    ap.add_argument('--fuzz', type=int, default=0, metavar='N',
+                    help='then N random actions per example and level (D4), checked after each')
+    ap.add_argument('--seed', type=int, default=1, help='the random actions\' seed (the same seed repeats them)')
+    ap.add_argument('--script', nargs='*', help='these actions instead of random ones (e.g. level:3 step_insn)')
     ap.add_argument('--out', help='report path (default reports/selfcheck-<commit>.json)')
     ap.add_argument('--log', help='save the Godot output here')
     a = ap.parse_args()
@@ -206,6 +211,10 @@ def main():
              [os.path.join(ROOT, 'examples', 'c', '03_count_loop.c')]
         a.steps, a.cycles, a.back = 15, 10, 3
     plan = {'examples': ex, 'levels': a.levels, 'steps': a.steps, 'cycles': a.cycles, 'back': a.back}
+    if a.fuzz or a.script:
+        plan['fuzz'] = {'actions': a.fuzz, 'seed': a.seed}
+        if a.script:
+            plan['fuzz']['script'] = a.script
     res = run_gui(plan, log=a.log)
     terms, allow = load_terms()
     r2, pointers = r2_check(res['texts'], terms, allow, example_info(ex))
@@ -233,6 +242,7 @@ def main():
         'r2': {'strings': sum(len(v) for v in res['texts'].values()), 'terms': len(terms),
                'failures': r2, 'forward_pointers': pointers},
         'script_errors': res['script_errors'],
+        'fuzz': res.get('fuzz', {}),
     }
     out = a.out or os.path.join(ROOT, 'reports', f'selfcheck-{commit}.json')
     os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -245,6 +255,11 @@ def main():
         print(f"  replay {m['program']} at {m['steps']} instructions: {m['what']}")
     print(f"R2: {sum(len(v) for v in res['texts'].values())} strings x {len(terms)} terms: "
           f"{len(r2)} shown before taught ({len(pointers)} more name the level that teaches them: allowed)")
+    if a.fuzz or a.script:
+        fz = res.get('fuzz', {})
+        print(f"D4 random actions (seed {a.seed}): " +
+              ', '.join(f"{k} {v}" for k, v in sorted(fz.get('actions', {}).items())) +
+              f"; {fz.get('no_state', 0)} got no state in 10 s")
     if res['script_errors']:
         print(f"GDScript errors: {len(res['script_errors'])} (see report)")
     for m in res['mismatches'][:15]:

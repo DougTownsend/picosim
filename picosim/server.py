@@ -1518,6 +1518,8 @@ class Server:
             addr = {r['seq']: r['addr'] for r in c.recent(512)}
             while t > first and in_os(addr.get(t + 1, OS_END)):
                 t -= 1
+        if t < first and whole and c.in_insn:
+            return (done, 0)                     # partway through the first one: back to its start
         return (t, 0) if t >= first else None
 
     def _replay(self, target, keys=None):
@@ -1577,17 +1579,23 @@ class Server:
             new.run_to_main()
 
         ncpu = new.cpu
+        partial = []                         # the cycles run of the instruction it stops in
 
         def advance(pos):
             # the live machine's order (run_cores; core 1 catches up after
             # each core-0 instruction), so both cores come out as they were
             done, k = pos
-            if nc.in_insn:                       # finish a partial instruction first
-                while nc.in_insn:
-                    nc.step_cycle()
-                nc.check_halt()
-                if not nc.halted:
-                    ncpu.catch_up()
+            if nc.in_insn:
+                here = self._pos(nc)
+                if here[0] == done and here[1] <= k:
+                    k -= here[1]                 # a later cycle of the same instruction (an edit
+                                                 # was journaled partway through it): go on in it
+                else:                            # finish a partial instruction first
+                    while nc.in_insn:
+                        nc.step_cycle()
+                    nc.check_halt()
+                    if not nc.halted:
+                        ncpu.catch_up()
             while done > nc.steps and not nc.halted:
                 if not ncpu.run_cores(RUN_SHARED_MAX, core0_steps=min(done, nc.steps + JUMP_CHUNK)):
                     break
@@ -1597,6 +1605,9 @@ class Server:
                     ncpu.before_insn(nc)         # as one_cycle (T5 contention)
                 info = nc.step_cycle()
                 ncpu.raise_held()
+                if info['index'] == 0:
+                    partial.clear()
+                partial.append(info)
                 if info['last']:
                     nc.check_halt()
                     if not nc.halted:
@@ -1620,6 +1631,9 @@ class Server:
                     nc.set_mem_byte(data[0] + i, b)
         if self._pos(nc) != target:
             yield from advance(target)
+        # partway through an instruction: its cycles so far, as Step cycle
+        # recorded them (the Cycle by cycle panel and the CPU diagram show them)
+        new.replay_history = list(partial) if nc.in_insn else []
         return new, ''.join(out), used
 
     def _replayed_pipe(self, new):
@@ -1749,7 +1763,9 @@ class Server:
         self.fault = None
         self.exit_code = None
         self.waiting_input = False
-        self.history = []
+        self.history = list(getattr(new, 'replay_history', []))
+        self._push_k = sum(1 for i in self.history for ch in i['changes']
+                           if ch['kind'] == 'mem' and ch['width'] == 4)
         self.pipe = self._replayed_pipe(new)
         nc = self.core
         self.changed = {REG_NAMES[i] for i in range(16) if nc.regs[i] != before_regs[i]}

@@ -548,6 +548,13 @@ and state sequence of each instruction.
 Run the tests with `python3 -m unittest discover tests`, or several modules
 at once (faster on a multi-core machine) with `python3 tools/run_tests.py`.
 
+To measure speed on your machine, run `python3 tools/perf/core_bench.py`. It takes about
+a minute. It reports instructions a second for every example and for the stress
+programs in [tools/perf/programs/](tools/perf/programs/), and how long Step, Step back
+and Go here take at several points in a long run. Step back replays the program from
+the start, so it takes longer the further the program has run. The results go to
+`reports/perf-<commit>.json`, along with the machine, the OS and the commit.
+
 
 ## Licence
 

@@ -20,6 +20,8 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <exception>
+#include <tuple>
 #include <map>
 #include <memory>
 #include <functional>
@@ -1791,6 +1793,16 @@ public:
 
     std::vector<Micro> uops;
     size_t   upc = 0;
+    // R3 (2026-12-11): step() and run() take an exception's entry and return
+    // through the same states as Step cycle, with `quiet` set: the states skip
+    // their descriptions and signal lists and step_cycle() skips its change
+    // records, which nothing reads there (they cost ~15 us an interrupt).
+    bool     quiet = false;
+    struct Quiet {
+        bool& q; bool was;
+        explicit Quiet(bool& f) : q(f), was(f) { q = true; }
+        ~Quiet() { q = was; }
+    };
     bool     in_insn = false;
     int      insn_total = -1;
 
@@ -2581,17 +2593,23 @@ public:
             if (!in_insn) { insn_t0 = m0_cycles; macc = 0; invstate_stop(); begin_fetch(); }
         }
 
-        uint32_t r0[16]; std::memcpy(r0, regs, sizeof r0);
-        int f0[4] = {N, Z, C, V};
-        uint32_t d0[6] = {MAR, MDR, IR, IR2, ALU_A, ALU_B};
+        uint32_t r0[16]; int f0[4]; uint32_t d0[6];
+        if (!quiet) {
+            std::memcpy(r0, regs, sizeof r0);
+            f0[0] = N; f0[1] = Z; f0[2] = C; f0[3] = V;
+            d0[0] = MAR; d0[1] = MDR; d0[2] = IR; d0[3] = IR2; d0[4] = ALU_A; d0[5] = ALU_B;
+        }
         std::vector<MemWrite> mlog;
 
-        std::string state = uops[upc].state, phase = uops[upc].phase;
-        auto fn = uops[upc].fn;   // copy: DECODE may grow uops
-        ci.state = state; ci.phase = phase; ci.index = (int)upc; ci.exc = exc_seq;
-        mem_log = &mlog;
         // instruction fetches are not data accesses
-        count_data = phase != "FETCH" && phase != "EXCEPTION";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
+        {
+            const std::string& phase = uops[upc].phase;
+            count_data = phase != "FETCH" && phase != "EXCEPTION";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
+            if (!quiet) { ci.state = uops[upc].state; ci.phase = phase; }
+        }
+        auto fn = uops[upc].fn;   // copy: DECODE may grow uops
+        ci.index = (int)upc; ci.exc = exc_seq;
+        mem_log = quiet ? nullptr : &mlog;
         try {
             fn(ci);
             if (add_after_return_check) add_after_check();
@@ -2611,6 +2629,7 @@ public:
 
         static const char* FN[4] = {"N", "Z", "C", "V"};
         static const char* DN[6] = {"MAR", "MDR", "IR", "IR2", "ALU_A", "ALU_B"};
+        if (!quiet) {
         for (int i = 0; i < 16; ++i)
             if (regs[i] != r0[i]) ci.changes.push_back({CH_REG, REGN[i], r0[i], regs[i], 0, 4});
         int f1[4] = {N, Z, C, V};
@@ -2622,6 +2641,7 @@ public:
         for (auto& w : mlog) {
             char b[32]; std::snprintf(b, sizeof b, w.io ? "IO[0x%08X]" : "M[0x%04X]", w.addr);
             ci.changes.push_back({w.io ? CH_IO : CH_MEM, b, w.old_v, w.val, w.addr, w.width});
+        }
         }
 
         if (upc >= uops.size()) {
@@ -3099,8 +3119,8 @@ public:
                     "handler stops the Pico at a breakpoint.");
             unpend(n);
             ex_return_code = IPSR ? 0xFFFFFFF1u : ex_psp ? 0xFFFFFFFDu : 0xFFFFFFF9u;
-            c.signals = {"EXCEPTION", "INT.ACK"};
-            c.desc = exc_label(n) + " (exception " + std::to_string(n) + ", priority " +
+            if (!quiet) c.signals = {"EXCEPTION", "INT.ACK"};
+            if (!quiet) c.desc = exc_label(n) + " (exception " + std::to_string(n) + ", priority " +
                      std::to_string(exc_priority(n)) + ") is pending and enabled and beats the execution priority (" +
                      (ep > 255 ? std::string("none: Thread mode") : std::to_string(ep)) +
                      "): take it. The interrupted code goes on at " + hex32(ex_ret) + " afterwards.";
@@ -3109,9 +3129,9 @@ public:
             uint32_t old = regs[13];
             regs[13] = ex_frame;
             MAR = ex_frame;
-            c.signals = {"ADDR1MUX=SP", "ADDR2MUX=-32", "ALIGN8", "GateADDR", "LD.MAR", "LD.SP"};
+            if (!quiet) c.signals = {"ADDR1MUX=SP", "ADDR2MUX=-32", "ALIGN8", "GateADDR", "LD.MAR", "LD.SP"};
             c.has_bus = true; c.bus = ex_frame;
-            c.desc = std::string(ex_psp ? "PSP" : "MSP") + " <- (" + hex32(old) + " - 32) rounded down to 8 = " +
+            if (!quiet) c.desc = std::string(ex_psp ? "PSP" : "MSP") + " <- (" + hex32(old) + " - 32) rounded down to 8 = " +
                      hex32(ex_frame) + "; MAR <- " + hex32(ex_frame) +
                      (ex_realign ? " (a word skipped to align: xPSR bit 9 records it)" : "");
         });
@@ -3120,18 +3140,18 @@ public:
                 uint32_t v = i < 4 ? regs[i] : i == 4 ? regs[12] : i == 5 ? regs[14] : i == 6 ? ex_ret
                            : xpsr() | (ex_realign ? 0x200u : 0u);
                 MDR = v;
-                c.signals = {i == 6 ? std::string("GatePC") : i == 7 ? std::string("GatePSR")
+                if (!quiet) c.signals = {i == 6 ? std::string("GatePC") : i == 7 ? std::string("GatePSR")
                                                                      : std::string("SR1=") + stack_name(i),
                              "LD.MDR"};
                 c.has_bus = true; c.bus = v;
-                c.desc = "MDR <- " + std::string(stack_name(i)) + " = " + hex32(v) +
+                if (!quiet) c.desc = "MDR <- " + std::string(stack_name(i)) + " = " + hex32(v) +
                          (i == 6 ? " (the return address)" : i == 7 ? " (flags, IPSR, Thumb bit)" : "");
             });
             add((std::string("STACK_") + stack_name(i) + "_WRITE").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
                 ram_put(MAR, 4, MDR);
                 if (mem_log) mem_log->push_back({MAR, 4, 0, false, MDR});
-                c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
-                c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + " (stacked " + stack_name(i) + ")";
+                if (!quiet) c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
+                if (!quiet) c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + " (stacked " + stack_name(i) + ")";
                 MAR += 4;
             });
         }
@@ -3142,9 +3162,9 @@ public:
     void add_vector_states(int n, bool tail) {
         add("VECTOR_ADDRESS", "EXCEPTION", [this, n](CycleInfo& c) {
             MAR = VTOR + 4u * (uint32_t)n;
-            c.signals = {"GateVEC", "LD.MAR"};
+            if (!quiet) c.signals = {"GateVEC", "LD.MAR"};
             c.has_bus = true; c.bus = MAR;
-            c.desc = "MAR <- VTOR + 4 x " + std::to_string(n) + " = " + hex32(VTOR) + " + " +
+            if (!quiet) c.desc = "MAR <- VTOR + 4 x " + std::to_string(n) + " = " + hex32(VTOR) + " + " +
                      std::to_string(4 * n) + " = " + hex32(MAR) + " (" + exc_label(n) + "'s vector)";
         });
         add("VECTOR_READ", "EXCEPTION", [this](CycleInfo& c) {
@@ -3154,8 +3174,8 @@ public:
                                     "lock up. Point VTOR at a vector table.");
             MDR = ram_get(MAR, 4);
             ex_vec = MDR;
-            c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
-            c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the handler's address)";
+            if (!quiet) c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+            if (!quiet) c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the handler's address)";
         });
         add("LOAD_HANDLER_PC", "EXCEPTION", [this, n, tail](CycleInfo& c) {
             if (!tail) {
@@ -3174,9 +3194,9 @@ public:
                                hex32(ex_vec) + ", with bit 0 clear. The Pico takes a HardFault (INVSTATE) at the "
                                "handler. Put .thumb_func before the handler's label (or .type name, %function), "
                                "so that its address has bit 0 set.";
-            c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "LD.LR", "LD.IPSR"};
+            if (!quiet) c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "LD.LR", "LD.IPSR"};
             c.has_bus = true; c.bus = ex_vec; c.branch = 1;
-            c.desc = "PC <- " + hex32(ex_vec) + " & ~1 = " + hex32(regs[15]) + "; " +
+            if (!quiet) c.desc = "PC <- " + hex32(ex_vec) + " & ~1 = " + hex32(regs[15]) + "; " +
                      (tail ? std::string("LR keeps EXC_RETURN ") + hex32(regs[14]) + " (tail-chained)"
                            : "LR <- EXC_RETURN " + hex32(regs[14])) +
                      "; IPSR <- " + std::to_string(n) + " (Handler mode, " + exc_label(n) + ")";
@@ -3218,7 +3238,7 @@ public:
             ex_psp = v == 0xFFFFFFFDu;
             ex_frame = ex_psp ? get_psp() : get_msp();
             MAR = ex_frame;
-            c.signals = {"EXC_RETURN", "LD.MAR"};
+            if (!quiet) c.signals = {"EXC_RETURN", "LD.MAR"};
             c.has_bus = true; c.bus = v;
             if (best && bestp < ep) {
                 ex_n = best;
@@ -3227,13 +3247,13 @@ public:
                 exc_extra = TAIL_CHAIN_CYCLES - std::max(0, bx);
                 exc_entries++;
                 log_exc(best, 2, _insn_addr, 0, ex_frame, v);
-                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) +
+                if (!quiet) c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) +
                          ". " + exc_label(best) + " is pending and beats the priority the return would go back "
                          "to, so the processor tail-chains: the frame stays on the stack and the next handler starts.";
             } else {
                 tail_n = 0;
                 exc_extra = EXC_RETURN_CYCLES - std::max(0, bx);
-                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) + " to " +
+                if (!quiet) c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) + " to " +
                          (v == 0xFFFFFFF1u ? std::string("Handler mode (the handler it preempted)")
                                            : std::string("Thread mode on ") + (ex_psp ? "PSP" : "MSP")) +
                          ". MAR <- the frame at " + hex32(ex_frame);
@@ -3249,8 +3269,8 @@ public:
                     throw HardwareFault("Exception return: the frame at " + hex32(ex_frame) + " is outside SRAM; "
                                         "the Pico would lock up.");
                 MDR = ram_get(MAR, 4);
-                c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
-                c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the stacked " + stack_name(i) + ")";
+                if (!quiet) c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+                if (!quiet) c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the stacked " + stack_name(i) + ")";
             });
             add((std::string("UNSTACK_") + stack_name(i) + "_LOAD").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
                 unstacked[i] = MDR;
@@ -3258,9 +3278,9 @@ public:
                 else if (i == 4) regs[12] = MDR;
                 else if (i == 5) regs[14] = MDR;
                 MAR += 4;
-                c.signals = {i < 6 ? std::string("DR=") + stack_name(i) : std::string("LD.TMP"), "GateMDR", "MAR+4"};
+                if (!quiet) c.signals = {i < 6 ? std::string("DR=") + stack_name(i) : std::string("LD.TMP"), "GateMDR", "MAR+4"};
                 c.has_bus = true; c.bus = MDR;
-                c.desc = std::string(i < 6 ? stack_name(i) : i == 6 ? "the return address" : "xPSR (kept for RESUME)") +
+                if (!quiet) c.desc = std::string(i < 6 ? stack_name(i) : i == 6 ? "the return address" : "xPSR (kept for RESUME)") +
                          " <- MDR = " + hex32(MDR) + "; MAR <- MAR + 4";
             });
         }
@@ -3278,9 +3298,9 @@ public:
             invstate_pending = false;
             exc_dirty = true;
             log_exc((int)IPSR, 1, regs[15], 0, ex_frame, v);
-            c.signals = {"LD.PC", "LD.PSR", "LD.SP", "PCMUX=BUS"};
+            if (!quiet) c.signals = {"LD.PC", "LD.PSR", "LD.SP", "PCMUX=BUS"};
             c.has_bus = true; c.bus = regs[15]; c.branch = 1;
-            c.desc = "PC <- " + hex32(regs[15]) + ", flags <- xPSR " + hex32(w[7]) + ", " +
+            if (!quiet) c.desc = "PC <- " + hex32(regs[15]) + ", flags <- xPSR " + hex32(w[7]) + ", " +
                      std::string(v == 0xFFFFFFFDu ? "PSP" : "MSP") + " <- " + hex32(newsp) +
                      (IPSR ? "; back in Handler mode (" + exc_label((int)IPSR) + ")" : std::string("; back in Thread mode"));
         });
@@ -3306,8 +3326,8 @@ public:
         if (tail_n) {
             int n = tail_n;
             add("TAIL_CHAIN", "EXCEPTION", [this, n](CycleInfo& c) {
-                c.signals = {"EXCEPTION", "INT.ACK"};
-                c.desc = exc_label(n) + " (exception " + std::to_string(n) + ") is taken without unstacking: "
+                if (!quiet) c.signals = {"EXCEPTION", "INT.ACK"};
+                if (!quiet) c.desc = exc_label(n) + " (exception " + std::to_string(n) + ") is taken without unstacking: "
                          "the saved frame at " + hex32(ex_frame) + " serves both handlers.";
             });
             add_vector_states(n, true);
@@ -3323,6 +3343,7 @@ public:
         exc_return_pending = false;
         uops.clear(); upc = 0;
         add_return_states(exc_return_value);
+        Quiet q(quiet);
         bool cd = count_data;
         count_data = false;
         try {
@@ -3340,6 +3361,7 @@ public:
 
     // step(): take exception n now (its states, run at once).
     void take_exception(int n) {
+        Quiet q(quiet);
         begin_exception(n);
         while (in_insn && !halted) step_cycle();
     }
@@ -3533,6 +3555,305 @@ struct System {
     System() : bus(std::make_shared<Bus>()) {
         for (int i = 0; i < 2; ++i) cores[i] = std::make_shared<CPUCore>(bus, i);
         cores[1]->parked = true;
+    }
+};
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Two cores on one bus, in C++ (R3, 2026-12-11)
+// ═════════════════════════════════════════════════════════════════════════════
+// The two-core part of cpu.py's run_cores(), with _first, _arbitrate,
+// _interleave and arbiter.py's Arbiter, rule for rule.  The Python versions
+// stay: Step, Step cycle and catch_up use them, and tests/test_sched_native.py
+// runs every two-core program both ways and compares them step for step.
+// The arbiter's state lives in Python (cpu.arbiter) between runs: run_both()
+// is handed it at the start (load_arbiter) and gives it back (store_arbiter).
+
+static const int SP_NONE = -1, SP_ROM = 6, SP_APB = 7, SP_PORTS = 8;
+
+static int sched_port_of(uint32_t a) {           // arbiter.port_of
+    if (a >= 0x20000000u && a < 0x20040000u) return (int)((a >> 2) & 3);
+    if (a >= 0x20040000u && a < 0x20041000u) return 4;
+    if (a >= 0x20041000u && a < 0x20042000u) return 5;
+    if (a >= 0x21000000u && a < 0x21040000u) return (int)((a - 0x21000000u) >> 16);
+    if (a < 0x4000u) return SP_ROM;
+    if (a >= 0x40000000u && a < 0x50000000u) return SP_APB;
+    return SP_NONE;
+}
+
+struct Sched {
+    struct Acc { int off; uint32_t addr; bool write; };
+    struct Accs { int n = 0; Acc a[9]; };
+
+    // arbiter.Arbiter's state
+    bool     g_set[SP_PORTS] = {};
+    uint64_t g_t[SP_PORTS] = {};
+    int      g_core[SP_PORTS] = {};
+    int64_t  last[SP_PORTS][2];
+    uint64_t apb_free = 0;
+    uint64_t waits[2] = {0, 0};
+    struct LogRec { int core; uint64_t t, n; int port; };
+    std::vector<LogRec> log;
+    uint64_t apb_busy_load = 3, apb_busy_store = 4;
+    std::function<uint32_t()> priority;          // BUS_PRIORITY (BusCtrl.value)
+
+    // during run_both()
+    CPUCore* cores[2] = {nullptr, nullptr};
+    Accs     plan[2];
+    int      plan_i[2] = {0, 0};
+    bool     plan_on[2] = {false, false};
+    std::exception_ptr held;
+    int      held_core = 0;
+    int      fault_core = 0;                      // the core a fault came from (the last run_both)
+    std::function<bool()> key_waiting;
+
+    Sched() { for (auto& p : last) p[0] = p[1] = -1; }
+
+    // ── arbiter.Arbiter ─────────────────────────────────────────────────────
+    int winner(int port, int a, int b) {
+        uint32_t p = priority ? priority() : 0;
+        bool pa = p & (a == 0 ? 1u : 16u), pb = p & (b == 0 ? 1u : 16u);
+        if (pa != pb) return pa ? a : b;
+        int64_t la = last[port][a], lb = last[port][b];
+        if (la != lb) return la < lb ? a : b;
+        return std::min(a, b);
+    }
+    uint64_t grant(int core, uint64_t t, uint32_t addr, bool write) {
+        int port = sched_port_of(addr);
+        if (port == SP_NONE) return t;
+        uint64_t g = t;
+        if (port == SP_APB) {
+            g = std::max(t, apb_free);
+            apb_free = g + (write ? apb_busy_store : apb_busy_load);
+        } else if (g_set[port] && g_t[port] == g && g_core[port] != core) {
+            g += 1;
+        }
+        g_set[port] = true; g_t[port] = g; g_core[port] = core;
+        last[port][core] = (int64_t)g;
+        if (g > t) {
+            waits[core] += g - t;
+            log.push_back({core, t, g - t, port});
+            if (log.size() > 256) log.erase(log.begin(), log.begin() + 128);
+        }
+        return g;
+    }
+
+    // ── cpu.py's helpers ───────────────────────────────────────────────────
+    static bool peek16(CPUCore& c, uint16_t& hw) {   // c.read16(c.pc), as Python calls it
+        try { hw = c.read16(c.regs[15]); return true; } catch (...) { return false; }
+    }
+    static int data_phase(uint16_t hw) {
+        int top = hw >> 12;
+        if (top == 0x5 || top == 0x6 || top == 0x7 || top == 0x8 || top == 0x9 || top == 0xC ||
+            (hw & 0xF800) == 0x4800) return 1;
+        return (hw & 0xF600) == 0xB400 ? 1 : 0;
+    }
+    static uint64_t order_key(CPUCore& c) {
+        uint64_t t = c.m0_cycles;
+        if (c.sleeping || c.in_insn) return t;
+        uint16_t hw;
+        if (!peek16(c, hw)) return t;
+        return t + (uint64_t)data_phase(hw);
+    }
+    static Accs accesses(CPUCore& c) {             // arbiter.accesses
+        Accs r;
+        uint32_t pc = c.regs[15];
+        uint16_t hw;
+        if (!peek16(c, hw)) return r;
+        const uint32_t* R = c.regs;
+        auto one = [&](uint32_t addr, bool w) { r.n = 1; r.a[0] = {1, addr, w}; };
+        if ((hw & 0xF800) == 0x4800) { one(((pc + 4) & ~3u) + (hw & 0xFFu) * 4, false); return r; }
+        int top4 = hw >> 12;
+        if (top4 == 0x5) { one(R[(hw >> 3) & 7] + R[(hw >> 6) & 7], ((hw >> 9) & 7) < 3); return r; }
+        if (top4 == 0x6 || top4 == 0x7 || top4 == 0x8) {
+            uint32_t size = top4 == 0x6 ? 4 : top4 == 0x7 ? 1 : 2;
+            one(R[(hw >> 3) & 7] + ((hw >> 6) & 0x1Fu) * size, !(hw & 0x0800));
+            return r;
+        }
+        if (top4 == 0x9) { one(R[13] + (hw & 0xFFu) * 4, !(hw & 0x0800)); return r; }
+        auto many = [&](uint32_t base, int n, bool w) {
+            r.n = n;
+            for (int i = 0; i < n; ++i) r.a[i] = {1 + i, base + 4u * (uint32_t)i, w};
+        };
+        if (top4 == 0xC) { many(R[(hw >> 8) & 7], __builtin_popcount(hw & 0xFFu), !(hw & 0x0800)); return r; }
+        if ((hw & 0xFE00) == 0xB400) {
+            int n = __builtin_popcount(hw & 0x1FFu);
+            many(R[13] - 4u * (uint32_t)n, n, true);
+            return r;
+        }
+        if ((hw & 0xFE00) == 0xBC00) { many(R[13], __builtin_popcount(hw & 0x1FFu), false); return r; }
+        return r;
+    }
+    static bool first_access(CPUCore& c, Acc& out) {
+        if (c.sleeping || c.in_insn || c.halted) return false;
+        Accs a = accesses(c);
+        if (!a.n) return false;
+        out = a.a[0];
+        return true;
+    }
+    bool wins_tie(CPUCore& y, int other_id, const Acc* other) {
+        Acc ya;
+        if (first_access(y, ya) && other) {
+            int p = sched_port_of(ya.addr);
+            if (p != SP_NONE && p == sched_port_of(other->addr))
+                return winner(p, y.core_id, other_id) == y.core_id;
+        }
+        return y.core_id == 0 && other_id != 0;
+    }
+    CPUCore* first(CPUCore& c0, CPUCore& c1) {
+        uint64_t k0 = order_key(c0), k1 = order_key(c1);
+        if (k0 != k1) return k0 < k1 ? &c0 : &c1;
+        Acc a0;
+        bool has = first_access(c0, a0);
+        if (wins_tie(c1, 0, has ? &a0 : nullptr)) return &c1;
+        return &c0;
+    }
+    void arbitrate(CPUCore& c) {
+        int id = c.core_id;
+        if (!c.bus->interleave || c.in_insn || c.sleeping || c.halted) { plan_on[id] = false; return; }
+        plan[id] = accesses(c);
+        plan_i[id] = 0;
+        plan_on[id] = plan[id].n > 0;
+        if (plan[id].n) {
+            const Acc& a = plan[id].a[0];
+            uint64_t t = c.m0_cycles + (uint64_t)a.off;
+            uint64_t g = grant(id, t, a.addr, a.write);
+            if (g > t) c.bus_wait(g - t);
+        }
+    }
+    static bool at_getchar(CPUCore& c) {
+        uint32_t pc = c.regs[15];
+        try { return (c.read8(pc) | (uint32_t)c.read8(pc + 1) << 8) == 0xDF03; }
+        catch (...) { return false; }
+    }
+    bool blocked(CPUCore& c) {
+        if (!key_waiting || c.in_insn || c.sleeping || !at_getchar(c)) return false;
+        return !key_waiting();
+    }
+    void interleave(int core_id, uint64_t t) {
+        if (held) return;
+        CPUCore& x = *cores[core_id];
+        CPUCore& y = *cores[1 - core_id];
+        const Acc* acc = nullptr;
+        if (plan_on[core_id]) {
+            plan_i[core_id]++;
+            if (plan_i[core_id] < plan[core_id].n) acc = &plan[core_id].a[plan_i[core_id]];
+        }
+        if (!(y.parked || y.halted || cores[0]->halted)) {
+            try {
+                while (!y.halted && !y.parked) {
+                    if (y.sleeping) {
+                        if (!y.sleep_to(t)) break;
+                        continue;
+                    }
+                    uint64_t k = order_key(y);
+                    if (k > t || blocked(y)) break;
+                    if (k == t && !wins_tie(y, core_id, acc)) break;
+                    arbitrate(y);
+                    y.step();
+                    y.check_halt();
+                }
+            } catch (...) {
+                held = std::current_exception();
+                held_core = y.core_id;
+            }
+        }
+        if (acc) {
+            uint64_t g = grant(core_id, t, acc->addr, acc->write);
+            if (g > t) x.bus_wait(g - t);
+        }
+    }
+    void step_core(CPUCore& c) {
+        fault_core = c.core_id;
+        arbitrate(c);
+        c.step();
+        c.check_halt();
+        if (held) {
+            std::exception_ptr e = held;
+            held = nullptr;
+            fault_core = held_core;
+            std::rethrow_exception(e);
+        }
+    }
+
+    // ── run_cores' two-core loop ────────────────────────────────────────────
+    // Returns (instructions run, why it stopped): 0 = a reason cpu.py's loop
+    // breaks on (it then catches core 1 up), 1 = core 1 no longer runs (core 0
+    // goes on alone), 2 = a core waits for a key (waiting_key).
+    enum { END = 0, CORE1_STOPPED = 1, WAIT_KEY = 2 };
+    std::pair<int64_t, int> run_both(CPUCore& c0, CPUCore& c1, int64_t max_steps, int64_t n_before,
+                                     bool has_stops, std::vector<uint32_t> stops, int64_t core0_steps,
+                                     std::function<bool()> keys) {
+        std::sort(stops.begin(), stops.end());
+        Bus* bus = c0.bus;
+        cores[0] = &c0; cores[1] = &c1;
+        plan_on[0] = plan_on[1] = false;
+        held = nullptr;
+        fault_core = 0;
+        key_waiting = std::move(keys);
+        auto saved_hook = std::move(bus->access_hook);
+        bus->access_hook = [this](int core_id, uint64_t t) { interleave(core_id, t); };
+        struct Restore {
+            Sched* s; Bus* b; std::function<void(int, uint64_t)>& h;
+            ~Restore() { b->access_hook = std::move(h); s->key_waiting = nullptr; s->held = nullptr; }
+        } restore{this, bus, saved_hook};
+        int64_t n = 0;
+        int why = END;
+        py::gil_scoped_release release;
+        while (true) {
+            if (n >= max_steps || c0.halted) break;
+            if (core0_steps >= 0 && (int64_t)c0.steps >= core0_steps) break;
+            if (c1.parked || c1.halted) { why = CORE1_STOPPED; break; }
+            bus->interleave = true;
+            CPUCore* a = first(c0, c1);
+            CPUCore* b = a == &c0 ? &c1 : &c0;
+            if (a->sleeping && !a->sleep_to(b->m0_cycles)) {
+                if (b->sleeping) {
+                    if (!b->sleep_to(a->m0_cycles)) {
+                        uint64_t t = std::min(a->next_check, b->next_check);
+                        if (t == UINT64_MAX) break;
+                        t = std::max(t, std::max(a->m0_cycles, b->m0_cycles) + 1);
+                        a->sleep_to(t);
+                        b->sleep_to(t);
+                    }
+                    continue;
+                }
+                a = b;
+            }
+            if (a == &c0 && has_stops) {
+                if ((n_before + n) && std::binary_search(stops.begin(), stops.end(), c0.regs[15])) break;
+                if (at_getchar(c0)) break;
+            }
+            if (blocked(*a)) { why = WAIT_KEY; break; }
+            step_core(*a);
+            n++;
+        }
+        return {n, why};
+    }
+
+    // The arbiter's state from Python: granted [(port, cycle, core)], last
+    // [(port, core, cycle)], apb_free, waits, log [(core, cycle, cycles, port)]
+    // (ports 0-5 SRAM banks, 6 ROM, 7 APB).
+    void load_arbiter(const std::vector<std::tuple<int, uint64_t, int>>& granted,
+                      const std::vector<std::tuple<int, int, int64_t>>& lst,
+                      uint64_t apb, std::pair<uint64_t, uint64_t> w,
+                      const std::vector<std::tuple<int, uint64_t, uint64_t, int>>& lg) {
+        for (int p = 0; p < SP_PORTS; ++p) { g_set[p] = false; last[p][0] = last[p][1] = -1; }
+        for (auto& [p, t, c] : granted) { g_set[p] = true; g_t[p] = t; g_core[p] = c; }
+        for (auto& [p, c, t] : lst) last[p][c] = t;
+        apb_free = apb;
+        waits[0] = w.first; waits[1] = w.second;
+        log.clear();
+        for (auto& [c, t, n, p] : lg) log.push_back({c, t, n, p});
+    }
+    py::tuple store_arbiter() const {
+        py::list granted, lst, lg;
+        for (int p = 0; p < SP_PORTS; ++p) {
+            if (g_set[p]) granted.append(py::make_tuple(p, g_t[p], g_core[p]));
+            for (int c = 0; c < 2; ++c)
+                if (last[p][c] >= 0) lst.append(py::make_tuple(p, c, last[p][c]));
+        }
+        for (auto& r : log) lg.append(py::make_tuple(r.core, r.t, r.n, r.port));
+        return py::make_tuple(granted, lst, apb_free, py::make_tuple(waits[0], waits[1]), lg);
     }
 };
 
@@ -3959,5 +4280,20 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_property_readonly("cores", [](const System& s) {
             return std::vector<std::shared_ptr<CPUCore>>{s.cores[0], s.cores[1]};
         })
+        ;
+
+    py::class_<Sched>(m, "Sched",
+        "cpu.py's two-core loop (run_cores, _first, _arbitrate, _interleave) and arbiter.py's rule, in C++")
+        .def(py::init<>())
+        .def_readwrite("priority", &Sched::priority, "BUS_PRIORITY's value (a function)")
+        .def_readwrite("apb_busy_load", &Sched::apb_busy_load)
+        .def_readwrite("apb_busy_store", &Sched::apb_busy_store)
+        .def_readonly("fault_core", &Sched::fault_core, "The core the last run_both's fault came from")
+        .def("run_both", &Sched::run_both,
+             py::arg("c0"), py::arg("c1"), py::arg("max_steps"), py::arg("n_before"),
+             py::arg("has_stops"), py::arg("stops"), py::arg("core0_steps"), py::arg("key_waiting"),
+             "Both cores on the shared clock: (instructions, 0 = stopped / 1 = core 1 no longer runs / 2 = waits for a key)")
+        .def("load_arbiter", &Sched::load_arbiter)
+        .def("store_arbiter", &Sched::store_arbiter)
         ;
 }
