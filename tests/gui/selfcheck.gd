@@ -34,6 +34,9 @@ var _states := 0           # state messages received
 var _taint := false        # a key or a pin click changed what the program does: no replay trace
 var fuzz_actions := {}     # random action -> times done
 var fuzz_no_state := 0     # random actions no state answered (in 10 s)
+var fuzz_silent: Array = []  # each of them: where, the state before, the actions before
+var fuzz_ran_on := 0       # Steps that went on running: a Step over waiting for a key or a pin,
+                           # or over a call that never returns (the harness then pauses it)
 var history: Array = []    # the latest actions (where), kept with a mismatch to repeat it
 var _lvl_max := 0          # the highest level this program has been shown at (D4 moves levels)
 var _last_error := ""      # the backend's latest error (main.gd shows it in the status label)
@@ -284,7 +287,8 @@ func _run() -> void:
 		for path in plan["examples"]:
 			await _one(str(path), int(lvl))
 	var out := {"actions": actions, "checks": checks, "mismatches": mismatches, "panels": per_panel,
-		"texts": {}, "trace": trace, "fuzz": {"actions": fuzz_actions, "no_state": fuzz_no_state}}
+		"texts": {}, "trace": trace, "fuzz": {"actions": fuzz_actions, "no_state": fuzz_no_state, "silent": fuzz_silent,
+		"ran_on": fuzz_ran_on}}
 	for k in texts:
 		out["texts"][k] = texts[k]          # string -> the widget it came from
 	var f := FileAccess.open(out_path, FileAccess.WRITE)
@@ -427,8 +431,21 @@ func _fuzz(name: String, lvl: int, n: int, seed: int, script: Array = []) -> voi
 			"reload":
 				ok = await act("reload")
 		fuzz_actions[a] = int(fuzz_actions.get(a, 0)) + 1
+		if not ok and st().get("running", false):
+			# answered, but still running: the program waits for outside input
+			# (getchar, a button) inside a Step over, as it should.  Pause it,
+			# as a student would.
+			fuzz_ran_on += 1
+			var k := _states
+			B.send("pause")
+			ok = await until(func(): return _states > k and not st().get("running", false), 10.0)
+			await frames(3)
 		if not ok:
 			fuzz_no_state += 1
+			fuzz_silent.append({"at": where, "before": history.slice(-6),
+				"halted": s.get("halted", false), "waiting_input": s.get("waiting_input", false),
+				"running": st().get("running", false), "steps": s.get("steps", 0),
+				"last_error": _last_error})
 		check_all()
 	if L.current != lvl:                      # the next example starts at this level again
 		L.current = lvl

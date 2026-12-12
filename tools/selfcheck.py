@@ -259,7 +259,8 @@ def main():
         fz = res.get('fuzz', {})
         print(f"D4 random actions (seed {a.seed}): " +
               ', '.join(f"{k} {v}" for k, v in sorted(fz.get('actions', {}).items())) +
-              f"; {fz.get('no_state', 0)} got no state in 10 s")
+              f"; {fz.get('ran_on', 0)} Steps ran on waiting for a key or a pin (then paused); "
+              f"{fz.get('no_state', 0)} got no state in 10 s")
     if res['script_errors']:
         print(f"GDScript errors: {len(res['script_errors'])} (see report)")
     for m in res['mismatches'][:15]:
