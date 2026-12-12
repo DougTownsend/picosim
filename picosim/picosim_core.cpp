@@ -20,6 +20,8 @@
 #include <pybind11/stl.h>
 
 #include <algorithm>
+#include <exception>
+#include <tuple>
 #include <map>
 #include <memory>
 #include <functional>
@@ -3556,6 +3558,305 @@ struct System {
     }
 };
 
+// ═════════════════════════════════════════════════════════════════════════════
+//  Two cores on one bus, in C++ (R3, 2026-12-11)
+// ═════════════════════════════════════════════════════════════════════════════
+// The two-core part of cpu.py's run_cores(), with _first, _arbitrate,
+// _interleave and arbiter.py's Arbiter, rule for rule.  The Python versions
+// stay: Step, Step cycle and catch_up use them, and tests/test_sched_native.py
+// runs every two-core program both ways and compares them step for step.
+// The arbiter's state lives in Python (cpu.arbiter) between runs: run_both()
+// is handed it at the start (load_arbiter) and gives it back (store_arbiter).
+
+static const int SP_NONE = -1, SP_ROM = 6, SP_APB = 7, SP_PORTS = 8;
+
+static int sched_port_of(uint32_t a) {           // arbiter.port_of
+    if (a >= 0x20000000u && a < 0x20040000u) return (int)((a >> 2) & 3);
+    if (a >= 0x20040000u && a < 0x20041000u) return 4;
+    if (a >= 0x20041000u && a < 0x20042000u) return 5;
+    if (a >= 0x21000000u && a < 0x21040000u) return (int)((a - 0x21000000u) >> 16);
+    if (a < 0x4000u) return SP_ROM;
+    if (a >= 0x40000000u && a < 0x50000000u) return SP_APB;
+    return SP_NONE;
+}
+
+struct Sched {
+    struct Acc { int off; uint32_t addr; bool write; };
+    struct Accs { int n = 0; Acc a[9]; };
+
+    // arbiter.Arbiter's state
+    bool     g_set[SP_PORTS] = {};
+    uint64_t g_t[SP_PORTS] = {};
+    int      g_core[SP_PORTS] = {};
+    int64_t  last[SP_PORTS][2];
+    uint64_t apb_free = 0;
+    uint64_t waits[2] = {0, 0};
+    struct LogRec { int core; uint64_t t, n; int port; };
+    std::vector<LogRec> log;
+    uint64_t apb_busy_load = 3, apb_busy_store = 4;
+    std::function<uint32_t()> priority;          // BUS_PRIORITY (BusCtrl.value)
+
+    // during run_both()
+    CPUCore* cores[2] = {nullptr, nullptr};
+    Accs     plan[2];
+    int      plan_i[2] = {0, 0};
+    bool     plan_on[2] = {false, false};
+    std::exception_ptr held;
+    int      held_core = 0;
+    int      fault_core = 0;                      // the core a fault came from (the last run_both)
+    std::function<bool()> key_waiting;
+
+    Sched() { for (auto& p : last) p[0] = p[1] = -1; }
+
+    // ── arbiter.Arbiter ─────────────────────────────────────────────────────
+    int winner(int port, int a, int b) {
+        uint32_t p = priority ? priority() : 0;
+        bool pa = p & (a == 0 ? 1u : 16u), pb = p & (b == 0 ? 1u : 16u);
+        if (pa != pb) return pa ? a : b;
+        int64_t la = last[port][a], lb = last[port][b];
+        if (la != lb) return la < lb ? a : b;
+        return std::min(a, b);
+    }
+    uint64_t grant(int core, uint64_t t, uint32_t addr, bool write) {
+        int port = sched_port_of(addr);
+        if (port == SP_NONE) return t;
+        uint64_t g = t;
+        if (port == SP_APB) {
+            g = std::max(t, apb_free);
+            apb_free = g + (write ? apb_busy_store : apb_busy_load);
+        } else if (g_set[port] && g_t[port] == g && g_core[port] != core) {
+            g += 1;
+        }
+        g_set[port] = true; g_t[port] = g; g_core[port] = core;
+        last[port][core] = (int64_t)g;
+        if (g > t) {
+            waits[core] += g - t;
+            log.push_back({core, t, g - t, port});
+            if (log.size() > 256) log.erase(log.begin(), log.begin() + 128);
+        }
+        return g;
+    }
+
+    // ── cpu.py's helpers ───────────────────────────────────────────────────
+    static bool peek16(CPUCore& c, uint16_t& hw) {   // c.read16(c.pc), as Python calls it
+        try { hw = c.read16(c.regs[15]); return true; } catch (...) { return false; }
+    }
+    static int data_phase(uint16_t hw) {
+        int top = hw >> 12;
+        if (top == 0x5 || top == 0x6 || top == 0x7 || top == 0x8 || top == 0x9 || top == 0xC ||
+            (hw & 0xF800) == 0x4800) return 1;
+        return (hw & 0xF600) == 0xB400 ? 1 : 0;
+    }
+    static uint64_t order_key(CPUCore& c) {
+        uint64_t t = c.m0_cycles;
+        if (c.sleeping || c.in_insn) return t;
+        uint16_t hw;
+        if (!peek16(c, hw)) return t;
+        return t + (uint64_t)data_phase(hw);
+    }
+    static Accs accesses(CPUCore& c) {             // arbiter.accesses
+        Accs r;
+        uint32_t pc = c.regs[15];
+        uint16_t hw;
+        if (!peek16(c, hw)) return r;
+        const uint32_t* R = c.regs;
+        auto one = [&](uint32_t addr, bool w) { r.n = 1; r.a[0] = {1, addr, w}; };
+        if ((hw & 0xF800) == 0x4800) { one(((pc + 4) & ~3u) + (hw & 0xFFu) * 4, false); return r; }
+        int top4 = hw >> 12;
+        if (top4 == 0x5) { one(R[(hw >> 3) & 7] + R[(hw >> 6) & 7], ((hw >> 9) & 7) < 3); return r; }
+        if (top4 == 0x6 || top4 == 0x7 || top4 == 0x8) {
+            uint32_t size = top4 == 0x6 ? 4 : top4 == 0x7 ? 1 : 2;
+            one(R[(hw >> 3) & 7] + ((hw >> 6) & 0x1Fu) * size, !(hw & 0x0800));
+            return r;
+        }
+        if (top4 == 0x9) { one(R[13] + (hw & 0xFFu) * 4, !(hw & 0x0800)); return r; }
+        auto many = [&](uint32_t base, int n, bool w) {
+            r.n = n;
+            for (int i = 0; i < n; ++i) r.a[i] = {1 + i, base + 4u * (uint32_t)i, w};
+        };
+        if (top4 == 0xC) { many(R[(hw >> 8) & 7], __builtin_popcount(hw & 0xFFu), !(hw & 0x0800)); return r; }
+        if ((hw & 0xFE00) == 0xB400) {
+            int n = __builtin_popcount(hw & 0x1FFu);
+            many(R[13] - 4u * (uint32_t)n, n, true);
+            return r;
+        }
+        if ((hw & 0xFE00) == 0xBC00) { many(R[13], __builtin_popcount(hw & 0x1FFu), false); return r; }
+        return r;
+    }
+    static bool first_access(CPUCore& c, Acc& out) {
+        if (c.sleeping || c.in_insn || c.halted) return false;
+        Accs a = accesses(c);
+        if (!a.n) return false;
+        out = a.a[0];
+        return true;
+    }
+    bool wins_tie(CPUCore& y, int other_id, const Acc* other) {
+        Acc ya;
+        if (first_access(y, ya) && other) {
+            int p = sched_port_of(ya.addr);
+            if (p != SP_NONE && p == sched_port_of(other->addr))
+                return winner(p, y.core_id, other_id) == y.core_id;
+        }
+        return y.core_id == 0 && other_id != 0;
+    }
+    CPUCore* first(CPUCore& c0, CPUCore& c1) {
+        uint64_t k0 = order_key(c0), k1 = order_key(c1);
+        if (k0 != k1) return k0 < k1 ? &c0 : &c1;
+        Acc a0;
+        bool has = first_access(c0, a0);
+        if (wins_tie(c1, 0, has ? &a0 : nullptr)) return &c1;
+        return &c0;
+    }
+    void arbitrate(CPUCore& c) {
+        int id = c.core_id;
+        if (!c.bus->interleave || c.in_insn || c.sleeping || c.halted) { plan_on[id] = false; return; }
+        plan[id] = accesses(c);
+        plan_i[id] = 0;
+        plan_on[id] = plan[id].n > 0;
+        if (plan[id].n) {
+            const Acc& a = plan[id].a[0];
+            uint64_t t = c.m0_cycles + (uint64_t)a.off;
+            uint64_t g = grant(id, t, a.addr, a.write);
+            if (g > t) c.bus_wait(g - t);
+        }
+    }
+    static bool at_getchar(CPUCore& c) {
+        uint32_t pc = c.regs[15];
+        try { return (c.read8(pc) | (uint32_t)c.read8(pc + 1) << 8) == 0xDF03; }
+        catch (...) { return false; }
+    }
+    bool blocked(CPUCore& c) {
+        if (!key_waiting || c.in_insn || c.sleeping || !at_getchar(c)) return false;
+        return !key_waiting();
+    }
+    void interleave(int core_id, uint64_t t) {
+        if (held) return;
+        CPUCore& x = *cores[core_id];
+        CPUCore& y = *cores[1 - core_id];
+        const Acc* acc = nullptr;
+        if (plan_on[core_id]) {
+            plan_i[core_id]++;
+            if (plan_i[core_id] < plan[core_id].n) acc = &plan[core_id].a[plan_i[core_id]];
+        }
+        if (!(y.parked || y.halted || cores[0]->halted)) {
+            try {
+                while (!y.halted && !y.parked) {
+                    if (y.sleeping) {
+                        if (!y.sleep_to(t)) break;
+                        continue;
+                    }
+                    uint64_t k = order_key(y);
+                    if (k > t || blocked(y)) break;
+                    if (k == t && !wins_tie(y, core_id, acc)) break;
+                    arbitrate(y);
+                    y.step();
+                    y.check_halt();
+                }
+            } catch (...) {
+                held = std::current_exception();
+                held_core = y.core_id;
+            }
+        }
+        if (acc) {
+            uint64_t g = grant(core_id, t, acc->addr, acc->write);
+            if (g > t) x.bus_wait(g - t);
+        }
+    }
+    void step_core(CPUCore& c) {
+        fault_core = c.core_id;
+        arbitrate(c);
+        c.step();
+        c.check_halt();
+        if (held) {
+            std::exception_ptr e = held;
+            held = nullptr;
+            fault_core = held_core;
+            std::rethrow_exception(e);
+        }
+    }
+
+    // ── run_cores' two-core loop ────────────────────────────────────────────
+    // Returns (instructions run, why it stopped): 0 = a reason cpu.py's loop
+    // breaks on (it then catches core 1 up), 1 = core 1 no longer runs (core 0
+    // goes on alone), 2 = a core waits for a key (waiting_key).
+    enum { END = 0, CORE1_STOPPED = 1, WAIT_KEY = 2 };
+    std::pair<int64_t, int> run_both(CPUCore& c0, CPUCore& c1, int64_t max_steps, int64_t n_before,
+                                     bool has_stops, std::vector<uint32_t> stops, int64_t core0_steps,
+                                     std::function<bool()> keys) {
+        std::sort(stops.begin(), stops.end());
+        Bus* bus = c0.bus;
+        cores[0] = &c0; cores[1] = &c1;
+        plan_on[0] = plan_on[1] = false;
+        held = nullptr;
+        fault_core = 0;
+        key_waiting = std::move(keys);
+        auto saved_hook = std::move(bus->access_hook);
+        bus->access_hook = [this](int core_id, uint64_t t) { interleave(core_id, t); };
+        struct Restore {
+            Sched* s; Bus* b; std::function<void(int, uint64_t)>& h;
+            ~Restore() { b->access_hook = std::move(h); s->key_waiting = nullptr; s->held = nullptr; }
+        } restore{this, bus, saved_hook};
+        int64_t n = 0;
+        int why = END;
+        py::gil_scoped_release release;
+        while (true) {
+            if (n >= max_steps || c0.halted) break;
+            if (core0_steps >= 0 && (int64_t)c0.steps >= core0_steps) break;
+            if (c1.parked || c1.halted) { why = CORE1_STOPPED; break; }
+            bus->interleave = true;
+            CPUCore* a = first(c0, c1);
+            CPUCore* b = a == &c0 ? &c1 : &c0;
+            if (a->sleeping && !a->sleep_to(b->m0_cycles)) {
+                if (b->sleeping) {
+                    if (!b->sleep_to(a->m0_cycles)) {
+                        uint64_t t = std::min(a->next_check, b->next_check);
+                        if (t == UINT64_MAX) break;
+                        t = std::max(t, std::max(a->m0_cycles, b->m0_cycles) + 1);
+                        a->sleep_to(t);
+                        b->sleep_to(t);
+                    }
+                    continue;
+                }
+                a = b;
+            }
+            if (a == &c0 && has_stops) {
+                if ((n_before + n) && std::binary_search(stops.begin(), stops.end(), c0.regs[15])) break;
+                if (at_getchar(c0)) break;
+            }
+            if (blocked(*a)) { why = WAIT_KEY; break; }
+            step_core(*a);
+            n++;
+        }
+        return {n, why};
+    }
+
+    // The arbiter's state from Python: granted [(port, cycle, core)], last
+    // [(port, core, cycle)], apb_free, waits, log [(core, cycle, cycles, port)]
+    // (ports 0-5 SRAM banks, 6 ROM, 7 APB).
+    void load_arbiter(const std::vector<std::tuple<int, uint64_t, int>>& granted,
+                      const std::vector<std::tuple<int, int, int64_t>>& lst,
+                      uint64_t apb, std::pair<uint64_t, uint64_t> w,
+                      const std::vector<std::tuple<int, uint64_t, uint64_t, int>>& lg) {
+        for (int p = 0; p < SP_PORTS; ++p) { g_set[p] = false; last[p][0] = last[p][1] = -1; }
+        for (auto& [p, t, c] : granted) { g_set[p] = true; g_t[p] = t; g_core[p] = c; }
+        for (auto& [p, c, t] : lst) last[p][c] = t;
+        apb_free = apb;
+        waits[0] = w.first; waits[1] = w.second;
+        log.clear();
+        for (auto& [c, t, n, p] : lg) log.push_back({c, t, n, p});
+    }
+    py::tuple store_arbiter() const {
+        py::list granted, lst, lg;
+        for (int p = 0; p < SP_PORTS; ++p) {
+            if (g_set[p]) granted.append(py::make_tuple(p, g_t[p], g_core[p]));
+            for (int c = 0; c < 2; ++c)
+                if (last[p][c] >= 0) lst.append(py::make_tuple(p, c, last[p][c]));
+        }
+        for (auto& r : log) lg.append(py::make_tuple(r.core, r.t, r.n, r.port));
+        return py::make_tuple(granted, lst, apb_free, py::make_tuple(waits[0], waits[1]), lg);
+    }
+};
+
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  pybind11 module
@@ -3979,5 +4280,20 @@ PYBIND11_MODULE(_picosim_core, m) {
         .def_property_readonly("cores", [](const System& s) {
             return std::vector<std::shared_ptr<CPUCore>>{s.cores[0], s.cores[1]};
         })
+        ;
+
+    py::class_<Sched>(m, "Sched",
+        "cpu.py's two-core loop (run_cores, _first, _arbitrate, _interleave) and arbiter.py's rule, in C++")
+        .def(py::init<>())
+        .def_readwrite("priority", &Sched::priority, "BUS_PRIORITY's value (a function)")
+        .def_readwrite("apb_busy_load", &Sched::apb_busy_load)
+        .def_readwrite("apb_busy_store", &Sched::apb_busy_store)
+        .def_readonly("fault_core", &Sched::fault_core, "The core the last run_both's fault came from")
+        .def("run_both", &Sched::run_both,
+             py::arg("c0"), py::arg("c1"), py::arg("max_steps"), py::arg("n_before"),
+             py::arg("has_stops"), py::arg("stops"), py::arg("core0_steps"), py::arg("key_waiting"),
+             "Both cores on the shared clock: (instructions, 0 = stopped / 1 = core 1 no longer runs / 2 = waits for a key)")
+        .def("load_arbiter", &Sched::load_arbiter)
+        .def("store_arbiter", &Sched::store_arbiter)
         ;
 }
