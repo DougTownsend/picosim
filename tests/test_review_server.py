@@ -328,3 +328,68 @@ class Review1206Test(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StepBackIntoAnInstructionTest(unittest.TestCase):
+    """D4 random-action fuzz, 2026-12-11: a Step back that lands partway
+    through an instruction keeps that instruction's cycles so far (the Cycle
+    by cycle panel and the CPU diagram show them, and a Step instruction
+    after it shows all of its cycles); and an edit made partway through an
+    instruction is replayed there, not after the instruction ends."""
+
+    def setUp(self):
+        self.s = server(os.path.join(EX, '08_button_led.s'))
+        self.s.cmd_set_machine({'machine': 'multicycle'})
+
+    def back(self):
+        self.s.cmd_step_back({})
+        while self.s.jump_job is not None:
+            self.s.poll_jump(1.0)
+
+    def test_the_cycles_so_far_are_kept(self):
+        s = self.s
+        for _ in range(5):
+            s.cmd_step_insn({})
+        for _ in range(3):
+            s.cmd_step_cycle({})
+        want = [h['state'] for h in s.history[:2]]
+        self.back()
+        self.assertEqual(s._pos()[1], 2)
+        self.assertEqual([h['state'] for h in s.history], want)
+        s.cmd_step_insn({})
+        self.assertEqual(len(s.history), s.history[-1]['total'])
+        self.assertEqual([h['index'] for h in s.history], list(range(len(s.history))))
+
+    def test_an_edit_partway_through_stays_there(self):
+        s = self.s
+        for _ in range(4):
+            s.cmd_step_insn({})
+        s.cmd_step_cycle({})
+        s.cmd_step_cycle({})
+        s.cmd_set_reg({'reg': 5, 'value': 1234})
+        s.cmd_step_cycle({})
+        s.cmd_step_cycle({})
+        here = s._pos()
+        self.back()
+        self.assertEqual(s._pos(), (here[0], here[1] - 1))
+        self.assertEqual(s.core.get_reg(5), 1234)
+        self.assertEqual(len(s.history), here[1] - 1)
+
+
+class WholeStepBackAtTheFirstInstructionTest(unittest.TestCase):
+    """D4 fuzz, 2026-12-11: partway through main's first instruction (left
+    there at Level 3, then Level 1), a whole-instruction Step back goes to
+    that instruction's start instead of refusing: can_back offered it."""
+
+    def test_back_to_its_start(self):
+        s = server(os.path.join(EX, '02_add.s'), skip_boot=True, step_over_os=True)
+        s.cmd_set_machine({'machine': 'multicycle'})
+        first = s.boot_steps
+        self.assertEqual(s._pos(), (first, 0))
+        s.cmd_step_cycle({})
+        s.cmd_step_cycle({})
+        s._send_state_now()
+        self.assertTrue([m for m in s.out if m.get('type') == 'state'][-1]['can_back'])
+        self.assertEqual(s._back_target(whole=True), (first, 0))
+        s.cmd_step_back({'whole': True})
+        self.assertEqual(s._pos(), (first, 0))
