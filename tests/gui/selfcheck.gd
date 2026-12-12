@@ -31,6 +31,12 @@ var trace := {}            # example path -> [{steps, pc, regs}] at instruction 
                            # independent replay in tools/selfcheck.py (D2)   # tests/gui/selfcheck/*.gd: one per panel, each with check(h, main, s)
 var where := ""            # example · level · action, for mismatch records
 var _states := 0           # state messages received
+var _taint := false        # a key or a pin click changed what the program does: no replay trace
+var fuzz_actions := {}     # random action -> times done
+var fuzz_no_state := 0     # random actions no state answered (in 10 s)
+var history: Array = []    # the latest actions (where), kept with a mismatch to repeat it
+var _lvl_max := 0          # the highest level this program has been shown at (D4 moves levels)
+var _last_error := ""      # the backend's latest error (main.gd shows it in the status label)
 
 
 func _initialize() -> void:
@@ -51,6 +57,7 @@ func _initialize() -> void:
 	main = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	B.state_changed.connect(func(_s): _states += 1)
+	B.error_received.connect(func(m: String): _last_error = m)
 	var dir := ProjectSettings.globalize_path("res://").path_join("../tests/gui/selfcheck").simplify_path()
 	for f in DirAccess.get_files_at(dir):
 		if f.ends_with(".gd"):
@@ -98,7 +105,8 @@ func expect(panel: String, what: String, shown: Variant, want: Variant) -> void:
 	checks += 1
 	per_panel[panel] = int(per_panel.get(panel, 0)) + 1
 	if str(shown) != str(want):
-		mismatches.append({"at": where, "panel": panel, "what": what, "shown": str(shown), "want": str(want)})
+		mismatches.append({"at": where, "panel": panel, "what": what, "shown": str(shown), "want": str(want),
+			"before": history.slice(-8)})
 
 
 ## "0x0000002A", "42" or "-1" -> the 32-bit value
@@ -136,8 +144,8 @@ func check_registers(s: Dictionary) -> void:
 
 func check_counter(s: Dictionary) -> void:
 	var t: String = main.status_label.text
-	if t.begins_with("Not built"):
-		return
+	if t.begins_with("Not built") or (_last_error != "" and t == _last_error):
+		return                         # not a counter: the build failed, or an error message
 	var steps := int(s["steps"])
 	if t.begins_with("instruction "):              # Levels 1-2
 		var os_n = s.get("os_steps")
@@ -169,8 +177,8 @@ func check_all() -> void:
 ## What the GUI showed at the end of each instruction (read back from the
 ## Registers panel), for the replay outside the server.
 func _record(s: Dictionary) -> void:
-	if s.get("in_insn", false) or s.get("dual") is Dictionary:
-		return                                  # mid-instruction, or two cores (not replayed)
+	if s.get("in_insn", false) or s.get("dual") is Dictionary or _taint:
+		return                                  # mid-instruction, two cores, or keys/pins (not replayed)
 	var rp = main.regs_panel
 	if not visible_in_tree(rp) or rp.reg_format != 0:
 		return
@@ -185,6 +193,8 @@ func _record(s: Dictionary) -> void:
 # ── R2: every visible string at this level ──────────────────────────────────
 
 func collect_texts() -> void:
+	if L.current < _lvl_max:
+		return                  # a student who has been to a higher level was taught its words
 	var lvl := "%d|%s" % [L.current, example]
 	if not texts.has(lvl):
 		texts[lvl] = {}
@@ -274,7 +284,7 @@ func _run() -> void:
 		for path in plan["examples"]:
 			await _one(str(path), int(lvl))
 	var out := {"actions": actions, "checks": checks, "mismatches": mismatches, "panels": per_panel,
-		"texts": {}, "trace": trace}
+		"texts": {}, "trace": trace, "fuzz": {"actions": fuzz_actions, "no_state": fuzz_no_state}}
 	for k in texts:
 		out["texts"][k] = texts[k]          # string -> the widget it came from
 	var f := FileAccess.open(out_path, FileAccess.WRITE)
@@ -288,6 +298,12 @@ func _one(path: String, lvl: int) -> void:
 	var name := path.get_file()
 	example = name
 	_path = path
+	_taint = false
+	history = []
+	_lvl_max = lvl
+	if plan.has("fuzz"):        # random level moves: each program starts with an empty console,
+		B.console_reset.emit("", "")   # as in a new session: no text from a higher level (the
+		                               # console and the console checker both start empty)
 	where = "%s · L%d · load" % [name, lvl]
 	var n := _states
 	B.send("load", {"path": path})
@@ -324,3 +340,97 @@ func _one(path: String, lvl: int) -> void:
 		if not await act("step_back", {} if lvl >= 3 else {"whole": true}):   # as main.gd _step_back
 			break
 		check_all()
+	var fz: Dictionary = plan.get("fuzz", {})
+	if int(fz.get("actions", 0)) > 0 or fz.has("script"):
+		await _fuzz(name, lvl, int(fz.get("actions", 0)), int(fz.get("seed", 1)), fz.get("script", []))
+
+
+# ── D4: random actions, the same checks after each ─────────────────────────
+# What a student might do in any order: step, step back, run and pause, go
+# to an earlier step, breakpoints, keys, pin clicks, another level, run to
+# main, reload.  Seeded: the same seed repeats the same run.
+const FUZZ := ["step_insn", "step_insn", "step_insn", "step_cycle", "step_cycle", "step_back",
+	"step_over", "run_pause", "goto", "toggle_bp", "key", "pin", "level", "run_to_main", "reload"]
+
+
+func _fuzz(name: String, lvl: int, n: int, seed: int, script: Array = []) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed * 1000003 + hash(name) * 31 + lvl
+	if not script.is_empty():
+		n = script.size()                 # a given list (to repeat a finding): "level:3", "step_insn", ...
+	for i in n:
+		var a: String = FUZZ[rng.randi_range(0, FUZZ.size() - 1)]
+		var arg := -1
+		if not script.is_empty():
+			a = str(script[i]).get_slice(":", 0)
+			if str(script[i]).contains(":"):
+				arg = int(str(script[i]).get_slice(":", 1))
+		var s := st()
+		var done: bool = s.get("halted", false) or s.get("waiting_input", false)
+		where = "%s · L%d · fuzz %d %s (seed %d)" % [name, L.current, i + 1, a, seed]
+		var ok := true
+		history.append(where)
+		match a:
+			"step_insn", "step_over":
+				if done:
+					continue
+				ok = await act(a)
+			"step_cycle":
+				if done or L.current < 3:
+					continue
+				ok = await act(a)
+			"step_back":
+				if not s.get("can_back", false):
+					continue
+				ok = await act("step_back", {} if L.current >= 3 else {"whole": true})
+			"run_pause":
+				if done:
+					continue
+				B.send("run", {"cps": 0})
+				await frames(rng.randi_range(1, 8))
+				var k := _states
+				B.send("pause")
+				ok = await until(func(): return _states > k and not st().get("running", false), 10.0)
+				await frames(3)
+				actions += 1
+			"goto":
+				var now := int(s.get("steps", 0))
+				if now <= 0:
+					continue
+				ok = await act("goto", {"step": rng.randi_range(0, now), "cycle": 0})
+			"toggle_bp":
+				ok = await act("toggle_bp", {"addr": int(s.get("pc", 0)) + 2 * rng.randi_range(0, 8)})
+			"key":
+				_taint = true
+				ok = await act("console_input", {"text": "ab\n".substr(rng.randi_range(0, 2), 1)})
+			"pin":
+				var ins := []
+				var pins: Array = s.get("gpio", [])
+				for p in pins.size():
+					if pins[p] is Dictionary and str(pins[p].get("dir", "in")) != "out":
+						ins.append(p)
+				if ins.is_empty():
+					continue
+				_taint = true
+				ok = await act("gpio_set", {"pin": ins[rng.randi_range(0, ins.size() - 1)],
+					"value": [0, 1, null][rng.randi_range(0, 2)]})
+			"level":
+				L.current = arg if arg > 0 else rng.randi_range(1, 4)
+				_lvl_max = maxi(_lvl_max, L.current)
+				var k := _states
+				L.changed.emit()
+				await until(func(): return _states > k, 2.0)   # the level's options may reload
+				await frames(5)
+				actions += 1
+			"run_to_main":
+				ok = await act("run_to_main")
+			"reload":
+				ok = await act("reload")
+		fuzz_actions[a] = int(fuzz_actions.get(a, 0)) + 1
+		if not ok:
+			fuzz_no_state += 1
+		check_all()
+	if L.current != lvl:                      # the next example starts at this level again
+		L.current = lvl
+		L.changed.emit()
+		await frames(5)
