@@ -39,7 +39,8 @@ def modules(filters):
 def run_one(name):
     t0 = time.perf_counter()
     p = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', f'{name}.py'], cwd=ROOT,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL)    # a test never waits on the terminal
     out = p.stdout + p.stderr
     m = re.search(r'^Ran (\d+) tests?', out, re.M)
     skipped = re.search(r'skipped=(\d+)', out)

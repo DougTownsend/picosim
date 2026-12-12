@@ -76,6 +76,39 @@ main:
 """
 
 
+# Core 0 calls getchar while core 1 keeps running: with no key waiting the
+# run stops before the getchar (waiting_key), in both schedulers alike.
+KEYWAIT = HDR + """
+.text
+.global core1_entry
+.thumb_func
+core1_entry:
+    movs r4, #0
+1:
+    adds r4, #1
+    b    1b
+.global main
+.thumb_func
+main:
+    push {r4-r7, lr}
+    ldr  r0, =core1_entry
+    movs r1, #0
+    bl   launch_core1
+    movs r7, #40
+1:
+    subs r7, #1
+    bne  1b
+    bl   getchar
+    mov  r6, r0
+    movs r7, #40
+2:
+    subs r7, #1
+    bne  2b
+    bl   getchar
+    pop  {r4-r7, pc}
+"""
+
+
 def _write(text):
     d = tempfile.mkdtemp()
     p = os.path.join(d, 'prog.s')
@@ -98,6 +131,7 @@ def run(path, native, chunk, stops=None, limit=60_000):
     p = load_program(path)
     cpu = p.cpu
     cpu.echo = False
+    cpu.input = bytearray()                      # a getchar never reads the terminal (it gets -1)
     if not native:
         cpu._sched = None
     trail = []
@@ -152,20 +186,29 @@ class NativeSchedulerTest(unittest.TestCase):
         self.same(_write(MULTI))
 
     def test_waits_for_key_the_same(self):
-        path = os.path.join(EX, '06_echo.s')
-        if not os.path.exists(path):
-            self.skipTest('no 06_echo.s')
+        """Core 0 at a getchar with no key: both schedulers stop there with
+        waiting_key set, in the same state; a key then lets both go on."""
+        path = _write(KEYWAIT)
+        got = {}
         for native in (False, True):
             cpu = load_program(path).cpu
             cpu.echo = False
-            cpu.key_waiting = lambda: False
+            cpu.input = bytearray()
+            cpu.key_waiting = lambda c=cpu: bool(c.input)   # as the server's typed keys
             if not native:
                 cpu._sched = None
-            cpu.run_cores(10_000)
-            if native:
-                self.assertEqual(state(cpu), ref)
-            else:
-                ref = state(cpu)
+            trail = []
+            for _ in range(3):                       # stops at the getchar, and stays there
+                cpu.run_cores(5_000)
+                trail.append(state(cpu))
+            self.assertTrue(cpu.waiting_key, f"native={native}: no wait at the getchar")
+            cpu.input = bytearray(b'k')              # the key the first getchar reads
+            cpu.run_cores(5_000)
+            trail.append(state(cpu))
+            self.assertEqual(cpu._core.regs[6], ord('k'), f"native={native}: the key was not read")
+            self.assertTrue(cpu.waiting_key, f"native={native}: no wait at the second getchar")
+            got[native] = trail
+        self.assertEqual(got[True], got[False])
 
 
 if __name__ == '__main__':
