@@ -555,6 +555,12 @@ and Go here take at several points in a long run. Step back replays the program 
 the start, so it takes longer the further the program has run. The results go to
 `reports/perf-<commit>.json`, along with the machine, the OS and the commit.
 
+`python3 tools/perf/gui_bench.py` measures the GUI without opening a window. It runs Godot
+headless, and for each level it reports the time a frame spends in the panels' code while
+Run goes at full speed, and how long a Step takes to show on screen. It writes
+`reports/gui-perf-<commit>.json`. Headless Godot draws nothing, so drawing time is not part
+of it.
+
 
 ## Licence
 

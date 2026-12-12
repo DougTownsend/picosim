@@ -12,8 +12,9 @@ R3 performance, the simulator core and the backend (no window needed).
             measuring them at 100 .. 1,000,000 instructions.
 
 Writes reports/perf-<commit>.json (with the machine, the OS, Python and the
-picosim commit) and prints a summary.  The Godot half of R3 (frame time,
-step-to-screen latency, idle CPU, headroom) needs a window: not here.
+picosim commit) and prints a summary.  The Godot half of R3: frame process
+time and step-to-screen latency headless in tools/perf/gui_bench.py; render
+time, draw calls and idle CPU need a window.
 
   python3 tools/perf/core_bench.py            # everything, about a minute
   python3 tools/perf/core_bench.py --quick    # fewer programs and points
