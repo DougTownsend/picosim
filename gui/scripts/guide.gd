@@ -1717,7 +1717,8 @@ func _interrupts() -> String:
 	t += "TIMERAWL ([code]0x40054028[/code]) counts microseconds: one every 125 clock cycles of the 125 MHz Pico. Because picosim counts the Pico's own cycles, a delay that waits on the TIMER takes the same time in picosim and on the board. Reading TIMELR then TIMEHR gives all 64 bits safely.\n"
 	t += _sub("UART0")
 	t += "Set the baud rate (UARTIBRD = 67, UARTFBRD = 52 for 115200 baud), the format (UARTLCR_H = 0x70) and turn it on (UARTCR = 0x301); set GP0's function to 2 (UART). A byte written to UARTDR ([code]0x40034000[/code]) appears in the console. [b]On a real Pico this is pins GP0 and GP1, not the USB console[/b] that putchar uses: you need a USB-serial adapter on GP0 to see it. In picosim, keys typed in the console reach UART RX too.\n"
-	t += _note("Not simulated", "Unprivileged mode (CONTROL bit 0) is stored but not enforced, the MPU's protection is not simulated, and an interrupt waits for the end of an LDM, STM, PUSH or POP (the chip abandons and restarts them).")
+	t += "An interrupt that arrives part-way through an LDM, STM, PUSH, POP or BL stops that instruction, as on the Pico: the handler starts on time and the instruction runs again from the start after the return. Other instructions finish first.\n"
+	t += _note("Not simulated", "Unprivileged mode (CONTROL bit 0) is stored but not enforced, and the MPU's protection is not simulated. An LDM or STM on a peripheral address, and a POP that includes PC, always finish before an interrupt (not measured on the chip).")
 	return t
 
 

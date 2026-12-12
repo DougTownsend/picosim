@@ -364,6 +364,12 @@ public:
     // it at once", D4).
     uint64_t hold_until = 0;
     int      hold_req = 0;
+    // A load from an APB peripheral (2 cycles plus the APB wait states): an
+    // exception that becomes takeable after its first 2 cycles is not taken
+    // at its end but after the next instruction (D4 step 0, hwfacts/
+    // exceptions_short_insns.json: LDR from APB at k = -1 and 0).  The load
+    // that ended at quiet_end; takeable later than quiet_from waits.
+    uint64_t quiet_from = 0, quiet_end = 0;
     // The boundary check (exc_service) runs only when something may have
     // changed: exc_dirty, a time reached (next_check), or a new IRQ line.
     bool     exc_dirty = true;
@@ -508,7 +514,13 @@ public:
             m0_last = svc_exception ? SVC_CYCLES : m0_insn_cycles(hw1, hw2, wide);
             if (m0_last >= 0) m0_last += exc_extra;      // an exception return / tail-chain (measured)
             if (m0_last < 0) m0_untimed++;
-            else m0_cycles += (uint64_t)m0_last;
+            else {
+                m0_cycles += (uint64_t)m0_last;
+                if (m0_apb_load_extra && cur_rec.reads[RG_APB] && (m0_code(hw1, hw2, wide) >> 8) == 2) {
+                    quiet_end = m0_cycles;
+                    quiet_from = m0_cycles - (uint64_t)(m0_last - 2);
+                }
+            }
         }
         svc_exception = false;
         exc_extra = 0;
@@ -2842,6 +2854,7 @@ public:
             int n = __builtin_ctzll(p);
             if (!exc_enabled(n)) continue;
             if (pend_at[n] > t) { next = std::min(next, pend_at[n]); continue; }
+            if (t == quiet_end && std::max(pend_at[n], hold_until) > quiet_from) { next = std::min(next, t + 1); continue; }
             int pr = exc_priority(n);
             if (pr < bestp) { bestp = pr; best = n; }
         }
@@ -2895,7 +2908,12 @@ public:
         bus->hook_busy = false;
     }
     int entry_shrink = 0;
-    int abandon_window(uint16_t hw) const {
+    // D4 step 0 (hwfacts/exceptions_short_insns.json): the chip abandons a
+    // BL (32-bit, 3 cycles) when an exception becomes takeable before its
+    // last cycle, as it does an STM (stacked PC = the BL); 16-bit B, BEQ,
+    // LDR and STR are always finished.
+    static const int BL_WINDOW = 3;
+    int abandon_window(uint16_t hw, uint16_t hw2) const {
         int n;
         if ((hw & 0xF000) == 0xC000) {                         // LDM / STM
             n = __builtin_popcount(hw & 0xFF);
@@ -2907,6 +2925,7 @@ public:
             n = __builtin_popcount(hw & 0xFF) + ((hw >> 8) & 1);
             return 1 + n;
         }
+        if ((hw & 0xF800) == 0xF000 && (hw2 & 0xD000) == 0xD000) return BL_WINDOW;   // BL (MSR, MRS, DMB..: not measured)
         if ((hw & 0xFE00) == 0xBC00) {                         // POP
             if (hw & 0x100) return 0;                          // POP {.., pc}: not measured
             n = __builtin_popcount(hw & 0xFF);
@@ -2939,7 +2958,8 @@ public:
         if (!m0_ready || hold_req) return 0;
         uint32_t pc = regs[15];
         if (mem_kind(pc) == MK_IO) return 0;
-        int lim = abandon_window((uint16_t)(mem_get(pc) | mem_get(pc + 1) << 8));
+        int lim = abandon_window((uint16_t)(mem_get(pc) | mem_get(pc + 1) << 8),
+                                 (uint16_t)(mem_get(pc + 2) | mem_get(pc + 3) << 8));
         if (!lim) return 0;
         uint64_t T = next_takeable_known();
         // a peripheral line rising inside the window (only asked when an IRQ is enabled)
@@ -3531,6 +3551,7 @@ public:
         SYST_CSR = o.SYST_CSR; SYST_RVR = o.SYST_RVR; syst_cvr = o.syst_cvr; syst_tick = o.syst_tick;
         syst_countflag = o.syst_countflag;
         hold_until = o.hold_until; hold_req = o.hold_req;
+        quiet_from = o.quiet_from; quiet_end = o.quiet_end;
         svc_host_lo = o.svc_host_lo; svc_host_hi = o.svc_host_hi; unhandled_vector = o.unhandled_vector;
         sleeping = o.sleeping; sleep_why = o.sleep_why; event_reg = o.event_reg;
         sev_seen = bus->sev_count;          // this core's own bus: nothing new from it
