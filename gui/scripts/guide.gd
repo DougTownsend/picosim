@@ -1236,7 +1236,7 @@ func _tour() -> String:
 	rows.append([_k("Speed"), "How fast Run goes, in clock cycles per second ([code]cyc/s[/code]). An instruction takes several clock cycles (about 6 or 7 on average in the Level 1 examples), so the starting speed of 8 cyc/s runs about one instruction a second. [b]Max[/b] runs as fast as possible." + (" On the 2-stage pipeline it counts pipeline cycles instead." if Level.at_least(4) else "")])
 	if Level.at_least(2):
 		rows.append([_k("Simulator") + " menu", "Switch to [b]Pico (USB serial)[/b] to run on a real board: see " + _link("hardware", "Running on a real Pico") + "."])
-	rows.append(["Status text", "How many instructions have run" + (" and clock cycles" if Level.at_least(3) else "") + ", and why the program stopped: [b]program finished[/b], [b]program is waiting for input[/b] (type a key in the console) or [b]CPU fault — program stopped[/b] (read the console)."])
+	rows.append(["Status text", "How many instructions have run" + (" and clock cycles" if Level.at_least(3) else "") + ", and why the program stopped: [b]program finished[/b], [b]program is waiting for input[/b] (type a key in the console) or [b]CPU fault — program stopped[/b] (read the console)." + (" After " + _k("Step over") + ", [b]in the call, not back yet[/b] means the call is still running: it may be waiting for a button, or looping forever. " + _k("Pause") + " stops it." if Level.at_least(2) else "")])
 	rows.append([_k("−") + " " + _k("100%") + " " + _k("+"), "Zoom the whole window. Click the percentage to fit it to the window again."])
 	if Level.at_least(3):
 		rows.append([_k("Show CPU Diagram"), "Show the CPU diagram on the right. See " + _link("diagram", "Datapath diagram") + "."])

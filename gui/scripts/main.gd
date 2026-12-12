@@ -1687,6 +1687,9 @@ func _on_state(st: Dictionary) -> void:
 			s += "   — finished"
 		elif st.get("waiting_input", false):
 			s += "   — waiting for input"
+		elif st.get("in_call", false):
+			s += "   — in the call, not back yet (Pause stops it)"
+			tip = "Step over runs the whole call and stops when it returns. This one has not returned yet: it may be waiting for a pin or a button, or looping forever. Pause stops it where it is."
 		_set_status(s, fault or (stale is Dictionary and not stale.get("accepted", false)))
 		if tip != "":
 			status_label.tooltip_text = tip

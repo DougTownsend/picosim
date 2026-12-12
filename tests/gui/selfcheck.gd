@@ -163,6 +163,7 @@ func check_counter(s: Dictionary) -> void:
 		expect("counter", "pipeline cycle", int(t.get_slice("pipeline cycle ", 1).get_slice(" ", 0)), int(p.get("cycle", -1)))
 	else:
 		expect("counter", "format", t, "a known counter text")
+	expect("counter", "in-call note", t.contains("not back yet"), bool(s.get("in_call", false)))
 
 
 func check_all() -> void:

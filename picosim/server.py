@@ -642,6 +642,9 @@ class Server:
             'insn_addr': cur, 'insn_text': self.prog.asm_map.get(cur, '???'),
             'running': self.running, 'cps': self.cps,
             'waiting_input': self.waiting_input,
+            # a Step over still inside its call (a loop waiting for a pin, or a
+            # call that never returns): the GUI says so, so it does not look frozen
+            'in_call': self.running and self.stop_at is not None and not self.waiting_input,
             'keys_typed': len(self.keys_used) + len(self.inp),
             'breakpoints': sorted(self.breakpoints),
             'history': self.history,
