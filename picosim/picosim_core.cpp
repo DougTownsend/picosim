@@ -1791,6 +1791,16 @@ public:
 
     std::vector<Micro> uops;
     size_t   upc = 0;
+    // R3 (2026-12-11): step() and run() take an exception's entry and return
+    // through the same states as Step cycle, with `quiet` set: the states skip
+    // their descriptions and signal lists and step_cycle() skips its change
+    // records, which nothing reads there (they cost ~15 us an interrupt).
+    bool     quiet = false;
+    struct Quiet {
+        bool& q; bool was;
+        explicit Quiet(bool& f) : q(f), was(f) { q = true; }
+        ~Quiet() { q = was; }
+    };
     bool     in_insn = false;
     int      insn_total = -1;
 
@@ -2581,17 +2591,23 @@ public:
             if (!in_insn) { insn_t0 = m0_cycles; macc = 0; invstate_stop(); begin_fetch(); }
         }
 
-        uint32_t r0[16]; std::memcpy(r0, regs, sizeof r0);
-        int f0[4] = {N, Z, C, V};
-        uint32_t d0[6] = {MAR, MDR, IR, IR2, ALU_A, ALU_B};
+        uint32_t r0[16]; int f0[4]; uint32_t d0[6];
+        if (!quiet) {
+            std::memcpy(r0, regs, sizeof r0);
+            f0[0] = N; f0[1] = Z; f0[2] = C; f0[3] = V;
+            d0[0] = MAR; d0[1] = MDR; d0[2] = IR; d0[3] = IR2; d0[4] = ALU_A; d0[5] = ALU_B;
+        }
         std::vector<MemWrite> mlog;
 
-        std::string state = uops[upc].state, phase = uops[upc].phase;
-        auto fn = uops[upc].fn;   // copy: DECODE may grow uops
-        ci.state = state; ci.phase = phase; ci.index = (int)upc; ci.exc = exc_seq;
-        mem_log = &mlog;
         // instruction fetches are not data accesses
-        count_data = phase != "FETCH" && phase != "EXCEPTION";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
+        {
+            const std::string& phase = uops[upc].phase;
+            count_data = phase != "FETCH" && phase != "EXCEPTION";   // FETCH_OPERANDS (phase FETCH OPERANDS) does count
+            if (!quiet) { ci.state = uops[upc].state; ci.phase = phase; }
+        }
+        auto fn = uops[upc].fn;   // copy: DECODE may grow uops
+        ci.index = (int)upc; ci.exc = exc_seq;
+        mem_log = quiet ? nullptr : &mlog;
         try {
             fn(ci);
             if (add_after_return_check) add_after_check();
@@ -2611,6 +2627,7 @@ public:
 
         static const char* FN[4] = {"N", "Z", "C", "V"};
         static const char* DN[6] = {"MAR", "MDR", "IR", "IR2", "ALU_A", "ALU_B"};
+        if (!quiet) {
         for (int i = 0; i < 16; ++i)
             if (regs[i] != r0[i]) ci.changes.push_back({CH_REG, REGN[i], r0[i], regs[i], 0, 4});
         int f1[4] = {N, Z, C, V};
@@ -2622,6 +2639,7 @@ public:
         for (auto& w : mlog) {
             char b[32]; std::snprintf(b, sizeof b, w.io ? "IO[0x%08X]" : "M[0x%04X]", w.addr);
             ci.changes.push_back({w.io ? CH_IO : CH_MEM, b, w.old_v, w.val, w.addr, w.width});
+        }
         }
 
         if (upc >= uops.size()) {
@@ -3099,8 +3117,8 @@ public:
                     "handler stops the Pico at a breakpoint.");
             unpend(n);
             ex_return_code = IPSR ? 0xFFFFFFF1u : ex_psp ? 0xFFFFFFFDu : 0xFFFFFFF9u;
-            c.signals = {"EXCEPTION", "INT.ACK"};
-            c.desc = exc_label(n) + " (exception " + std::to_string(n) + ", priority " +
+            if (!quiet) c.signals = {"EXCEPTION", "INT.ACK"};
+            if (!quiet) c.desc = exc_label(n) + " (exception " + std::to_string(n) + ", priority " +
                      std::to_string(exc_priority(n)) + ") is pending and enabled and beats the execution priority (" +
                      (ep > 255 ? std::string("none: Thread mode") : std::to_string(ep)) +
                      "): take it. The interrupted code goes on at " + hex32(ex_ret) + " afterwards.";
@@ -3109,9 +3127,9 @@ public:
             uint32_t old = regs[13];
             regs[13] = ex_frame;
             MAR = ex_frame;
-            c.signals = {"ADDR1MUX=SP", "ADDR2MUX=-32", "ALIGN8", "GateADDR", "LD.MAR", "LD.SP"};
+            if (!quiet) c.signals = {"ADDR1MUX=SP", "ADDR2MUX=-32", "ALIGN8", "GateADDR", "LD.MAR", "LD.SP"};
             c.has_bus = true; c.bus = ex_frame;
-            c.desc = std::string(ex_psp ? "PSP" : "MSP") + " <- (" + hex32(old) + " - 32) rounded down to 8 = " +
+            if (!quiet) c.desc = std::string(ex_psp ? "PSP" : "MSP") + " <- (" + hex32(old) + " - 32) rounded down to 8 = " +
                      hex32(ex_frame) + "; MAR <- " + hex32(ex_frame) +
                      (ex_realign ? " (a word skipped to align: xPSR bit 9 records it)" : "");
         });
@@ -3120,18 +3138,18 @@ public:
                 uint32_t v = i < 4 ? regs[i] : i == 4 ? regs[12] : i == 5 ? regs[14] : i == 6 ? ex_ret
                            : xpsr() | (ex_realign ? 0x200u : 0u);
                 MDR = v;
-                c.signals = {i == 6 ? std::string("GatePC") : i == 7 ? std::string("GatePSR")
+                if (!quiet) c.signals = {i == 6 ? std::string("GatePC") : i == 7 ? std::string("GatePSR")
                                                                      : std::string("SR1=") + stack_name(i),
                              "LD.MDR"};
                 c.has_bus = true; c.bus = v;
-                c.desc = "MDR <- " + std::string(stack_name(i)) + " = " + hex32(v) +
+                if (!quiet) c.desc = "MDR <- " + std::string(stack_name(i)) + " = " + hex32(v) +
                          (i == 6 ? " (the return address)" : i == 7 ? " (flags, IPSR, Thumb bit)" : "");
             });
             add((std::string("STACK_") + stack_name(i) + "_WRITE").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
                 ram_put(MAR, 4, MDR);
                 if (mem_log) mem_log->push_back({MAR, 4, 0, false, MDR});
-                c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
-                c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + " (stacked " + stack_name(i) + ")";
+                if (!quiet) c.signals = {"MEM.EN", "R/W=WRITE", "MAR+4"};
+                if (!quiet) c.desc = "M[" + hex32(MAR) + "] <- MDR = " + hex32(MDR) + " (stacked " + stack_name(i) + ")";
                 MAR += 4;
             });
         }
@@ -3142,9 +3160,9 @@ public:
     void add_vector_states(int n, bool tail) {
         add("VECTOR_ADDRESS", "EXCEPTION", [this, n](CycleInfo& c) {
             MAR = VTOR + 4u * (uint32_t)n;
-            c.signals = {"GateVEC", "LD.MAR"};
+            if (!quiet) c.signals = {"GateVEC", "LD.MAR"};
             c.has_bus = true; c.bus = MAR;
-            c.desc = "MAR <- VTOR + 4 x " + std::to_string(n) + " = " + hex32(VTOR) + " + " +
+            if (!quiet) c.desc = "MAR <- VTOR + 4 x " + std::to_string(n) + " = " + hex32(VTOR) + " + " +
                      std::to_string(4 * n) + " = " + hex32(MAR) + " (" + exc_label(n) + "'s vector)";
         });
         add("VECTOR_READ", "EXCEPTION", [this](CycleInfo& c) {
@@ -3154,8 +3172,8 @@ public:
                                     "lock up. Point VTOR at a vector table.");
             MDR = ram_get(MAR, 4);
             ex_vec = MDR;
-            c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
-            c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the handler's address)";
+            if (!quiet) c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+            if (!quiet) c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the handler's address)";
         });
         add("LOAD_HANDLER_PC", "EXCEPTION", [this, n, tail](CycleInfo& c) {
             if (!tail) {
@@ -3174,9 +3192,9 @@ public:
                                hex32(ex_vec) + ", with bit 0 clear. The Pico takes a HardFault (INVSTATE) at the "
                                "handler. Put .thumb_func before the handler's label (or .type name, %function), "
                                "so that its address has bit 0 set.";
-            c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "LD.LR", "LD.IPSR"};
+            if (!quiet) c.signals = {"GateMDR", "CLR THUMB BIT", "PCMUX=BUS", "LD.PC", "LD.LR", "LD.IPSR"};
             c.has_bus = true; c.bus = ex_vec; c.branch = 1;
-            c.desc = "PC <- " + hex32(ex_vec) + " & ~1 = " + hex32(regs[15]) + "; " +
+            if (!quiet) c.desc = "PC <- " + hex32(ex_vec) + " & ~1 = " + hex32(regs[15]) + "; " +
                      (tail ? std::string("LR keeps EXC_RETURN ") + hex32(regs[14]) + " (tail-chained)"
                            : "LR <- EXC_RETURN " + hex32(regs[14])) +
                      "; IPSR <- " + std::to_string(n) + " (Handler mode, " + exc_label(n) + ")";
@@ -3218,7 +3236,7 @@ public:
             ex_psp = v == 0xFFFFFFFDu;
             ex_frame = ex_psp ? get_psp() : get_msp();
             MAR = ex_frame;
-            c.signals = {"EXC_RETURN", "LD.MAR"};
+            if (!quiet) c.signals = {"EXC_RETURN", "LD.MAR"};
             c.has_bus = true; c.bus = v;
             if (best && bestp < ep) {
                 ex_n = best;
@@ -3227,13 +3245,13 @@ public:
                 exc_extra = TAIL_CHAIN_CYCLES - std::max(0, bx);
                 exc_entries++;
                 log_exc(best, 2, _insn_addr, 0, ex_frame, v);
-                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) +
+                if (!quiet) c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) +
                          ". " + exc_label(best) + " is pending and beats the priority the return would go back "
                          "to, so the processor tail-chains: the frame stays on the stack and the next handler starts.";
             } else {
                 tail_n = 0;
                 exc_extra = EXC_RETURN_CYCLES - std::max(0, bx);
-                c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) + " to " +
+                if (!quiet) c.desc = "PC got EXC_RETURN " + hex32(v) + " in Handler mode: return from " + exc_label(cur) + " to " +
                          (v == 0xFFFFFFF1u ? std::string("Handler mode (the handler it preempted)")
                                            : std::string("Thread mode on ") + (ex_psp ? "PSP" : "MSP")) +
                          ". MAR <- the frame at " + hex32(ex_frame);
@@ -3249,8 +3267,8 @@ public:
                     throw HardwareFault("Exception return: the frame at " + hex32(ex_frame) + " is outside SRAM; "
                                         "the Pico would lock up.");
                 MDR = ram_get(MAR, 4);
-                c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
-                c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the stacked " + stack_name(i) + ")";
+                if (!quiet) c.signals = {"MEM.EN", "R/W=READ", "LD.MDR"};
+                if (!quiet) c.desc = "MDR <- M[" + hex32(MAR) + "] = " + hex32(MDR) + " (the stacked " + stack_name(i) + ")";
             });
             add((std::string("UNSTACK_") + stack_name(i) + "_LOAD").c_str(), "EXCEPTION", [this, i](CycleInfo& c) {
                 unstacked[i] = MDR;
@@ -3258,9 +3276,9 @@ public:
                 else if (i == 4) regs[12] = MDR;
                 else if (i == 5) regs[14] = MDR;
                 MAR += 4;
-                c.signals = {i < 6 ? std::string("DR=") + stack_name(i) : std::string("LD.TMP"), "GateMDR", "MAR+4"};
+                if (!quiet) c.signals = {i < 6 ? std::string("DR=") + stack_name(i) : std::string("LD.TMP"), "GateMDR", "MAR+4"};
                 c.has_bus = true; c.bus = MDR;
-                c.desc = std::string(i < 6 ? stack_name(i) : i == 6 ? "the return address" : "xPSR (kept for RESUME)") +
+                if (!quiet) c.desc = std::string(i < 6 ? stack_name(i) : i == 6 ? "the return address" : "xPSR (kept for RESUME)") +
                          " <- MDR = " + hex32(MDR) + "; MAR <- MAR + 4";
             });
         }
@@ -3278,9 +3296,9 @@ public:
             invstate_pending = false;
             exc_dirty = true;
             log_exc((int)IPSR, 1, regs[15], 0, ex_frame, v);
-            c.signals = {"LD.PC", "LD.PSR", "LD.SP", "PCMUX=BUS"};
+            if (!quiet) c.signals = {"LD.PC", "LD.PSR", "LD.SP", "PCMUX=BUS"};
             c.has_bus = true; c.bus = regs[15]; c.branch = 1;
-            c.desc = "PC <- " + hex32(regs[15]) + ", flags <- xPSR " + hex32(w[7]) + ", " +
+            if (!quiet) c.desc = "PC <- " + hex32(regs[15]) + ", flags <- xPSR " + hex32(w[7]) + ", " +
                      std::string(v == 0xFFFFFFFDu ? "PSP" : "MSP") + " <- " + hex32(newsp) +
                      (IPSR ? "; back in Handler mode (" + exc_label((int)IPSR) + ")" : std::string("; back in Thread mode"));
         });
@@ -3306,8 +3324,8 @@ public:
         if (tail_n) {
             int n = tail_n;
             add("TAIL_CHAIN", "EXCEPTION", [this, n](CycleInfo& c) {
-                c.signals = {"EXCEPTION", "INT.ACK"};
-                c.desc = exc_label(n) + " (exception " + std::to_string(n) + ") is taken without unstacking: "
+                if (!quiet) c.signals = {"EXCEPTION", "INT.ACK"};
+                if (!quiet) c.desc = exc_label(n) + " (exception " + std::to_string(n) + ") is taken without unstacking: "
                          "the saved frame at " + hex32(ex_frame) + " serves both handlers.";
             });
             add_vector_states(n, true);
@@ -3323,6 +3341,7 @@ public:
         exc_return_pending = false;
         uops.clear(); upc = 0;
         add_return_states(exc_return_value);
+        Quiet q(quiet);
         bool cd = count_data;
         count_data = false;
         try {
@@ -3340,6 +3359,7 @@ public:
 
     // step(): take exception n now (its states, run at once).
     void take_exception(int n) {
+        Quiet q(quiet);
         begin_exception(n);
         while (in_insn && !halted) step_cycle();
     }
