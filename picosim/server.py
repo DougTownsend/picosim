@@ -2843,6 +2843,8 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="picosim GUI backend server")
     ap.add_argument('--port', type=int, default=0)
+    ap.add_argument('--port-file', help="write the port listened on here (a GUI that started "
+                    "us with --port 0 reads it: no guessed port that may be taken)")
     ap.add_argument('file', nargs='?')
     args = ap.parse_args(argv)
     # The GUI that started us put the secret in the environment; take it out
@@ -2851,6 +2853,11 @@ def main(argv=None):
     srv = Server(args.port, token)
     srv.path = os.path.abspath(args.file) if args.file else None
     print(f"picosim server listening on 127.0.0.1:{srv.port}", flush=True)
+    if args.port_file:            # whole or not at all: the GUI never reads half a number
+        tmp = args.port_file + '.tmp'
+        with open(tmp, 'w') as f:
+            f.write(f"{srv.port}\n")
+        os.replace(tmp, args.port_file)
     if not token:                 # started by hand: say the secret to whoever started it
         print(f"connect with the hello: {{\"cmd\": \"hello\", \"token\": \"{srv.token}\"}}",
               flush=True)
