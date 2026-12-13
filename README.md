@@ -6,7 +6,12 @@ An ARMv6-M (Cortex-M0+) simulator for learning ARM assembly.
 
 ## Installation
 
-Install Python 3, a C++ compiler and `arm-none-eabi-gcc`, then from a
+**No terminal:** a one-download package (its own Python, assembler and C
+compiler, and the examples) is built by `tools/package/build.py`; macOS on
+Apple silicon first. How to open it the first time is in
+[installation.md](installation.md#the-one-download-package-no-terminal).
+
+**From the source:** install Python 3, a C++ compiler and `arm-none-eabi-gcc`, then from a
 checkout of this repository:
 
 ```bash

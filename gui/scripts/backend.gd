@@ -11,6 +11,8 @@ extends Node
 ## {"cmd": "hello", "token": …}; the server ignores everything until then
 ## and closes a connection without it (picosim/server.py).
 
+const AppPaths := preload("res://scripts/app_paths.gd")
+
 signal connected
 signal disconnected
 ## The backend stopped and a new one is being started (restarts left after this one).
@@ -101,22 +103,42 @@ func _spawn_server() -> void:
 	if FileAccess.file_exists(_port_file):
 		DirAccess.remove_absolute(_port_file)
 	_token = Crypto.new().generate_random_bytes(32).hex_encode()
-	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
-	var python := OS.get_environment("PICOSIM_PYTHON")
-	if python == "":
-		python = "python" if OS.get_name() == "Windows" else "python3"
+	var why := AppPaths.clear_quarantine()
+	if why != "":
+		error_received.emit.call_deferred(why)
+		return
+	var repo := AppPaths.app_dir()
+	var python := AppPaths.python()
+	var bundled := AppPaths.bundle_dir() != ""
 	# the server inherits the secret and PYTHONPATH from our environment, only
 	# for its start (no /usr/bin/env, which Windows does not have)
-	var old_path := OS.get_environment("PYTHONPATH")
-	OS.set_environment("PICOSIM_TOKEN", _token)
+	var env := {"PICOSIM_TOKEN": _token}
 	var sep := ";" if OS.get_name() == "Windows" else ":"
-	OS.set_environment("PYTHONPATH", repo if old_path == "" else repo + sep + old_path)
-	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", "0", "--port-file", _port_file])
-	OS.unset_environment("PICOSIM_TOKEN")
-	if old_path == "":
-		OS.unset_environment("PYTHONPATH")
+	var old_path := OS.get_environment("PYTHONPATH")
+	if bundled:
+		# the package's own Python: none of the user's Python settings, and no
+		# .pyc files written into the (possibly read-only) package
+		env["PYTHONPATH"] = repo
+		env["PYTHONHOME"] = ""
+		env["PYTHONNOUSERSITE"] = "1"
+		env["PYTHONDONTWRITEBYTECODE"] = "1"
+		env["PICOSIM_GCC"] = AppPaths.gcc()
+		env["PICOSIM_PACKAGED"] = "1"
 	else:
-		OS.set_environment("PYTHONPATH", old_path)
+		env["PYTHONPATH"] = repo if old_path == "" else repo + sep + old_path
+	var saved := {}
+	for k in env:
+		saved[k] = OS.get_environment(k) if OS.has_environment(k) else null
+		if env[k] == "":
+			OS.unset_environment(k)
+		else:
+			OS.set_environment(k, env[k])
+	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", "0", "--port-file", _port_file])
+	for k in saved:
+		if saved[k] == null:
+			OS.unset_environment(k)
+		else:
+			OS.set_environment(k, saved[k])
 
 
 ## Start a new server in place of the one that stopped and connect to it.

@@ -1,5 +1,29 @@
 # Installation
 
+## The one-download package (no terminal)
+
+A package holds everything the simulator needs: its own Python, the ARM
+assembler and C compiler, and the examples. There is nothing else to install.
+It is built with `python3 tools/package/build.py` on the system it is for;
+so far that is **macOS on Apple silicon** (`picosim-macos-arm64.zip`, about
+70 MB). Windows, Linux and Intel Macs follow.
+
+**macOS.** Unzip it and drag `picosim.app` into Applications. The package is
+not signed with an Apple developer certificate, so the first time macOS says
+it cannot check it for malicious software:
+
+1. Double-click `picosim.app`, then click **Done** (or **OK**) in the warning.
+2. Open **System Settings → Privacy & Security**, scroll down to the message
+   about picosim, and click **Open Anyway**. Confirm with your password.
+3. From then on it opens with a double-click like any other app.
+
+**What the package does not include:** flashing a real Pico (the Flash
+button). That needs Git and the Arm GNU Toolchain as in steps 4 and 5 below;
+picosim then fetches the Pico SDK itself. The simulator, the examples, C
+programs and the challenges all work without them.
+
+## Installing from the source
+
 The simulator requires Python 3, a C++ compiler (to build its core), the ARM cross-compiler toolchain, and a few Python packages (installed automatically). The graphical simulator also needs Godot 4. [DEPENDENCIES.md](DEPENDENCIES.md) says what each one is for.
 
 ---

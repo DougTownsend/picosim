@@ -33,3 +33,6 @@ docs/internal/
 
 # self-check reports (tools/selfcheck.py)
 reports/
+
+# one-download packages (tools/package/build.py)
+dist/

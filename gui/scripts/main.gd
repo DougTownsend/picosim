@@ -6,6 +6,7 @@ extends Control
 ## The Level menu (level.gd) decides which controls and panels are shown, so
 ## beginners start with only the basics; see _apply_level.
 
+const AppPaths := preload("res://scripts/app_paths.gd")
 const RegistersPanel := preload("res://scripts/registers_panel.gd")
 const MemoryPanel := preload("res://scripts/memory_panel.gd")
 const ConsolePanel := preload("res://scripts/console_panel.gd")
@@ -150,6 +151,7 @@ var _demo_machine := ""          # --machine=m0plus: start on that machine
 var _demo_goto := ""             # --demo-goto STEP[:CYCLE]: the walkthrough's Go here, once it has loaded
 var _demo_settings := false      # --settings: open the program's settings form
 var _demo_level := 0             # --demo-level-up N: raise the level to N (not saved)
+var _open_arg := ""              # --open PATH: the program to open at start
 var _text_panels: Array = []     # [{panel, fonts, growth, size, scale}] — see _setup_text_scaling
 var _drag_frame := -100          # process frame of the last splitter drag
 
@@ -224,12 +226,17 @@ func _ready() -> void:
 			_tour_step = int(args[i + 1])
 		if args[i] == "--demo-level-up" and i + 1 < args.size():
 			_demo_level = int(args[i + 1])
+		if args[i] == "--open" and i + 1 < args.size():   # open this program at start
+			_open_arg = args[i + 1]
 	if research:
 		btn_perf.visible = true
 		_fill_view_menu()                  # the heat overlay at any level
 
 
 func _process(_delta: float) -> void:
+	if _open_arg != "" and Backend.online:
+		Backend.send("load", {"path": _open_arg})
+		_open_arg = ""
 	if heat_overlay and diagram_area.visible:   # no heat requests while the diagram is hidden
 		_poll_heat(_delta)
 	# --screenshot PATH: grab the window once the UI has settled, then quit.
@@ -492,7 +499,7 @@ func _build_ui() -> void:
 	file_dialog.use_native_dialog = true
 	file_dialog.title = "Open assembly program"
 	file_dialog.file_selected.connect(func(p): Backend.send("load", {"path": p}))
-	var ex_dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
+	var ex_dir := AppPaths.examples_dir()
 	for dir in [Welcome.copies_dir(), ex_dir]:     # the student's copies first
 		if DirAccess.dir_exists_absolute(dir):
 			file_dialog.current_dir = dir

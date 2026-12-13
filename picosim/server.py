@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import threading
 import time
@@ -224,6 +225,24 @@ def changed_bytes(before, after, base=0, block=256):
         if x != y:
             out.update(base + a + i for i in range(len(y)) if x[i] != y[i])
     return out
+
+
+def _flash_missing():
+    """In the one-download package (PICOSIM_PACKAGED, set by the GUI), what
+    Flash still needs, in one sentence; None when it can build.  The package
+    simulates and assembles on its own; building for a real Pico needs the
+    Pico SDK and an Arm toolchain with its C library, which it does not ship
+    (docs/internal/research-plan.md R4b)."""
+    if not os.environ.get('PICOSIM_PACKAGED'):
+        return None
+    from . import uf2
+    sdk_ok = os.path.isdir(uf2._sdk_path()) or shutil.which('git')   # uf2 clones it with Git
+    if sdk_ok and uf2._arm_gcc() and uf2._has_newlib(uf2._arm_gcc()):
+        return None
+    return ("Flashing a real Pico needs two more downloads that this package does not include: "
+            "Git (picosim fetches the Raspberry Pi Pico SDK with it) and the Arm GNU Toolchain "
+            "(installation.md, steps 4 and 5). Everything else, the simulator included, works "
+            "without them.")
 
 
 class Server:
@@ -2670,6 +2689,11 @@ class Server:
             return self.error("flashing needs a loaded .s or .c file")
         if self.flash_thread and self.flash_thread.is_alive():
             return self.error("flash already in progress")
+        missing = _flash_missing()
+        if missing:                    # the one-download package ships without the Pico SDK
+            self.console(missing + "\n", 'system')
+            self.send({'type': 'flash_done', 'ok': False})
+            return
         self.close_serial()
         self.console(f"[building and flashing {os.path.basename(self.path)}...]\n", 'system')
         path = prog_settings.effective_source(self.path)   # with the student's settings
@@ -2807,6 +2831,9 @@ class Server:
 
     def cmd_hw_discover_flash(self, msg):
         """msg: action 'backup' or 'restore' (campaign F's flash guard)."""
+        missing = _flash_missing()
+        if missing:                    # the one-download package ships without the Pico SDK
+            return self._discover_refused(missing, 'flashed')
         err = self.hw.discover_flash(str(msg.get('action', '')))
         if err:
             self._discover_refused(err, 'flashed')
