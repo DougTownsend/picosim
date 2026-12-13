@@ -9,6 +9,12 @@ extends SceneTree
 ## the Step-to-screen latency (S pressed -> the status text shows the new
 ## count) and static memory.  Headless Godot draws nothing, so render time
 ## and draw calls are not measured here (left-to-do.md §0).
+## With --windowed (gui_bench.py --windowed) it runs in a real window and adds,
+## per sample: the frame interval (wall time between frames), the render time
+## (CPU and GPU, RenderingServer's measure) and draw calls; the time windows
+## it idles in (gui_bench.py reads Godot's CPU use for them from ps); and a
+## headroom sweep: extra work added to every frame while Run goes at full speed
+## at Level 4, until the frame rate drops (see windowed_extra).
 
 var main: Control
 var B: Node
@@ -19,6 +25,11 @@ var results: Array = []
 var probe: Node            # runs last in every frame: the time since process_frame = all _process work
 var frame_t0 := 0
 var last_ms := 0.0
+var windowed := false
+var vp_rid: RID
+var last_frame_us := 0     # windowed: the previous frame's start, for the frame interval
+var last_interval_ms := 0.0
+var load_us := 0           # headroom sweep: busy work added to every frame
 
 const RUN_SECONDS := 3.0
 const STEP_SAMPLES := 25
@@ -33,6 +44,13 @@ func _initialize() -> void:
 	for i in args.size():
 		if args[i] == "--out" and i + 1 < args.size():
 			out_path = args[i + 1]
+		if args[i] == "--windowed":
+			windowed = true
+	if windowed:
+		var cfg := ConfigFile.new()          # no first-run tour over the panels
+		cfg.load("user://settings.cfg")
+		cfg.set_value("ui", "tour_seen", true)
+		cfg.save("user://settings.cfg")
 	ex_dir = ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
 	B = root.get_node("Backend")
 	L = root.get_node("Level")
@@ -44,9 +62,21 @@ func _initialize() -> void:
 	probe = Node.new()
 	probe.set_script(gs)
 	probe.process_priority = 1 << 30
-	probe.cb = func(): last_ms = (Time.get_ticks_usec() - frame_t0) / 1000.0
+	probe.cb = func():
+		if load_us > 0:
+			var s0 := Time.get_ticks_usec()
+			while Time.get_ticks_usec() - s0 < load_us:
+				pass
+		last_ms = (Time.get_ticks_usec() - frame_t0) / 1000.0
 	root.add_child(probe)
-	process_frame.connect(func(): frame_t0 = Time.get_ticks_usec())
+	process_frame.connect(func():
+		frame_t0 = Time.get_ticks_usec()
+		if last_frame_us > 0:
+			last_interval_ms = (frame_t0 - last_frame_us) / 1000.0
+		last_frame_us = frame_t0)
+	if windowed:
+		vp_rid = root.get_viewport_rid()
+		RenderingServer.viewport_set_measure_render_time(vp_rid, true)
 	_run.call_deferred()
 
 
@@ -89,6 +119,33 @@ func stats(xs: Array) -> Dictionary:
 		"max": s[-1], "mean": tot / s.size()}
 
 
+## windowed: one sample of the drawing side, into buckets of arrays
+func wsample(b: Dictionary) -> void:
+	if not windowed:
+		return
+	for k in ["interval_ms", "render_cpu_ms", "render_gpu_ms", "draw_calls", "objects_drawn", "primitives"]:
+		if not b.has(k):
+			b[k] = []
+	b["interval_ms"].append(last_interval_ms)
+	b["render_cpu_ms"].append(RenderingServer.viewport_get_measured_render_time_cpu(vp_rid)
+		+ RenderingServer.get_frame_setup_time_cpu())
+	b["render_gpu_ms"].append(RenderingServer.viewport_get_measured_render_time_gpu(vp_rid))
+	b["draw_calls"].append(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	b["objects_drawn"].append(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
+	b["primitives"].append(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+
+
+func wstats(b: Dictionary) -> Dictionary:
+	var o := {}
+	for k in b:
+		o[k] = stats(b[k])
+	return o
+
+
+func unix() -> float:
+	return Time.get_unix_time_from_system()
+
+
 func _run() -> void:
 	if not await until(func(): return B.online and st().has("loaded")):
 		print("ERROR backend not connected")
@@ -98,9 +155,14 @@ func _run() -> void:
 	for case in CASES:
 		for lvl in case[1]:
 			results.append(await one(str(case[0]), int(lvl)))
+	var extra := {}
+	if windowed:
+		extra = await windowed_extra()
 	var f := FileAccess.open(out_path, FileAccess.WRITE)
-	f.store_string(JSON.stringify({"cases": results, "godot": Engine.get_version_info()["string"],
-		"headless": true, "not_measured": "render time, draw calls, GPU (headless draws nothing)"}))
+	var rep := {"cases": results, "godot": Engine.get_version_info()["string"], "headless": not windowed,
+		"not_measured": "" if windowed else "render time, draw calls, GPU (headless draws nothing)"}
+	rep.merge(extra)
+	f.store_string(JSON.stringify(rep))
 	f.close()
 	print("done")
 	quit(0)
@@ -122,12 +184,18 @@ func one(file: String, lvl: int) -> Dictionary:
 	var r := {"program": file, "level": lvl}
 	# idle: nothing running
 	var idle: Array = []
+	var idle_w := {}
+	var u0 := unix()
 	var t0 := Time.get_ticks_usec()
 	while Time.get_ticks_usec() - t0 < 1_000_000:
 		await process_frame
 		idle.append(last_ms)
+		wsample(idle_w)
 	r["idle_frames_per_s"] = idle.size()
 	r["idle_process_ms"] = stats(idle)
+	if windowed:
+		r["idle_window_unix"] = [u0, unix()]
+		r["idle_draw"] = wstats(idle_w)
 	# Step -> screen: S, then the status text changes
 	var lat: Array = []
 	for i in STEP_SAMPLES:
@@ -153,6 +221,7 @@ func one(file: String, lvl: int) -> Dictionary:
 	var count := func(_s): states[0] += 1
 	B.state_changed.connect(count)
 	var busy: Array = []
+	var busy_w := {}
 	B.send("run", {"cps": 0})
 	await until(func(): return st().get("running", false), 3.0)
 	t0 = Time.get_ticks_usec()
@@ -162,6 +231,7 @@ func one(file: String, lvl: int) -> Dictionary:
 	while Time.get_ticks_usec() - t0 < int(RUN_SECONDS * 1_000_000):
 		await process_frame
 		busy.append(last_ms)
+		wsample(busy_w)
 		if not st().get("running", false):
 			if not st().get("halted", false) or restarts >= 50:
 				break
@@ -184,9 +254,82 @@ func one(file: String, lvl: int) -> Dictionary:
 	r["run_states_per_s"] = states[0] / secs
 	r["run_instr_per_s"] = (ran + int(st()["steps"]) - steps0) / secs
 	r["frames_over_16_7ms"] = busy.filter(func(x): return x > 16.7).size()
+	if windowed:
+		r["run_draw"] = wstats(busy_w)
+		r["frame_intervals_over_17_5ms"] = busy_w.get("interval_ms", []).filter(func(x): return x > 17.5).size()
 	r["memory_static_mb"] = Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0
 	r["objects"] = Performance.get_monitor(Performance.OBJECT_COUNT)
 	print("case %s L%d: run process median %.2f ms p95 %.2f, step->screen median %s ms" % [file, lvl,
 		float(r["run_process_ms"].get("median", -1)), float(r["run_process_ms"].get("p95", -1)),
 		str(r["step_to_screen_ms"].get("median", "-"))])
 	return r
+
+
+## windowed only: a long idle window (CPU use in low-processor mode, read by
+## gui_bench.py from ps) and the headroom sweep at Level 4 during Run.
+func windowed_extra() -> Dictionary:
+	var o := {"low_processor_mode": OS.low_processor_usage_mode,
+		"low_processor_sleep_usec": OS.low_processor_usage_mode_sleep_usec,
+		"window_size": [root.size.x, root.size.y], "screen_scale": DisplayServer.screen_get_scale(),
+		"renderer": RenderingServer.get_video_adapter_name(),
+		"rendering_method": str(ProjectSettings.get_setting("rendering/renderer/rendering_method"))}
+	# idle, nothing running, a program loaded at Level 3 with the diagram open
+	L.current = 3
+	L.changed.emit()
+	await frames(30)
+	var u0 := unix()
+	var t0 := Time.get_ticks_usec()
+	var n := 0
+	while Time.get_ticks_usec() - t0 < 5_000_000:
+		await process_frame
+		n += 1
+	o["idle_long"] = {"window_unix": [u0, unix()], "frames_per_s": n / 5.0, "level": 3}
+	# headroom: Run at Level 4, busy work added to each frame, 0..20 ms
+	L.current = 4
+	L.changed.emit()
+	await frames(10)
+	var path := ex_dir.path_join("05_blink_led.s").simplify_path()
+	B.send("load", {"path": path})
+	await until(func(): return st().get("loaded", false) and str(st().get("path", "")).get_file() == "05_blink_led.s")
+	if not main.btn_diagram.button_pressed:
+		main.btn_diagram.button_pressed = true
+	main.speed_slider.value = main.SPEEDS.size() - 1
+	B.send("run", {"cps": 0})
+	await until(func(): return st().get("running", false), 3.0)
+	var sweep: Array = []
+	for ms in [0, 2, 4, 6, 8, 10, 12, 14, 16, 20]:
+		load_us = ms * 1000
+		await frames(10)
+		var b := {}
+		var whole: Array = []
+		t0 = Time.get_ticks_usec()
+		while Time.get_ticks_usec() - t0 < 1_500_000:
+			await process_frame
+			whole.append(last_ms)
+			wsample(b)
+		if not st().get("running", false):
+			B.send("run", {"cps": 0})
+		var iv: Array = b.get("interval_ms", [])
+		sweep.append({"added_ms": ms, "frames_per_s": whole.size() / 1.5, "process_ms": stats(whole),
+			"interval_ms": stats(iv), "render_cpu_ms": stats(b.get("render_cpu_ms", [])),
+			"intervals_over_17_5ms": iv.filter(func(x): return x > 17.5).size(), "frames": iv.size()})
+		print("headroom +%d ms: %.0f frames/s, interval median %.1f ms" % [ms, whole.size() / 1.5,
+			float(stats(iv).get("median", 0))])
+	load_us = 0
+	B.send("pause")
+	await until(func(): return not st().get("running", false), 3.0)
+	o["headroom_sweep"] = sweep
+	# macOS paces a window's frames unevenly (intervals swing 12-25 ms at 60 frames/s even
+	# with nothing added), so single intervals over 16.7 ms do not mean a slow frame.  The
+	# headroom is the most added work that keeps the frame rate within 95 % of the rate
+	# with nothing added; headroom_work_ms is the same from the work itself: 16.7 ms less
+	# the median process + render CPU time per frame with nothing added.
+	var ok := 0
+	var base: float = sweep[0]["frames_per_s"]
+	for row in sweep:
+		if row["frames_per_s"] < base * 0.95:
+			break
+		ok = row["added_ms"]
+	o["headroom_ms"] = ok
+	o["headroom_work_ms"] = 16.7 - float(sweep[0]["process_ms"].get("median", 0)) - float(sweep[0]["render_cpu_ms"].get("median", 0))
+	return o
