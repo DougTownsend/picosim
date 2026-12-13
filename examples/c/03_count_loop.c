@@ -9,9 +9,9 @@
 // @   stays the same, the instructions and cycles do not.
 // @
 // @ Your turn (picosim checks it when the program finishes)
-// @ Challenge: Keep the output 12345, and find the -O level that runs it in the fewest instructions.
-// @ Expect: output "12345\n"
-// @ Stretch: instructions <= 45
+// @ Challenge: Make it count up to 9, printing 123456789. Then try the Stretch goal: build it at -O0, -Og and -O2 (Build with, in the C tab) and find the level that runs it in few enough instructions.
+// @ Expect: output "123456789\n"
+// @ Stretch: instructions <= 55
 
 #include "picosim.h"
 

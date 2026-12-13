@@ -9,9 +9,10 @@
 // @   At -O0 sum and i live on the stack too; at -Og they stay in registers.
 // @
 // @ Your turn (picosim checks it when the program finishes)
-// @ Challenge: Keep the total 100 and compare the loop at -O0 and -Og.
-// @ Expect: mem32[total] = 100
-// @ Expect: mem32[numbers + 12] = 40
+// @ Challenge: Add a fifth number, 50, to the list, so the total is 150. Then compare the loop at -O0 and -Og, and find the -O level that meets the Stretch goal.
+// @ Expect: mem32[total] = 150
+// @ Expect: mem32[numbers + 16] = 50
+// @ Stretch: instructions <= 20
 
 #include "picosim.h"
 

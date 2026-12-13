@@ -10,8 +10,9 @@
 // @   out 2 + 2 itself: the call disappears from the instructions.
 // @
 // @ Your turn (picosim checks it when the program finishes)
-// @ Challenge: Keep the output 46, and see which calls are left at -O2.
-// @ Expect: output "46\n"
+// @ Challenge: Make it print 4 and then 8, using twice for both numbers. Then find the -O level that meets the Stretch goal, and see which calls are left at that level.
+// @ Expect: output "48\n"
+// @ Stretch: instructions <= 12
 
 #include "picosim.h"
 
