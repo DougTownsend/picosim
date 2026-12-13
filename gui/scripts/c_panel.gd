@@ -169,6 +169,15 @@ func set_text_scale(s: float) -> void:
 			t.set_column_custom_minimum_width(i, roundi(cols[i][1] * s))
 
 
+## How strong a group's row tint is: the picked line's stronger.  On a dark
+## background the same alpha is too faint to tell blue, purple and cyan apart,
+## so the dark schemes use more.
+func _tint(picked: bool) -> float:
+	if Palette.is_light():
+		return 0.30 if picked else 0.08
+	return 0.42 if picked else 0.18
+
+
 func _band_color(ln: int, alpha: float) -> Color:
 	var c := Palette.c(BANDS[int(_band.get(ln, 0)) % BANDS.size()])
 	c.a = alpha
@@ -374,9 +383,9 @@ func _light_c() -> void:
 			if ln == _cur_line:
 				it.set_custom_bg_color(c, Palette.c("pc_row"))
 			elif ln == _picked:
-				it.set_custom_bg_color(c, _band_color(ln, 0.30))
+				it.set_custom_bg_color(c, _band_color(ln, _tint(true)))
 			elif _band.has(ln):
-				it.set_custom_bg_color(c, _band_color(ln, 0.08))
+				it.set_custom_bg_color(c, _band_color(ln, _tint(false)))
 			else:
 				it.clear_custom_bg_color(c)
 
@@ -388,9 +397,9 @@ func _light_asm(it: TreeItem) -> void:
 		if a == _cur_addr:
 			it.set_custom_bg_color(c, Palette.c("pc_row"))
 		elif ln == _picked:
-			it.set_custom_bg_color(c, _band_color(ln, 0.30))
+			it.set_custom_bg_color(c, _band_color(ln, _tint(true)))
 		else:
-			it.set_custom_bg_color(c, _band_color(ln, 0.08))
+			it.set_custom_bg_color(c, _band_color(ln, _tint(false)))
 
 
 ## Light up C line `ln` and its instructions; scroll the other list to it.
