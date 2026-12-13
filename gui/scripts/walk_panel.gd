@@ -29,7 +29,7 @@ const EncodingText := preload("res://scripts/encoding_text.gd")
 
 const LIMIT := 500                    # steps fetched (the walkthrough stops there)
 const CYCLE_KEYS := {"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
-	"FETCH OPERANDS": "cyan", "EXECUTE": "red", "STORE RESULT": "green"}
+	"FETCH OPERANDS": "cyan", "EXECUTE": "stage_e", "STORE RESULT": "green"}   # Execute as on the pipeline; red = flush/taken
 const PIPE_KEYS := {"FETCH": "stage_f", "EXECUTE": "stage_e", "DECODE": "stage_d", "TAKEN": "red"}
 
 var title: Label
@@ -312,8 +312,7 @@ func _follow(st: Dictionary) -> void:
 			_note("Your run has gone a different way here from the walkthrough (a value was changed by hand), so the marker may be off. Reload to start over.")
 		if moved:
 			_sel = i
-			tree.set_selected(_items[i], 0)
-			tree.scroll_to_item(_items[i], true)
+			_select_row(i, true)
 	elif i >= steps.size():
 		if st.get("halted", false):
 			_note("The program has finished: every step above has run. Reload to run it again.")
@@ -439,6 +438,18 @@ func _on_tree_input(ev: InputEvent) -> void:
 	Backend.send("toggle_bp", {"addr": int(_wt["steps"][int(it.get_metadata(0))]["addr"])})
 
 
+## Select step i's row from code (following the machine, ◀ Previous / Next ▶,
+## back to where you are).  The Tree does not redraw itself after a
+## set_selected from code, so its outline stayed on the old row until the
+## mouse moved over the list: redraw it here.
+func _select_row(i: int, center: bool) -> void:
+	if i < 0 or i >= _items.size():
+		return
+	tree.set_selected(_items[i], 0)
+	tree.scroll_to_item(_items[i], center)
+	tree.queue_redraw()
+
+
 func _on_item_selected() -> void:
 	var it := tree.get_selected()
 	if it == null or it.get_metadata(0) == null:
@@ -557,13 +568,11 @@ func _on_meta(m: Variant) -> void:
 	elif s == "here":
 		if _cur >= 0 and _cur < _items.size():
 			_sel = _cur
-			tree.set_selected(_items[_cur], 0)
-			tree.scroll_to_item(_items[_cur], true)
+			_select_row(_cur, true)
 			_show_detail()
 	elif s.begins_with("sel:"):
 		_sel = int(s.substr(4))
-		tree.set_selected(_items[_sel], 0)
-		tree.scroll_to_item(_items[_sel])
+		_select_row(_sel, false)
 		_show_detail()
 	elif s.begins_with("go:"):
 		_goto(int(s.substr(3)), 0)
@@ -619,6 +628,16 @@ func _apply_palette() -> void:
 	stale_note.add_theme_color_override("font_color", Palette.c("error"))
 	tree.add_theme_stylebox_override("panel", Palette.panel_box("surface", 4, 4))
 	tree.add_theme_color_override("font_color", Palette.c("text"))
+	# The ▶ row (the step the machine is on) keeps its yellow pc_row tint; the
+	# step picked for the detail below is only outlined, so the two never look
+	# alike and the theme's opaque selection never covers the yellow.
+	var sel := StyleBoxFlat.new()
+	sel.bg_color = Color(0, 0, 0, 0)
+	sel.set_border_width_all(2)
+	sel.border_color = Palette.c("accent")
+	sel.set_corner_radius_all(3)
+	tree.add_theme_stylebox_override("selected", sel)
+	tree.add_theme_stylebox_override("selected_focus", sel)
 	if not _wt.is_empty():
 		_build_tree()
 		_cur = -2

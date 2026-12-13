@@ -21,7 +21,10 @@ extends VBoxContainer
 
 const HelpButton := preload("res://scripts/help_button.gd")
 const SETTINGS := "user://settings.cfg"
-const BANDS := ["accent", "purple", "cyan", "green", "yellow", "red"]
+## Line groups are an identity colour only (which instructions came from which
+## C line), so they use cool hues: yellow means the current row and the
+## compiler's merged lines, red a flush, green a pass, elsewhere in picosim.
+const BANDS := ["accent", "purple", "cyan"]
 const STOP_WHY := {
 	"loop": "back at the start of the same line: one round of the loop",
 	"breakpoint": "stopped at a breakpoint",
@@ -307,6 +310,7 @@ func _fill_asm() -> void:
 		it.set_text(3, str(ln))
 		it.set_custom_color(3, Palette.c("dim"))
 		a_items[r[0]] = it
+		_light_asm(it)                 # its group tint from the start, not only once the PC passes
 
 
 func _show_info() -> void:
@@ -338,10 +342,11 @@ func update_state(st: Dictionary) -> void:
 	var line: int = int(ln) if ln != null else -1
 	if addr != _cur_addr:
 		var old: TreeItem = a_items.get(_cur_addr)
+		var old_addr := _cur_addr
+		_cur_addr = addr               # first, so the old row is lit as not current
 		if old != null:
-			old.set_text(1, Backend.addr(_cur_addr))
+			old.set_text(1, Backend.addr(old_addr))
 			_light_asm(old)
-		_cur_addr = addr
 		var it: TreeItem = a_items.get(addr)
 		if it != null:
 			it.set_text(1, "▶" + Backend.addr(addr))
