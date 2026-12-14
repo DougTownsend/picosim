@@ -81,6 +81,8 @@ picosim --uf2 <file.s>     # build a .uf2 for the Raspberry Pi Pico
 picosim --flash <file.s>   # build and upload a .uf2 to the Pico
 picosim --gui [file.s]     # open the graphical simulator (Godot 4)
 picosim --cycle-table      # print per-instruction cycle counts
+picosim -O2 --run <file.c> # build a C program at -O0, -Og (default) or -O2 and run it
+picosim --c-listing <file.c>     # each C line beside the instructions it became
 picosim --check a.s b.s    # grade programs against their challenges (exit 0 = all pass)
 picosim --check --key key.s *.s --json results.json   # grade against a teacher's key
 ```
@@ -245,10 +247,43 @@ hardware:
 | `putchar(r0)` | Print the character in r0 to the terminal |
 | `getchar()` → r0 | Read one character from the keyboard (no Enter needed) |
 
+### C programs
+
+picosim also runs C. It compiles a `.c` file with the real ARM compiler
+(`arm-none-eabi-gcc`, no C library) and runs the Thumb instructions that
+come out, on the same registers, memory, pins and datapath as an assembly
+program. The processor never sees C, so everything picosim shows is the
+compiler's code.
+
+```bash
+picosim --run examples/c/03_count_loop.c       # build at -Og and run
+picosim -O2 --run examples/c/03_count_loop.c   # the same C, fewer instructions
+picosim -O0 --c-listing examples/c/07_function.c
+```
+
+`#include "picosim.h"` ([picosim/include/picosim.h](picosim/include/picosim.h))
+gives `putchar`, `getchar`, `bench_start`/`bench_stop`, `launch_core1` and
+the RP2040's register names. `main` is started by the OS, as in assembly,
+and inline `asm(...)` works. The build records the compiler's version and
+every flag that changes the code, because another gcc or other flags can make
+different instructions from the same C.
+
+In the graphical simulator a C program gets a **C** tab next to Disassembly:
+your C on the left, the compiler's instructions under the line each came
+from on the right. **Step C line ▶** (key `L`) runs one line and says how
+many instructions and cycles it took; **◀ C line** (`Shift+L`) undoes one.
+The **Build with** menu picks `-O0`, `-Og` or `-O2`, rebuilds, and is
+remembered for that file. Under the lists, **Variables** says where each
+local variable is right now: a register, a stack slot, or nowhere. The
+guide page *C and the compiler* explains all of it.
+
+`examples/c/` holds C versions of `03_count_loop`, `04_memory` and
+`07_function`, each with its own challenge.
+
 ### Deploying to a Raspberry Pi Pico
 
-The `--uf2` flag compiles your assembly into a `.uf2` image that you can
-drag-and-drop onto a Pico in bootloader mode:
+The `--uf2` flag compiles your assembly (or C) into a `.uf2` image that you
+can drag-and-drop onto a Pico in bootloader mode:
 
 ```bash
 picosim --uf2 echo_test.s     # produces echo_test.uf2 next to echo_test.s
@@ -277,6 +312,14 @@ final link step are redone.
 > **Note:** if `main:` is your entry-point label the build renames it to
 > `asm_main` automatically.  Alternatively, name it `asm_main:` in your source
 > to make the intent explicit (the files in `test_asm_files/` do this).
+
+A `.c` file flashes the same way (`picosim -O2 --flash prog.c`, or **Flash**
+in the GUI). Its `main` is renamed `asm_main` too, and it is compiled at the
+-O level chosen in picosim (`--opt`, or the C tab's **Build with**; `-Og`
+by default) with `-ffreestanding`, so the board runs the same instructions
+the simulator showed. On the board `putchar` and `getchar` are the Pico
+SDK's, over USB; `bench_start`, `bench_stop` and `launch_core1` are
+picosim's OS routines and are not in the Pico build, for C or assembly.
 
 ### Example
 
@@ -346,8 +389,7 @@ them all:
 | `20_bank_conflict.s`: the same loads timed alone and against the other core | 4 | When cores share memory, Two cores |
 
 `examples/c/` holds C versions of `03_count_loop`, `04_memory` and
-`07_function`. `picosim --c-listing FILE.c` prints each C line beside the
-assembly it became. The assembly is the program picosim runs.
+`07_function` (see [C programs](#c-programs)).
 
 Clicking an example's title runs it as it is, with no editor. Its **Edit my
 copy** button saves the student's own copy in `Documents/picosim` (only the

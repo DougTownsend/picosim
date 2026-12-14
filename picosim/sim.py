@@ -1097,7 +1097,7 @@ def main():
                         help="run to completion and report how fast this computer simulated "
                              "it (instructions per second of host time; not Pico cycles)")
     parser.add_argument("--uf2", action="store_true",
-                        help="build a .uf2 image for the Raspberry Pi Pico and exit")
+                        help="build a .uf2 image (from a .s or .c file) for the Raspberry Pi Pico and exit")
     parser.add_argument("--flash", action="store_true",
                         help="build and upload a .uf2 image to a Raspberry Pi Pico")
     parser.add_argument("--gui", action="store_true",
@@ -1162,12 +1162,13 @@ def main():
 
     # ── UF2 build/flash (early exit — does not start the simulator) ──────────
     if args.uf2 or args.flash:
-        if not args.input.endswith('.s'):
-            print("Error: --uf2/--flash requires an assembly (.s) input file.",
+        from . import cview
+        if not (args.input.endswith('.s') or cview.is_c(args.input)):
+            print("Error: --uf2/--flash requires an assembly (.s) or C (.c) input file.",
                   file=sys.stderr)
             sys.exit(1)
         from .uf2 import build_uf2, flash_uf2
-        if args.flash:
+        if args.flash:              # a .c file is built at --opt (default -Og), as it runs here
             sys.exit(0 if flash_uf2(args.input) else 1)
         sys.exit(0 if build_uf2(args.input) else 1)
 

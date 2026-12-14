@@ -230,6 +230,13 @@ var _card_pos = null             # Vector2 once the user has dragged the card
 var _card_grab = null            # mouse offset into the card while dragging
 var still := false               # snapshot mode (user-guide pictures): no animation
 var heat := {}                   # View ▸ Heat overlay: id → {t, pct, count} (heat_overlay.gd)
+## The draw list (R1 self-check, docs/internal/r1-r2-plan.md D1): every
+## string _draw draws goes through _put, which records it here
+## ({role, name, text, rect, value, on}) and draws it from that record;
+## boxes, the bus and the buffers add a record with their lit state.
+## describe() returns this list, so a check reads what was drawn.
+var _dl: Array = []
+var _tag := {}                   # role/name/value for the next _put (cleared by it)
 
 
 func _ready() -> void:
@@ -805,7 +812,37 @@ func _text(pos: Vector2, s: String, size: float, col: Color, f: Font = null, cen
 	if center_w > 0:
 		var tw := fnt.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		pos.x += (center_w * _scale - tw) / 2.0
-	draw_string(fnt, pos, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	_put(fnt, pos, s, fs, col)
+
+
+## Draw one string, recording it in the draw list first (role and name
+## from _tag, which this clears).
+func _put(fnt: Font, pos: Vector2, s: String, fs: int, col: Color) -> void:
+	var r := {"role": str(_tag.get("role", "label")), "name": str(_tag.get("name", "")), "text": s,
+		"rect": Rect2(pos - Vector2(0, fnt.get_ascent(fs)), fnt.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)),
+		"value": _tag.get("value"), "on": _tag.get("on")}
+	_tag = {}
+	_dl.append(r)
+	draw_string(fnt, pos, r["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+
+
+## A record of something drawn that is not a string (a box, the bus, a buffer).
+func _rec(role: String, name: String, extra: Dictionary) -> void:
+	_dl.append({"role": role, "name": name}.merged(extra))
+
+
+## What the diagram drew last: the draw list (see _dl).
+func describe() -> Array:
+	return _dl
+
+
+## Every string the diagram drew last (the R2 text walk).
+func describe_texts() -> Array:
+	var out := []
+	for r in _dl:
+		if r.has("text"):
+			out.append(r["text"])
+	return out
 
 
 func _arrow(pts: PackedVector2Array, col: Color, width: float, dashed: bool) -> void:
@@ -848,6 +885,8 @@ func _box_poly(r: Rect2, shape: String, orient := "") -> PackedVector2Array:
 # ── main draw ───────────────────────────────────────────────────────────────
 
 func _draw() -> void:
+	_dl = []
+	_tag = {}
 	draw_rect(Rect2(Vector2.ZERO, size), C_BG)
 	_scale = min(size.x / W, size.y / H)
 	if _scale <= 0.0:
@@ -873,11 +912,13 @@ func _draw() -> void:
 	var bus_on: bool = cycle.get("bus") != null and _reached("bus")
 	var bus_rect := Rect2(_p(20, BUS_Y - 6), Vector2(950, 12) * _scale)
 	draw_rect(bus_rect, C_WIRE_ACTIVE.darkened(0.25) if bus_on else C_BUS)
+	_rec("bus", "bus", {"rect": bus_rect, "on": bus_on})
 	if heat.has("bus"):
 		HeatOverlay.tint(self, PackedVector2Array(), bus_rect, heat["bus"]["t"])
 	_text(_p(24, BUS_Y - 10), "BUS · 32-bit", 12, C_DIM)
 	if bus_on:
 		# above the bus, in the gap between the PC gate and CLR THUMB's wire
+		_tag = {"role": "value", "name": "bus", "value": int(cycle["bus"])}
 		_text(_p(432, BUS_Y - 11), "bus = " + Backend.hex32(cycle["bus"]), 13, C_CHANGED, mono)
 
 	# wires: idle ones first, then the active ones (lit behind the pulse)
@@ -892,8 +933,7 @@ func _draw() -> void:
 		if tag.begins_with("stub:"):
 			var lbl := tag.substr(5)
 			var tw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(10)).x
-			draw_string(font, pts[0] + Vector2(-tw / 2.0, -4 * _scale), lbl,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(10), C_DIM)
+			_put(font, pts[0] + Vector2(-tw / 2.0, -4 * _scale), lbl, _fs(10), C_DIM)
 	for a in _paths:
 		_draw_flow(a)
 		if _reached_wire(a, 0.0):
@@ -1085,7 +1125,9 @@ func _draw_gate(gid: String, on: bool) -> void:
 	var lw := font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(10)).x
 	var lp := _p(s0.x, s0.y + 3)
 	lp.x += 3 * _scale if g["side"] > 0 else -3 * _scale - lw
-	draw_string(font, lp, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(10), C_CTRL if ctrl_on else C_DIM)
+	_rec("gate", gid, {"signal": lbl, "on": on, "ctrl_on": ctrl_on})
+	_tag = {"role": "signal", "name": lbl, "on": ctrl_on}
+	_put(font, lp, lbl, _fs(10), C_CTRL if ctrl_on else C_DIM)
 	if selected_id == gid:
 		draw_polyline(tri + PackedVector2Array([tri[0]]), C_SEL, 2.5 * _scale, true)
 		_arrow(PackedVector2Array([_p(s0.x, s0.y), _p(s1.x, s1.y)]), C_SEL, 2.0 * _scale, true)
@@ -1124,6 +1166,7 @@ func _draw_ctrl(id: String) -> void:
 	var v := _ctrl_value(id)
 	var on := v != ""
 	_ctrl_stub(_p(c[0][0][0], c[0][0][1]), _p(c[0][1][0], c[0][1][1]), on)
+	_tag = {"role": "control", "name": id, "on": on}
 	_text(_p(c[2][0], c[2][1]), v if on else c[3], 9.5, C_CTRL if on else C_DIM, mono if on else font)
 
 
@@ -1167,12 +1210,14 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 			HeatOverlay.tint(self, poly, r, heat[id]["t"])
 		draw_polyline(poly + PackedVector2Array([poly[0]]), edge, ew, true)
 
+	_rec("box", id, {"rect": r, "on": active, "changed": not changes.is_empty()})
 	var title_col := C_TEXT if active or heat.has(id) else C_DIM   # readable on a heat tint
 	match shape:
 		"reg":
 			_text(r.position + Vector2(6, 14) * _scale, b[4], 12, title_col)
 			var v := int(values.get(b[4], 0))
 			var txt := Backend.hex16(v) if b[4].begins_with("IR") else Backend.hex32(v)
+			_tag = {"role": "value", "name": b[4], "value": v}
 			_text(r.position + Vector2(6, r.size.y / _scale - 7) * _scale, txt, 14,
 				C_CHANGED if not changes.is_empty() else C_TEXT, mono)
 		"fsm":
@@ -1181,7 +1226,9 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 			var phase := str(cycle.get("phase", ""))
 			if cycle.is_empty():
 				state = "next: " + str(st.get("next_state", ""))
+			_tag = {"role": "value", "name": "state"}
 			_text(r.position + Vector2(6, 40) * _scale, state, 13, C_TEXT, mono)
+			_tag = {"role": "value", "name": "phase"}
 			_text(r.position + Vector2(6, 60) * _scale, phase, 12, C_CTRL)
 		"regfile":
 			_draw_regfile(r, changes)
@@ -1193,6 +1240,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 				for c in changes:
 					if c["name"] == f:
 						hot = true
+				_tag = {"role": "value", "name": f, "value": int(values.get(f, 0))}
 				_text(r.position + Vector2(x, 33) * _scale, "%s%d" % [f, int(values.get(f, 0))], 13,
 					C_CHANGED if hot else C_TEXT, mono)
 				x += 27
@@ -1202,6 +1250,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 				for f in ["N", "Z", "C", "V"]:
 					o += str(int(before.get(f, 0)))
 					nw += str(int(after.get(f, 0)))
+				_tag = {"role": "edge", "name": "flags"}
 				_text(Vector2(r.position.x, r.end.y + 13 * _scale), "NZCV %s → %s" % [o, nw], 10.5, C_CHANGED, mono)
 		"alu":
 			var op := ""
@@ -1218,10 +1267,9 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 				var w1 := font.get_string_size("ALU  ", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				var w2 := mono.get_string_size(op, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 				var x0 := r.position.x + (r.size.x - w1 - w2) / 2.0
-				draw_string(font, Vector2(x0, r.position.y + 30 * _scale), "ALU  ",
-					HORIZONTAL_ALIGNMENT_LEFT, -1, fs, title_col)
-				draw_string(mono, Vector2(x0 + w1, r.position.y + 30 * _scale), op,
-					HORIZONTAL_ALIGNMENT_LEFT, -1, fs, C_CHANGED)
+				_put(font, Vector2(x0, r.position.y + 30 * _scale), "ALU  ", fs, title_col)
+				_tag = {"role": "value", "name": "ALUK"}
+				_put(mono, Vector2(x0 + w1, r.position.y + 30 * _scale), op, fs, C_CHANGED)
 			var line := ""
 			if _has("ALUK=PASS") and _has("GateALU") and cycle.get("bus") != null:
 				line = "out = " + Backend.hex32(cycle["bus"])
@@ -1234,6 +1282,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 					if h["state"] == "FETCH_OPERANDS" and int(h["insn_addr"]) == int(cycle.get("insn_addr", -1)):
 						line = _operands(h["signals"], values, "=")
 			if line != "":
+				_tag = {"role": "value", "name": "alu_io"}
 				_text(r.position + Vector2(0, 45) * _scale, line, 11, C_DIM, mono, bw)
 		"mem":
 			_text(r.position + Vector2(8, 18) * _scale, b[4], 13, title_col)
@@ -1244,12 +1293,14 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 			elif _has("R/W=WRITE"):
 				line = "write M[%s]" % Backend.hex32(before.get("MAR", 0))
 			if line != "":
+				_tag = {"role": "value", "name": "mem_access"}
 				_text(r.position + Vector2(8, 62) * _scale, line, 13, C_TEXT, mono)
 			var y := 84.0
 			for c in changes.slice(0, 3):
 				var w := int(c.get("width", 4))
 				var line2 := "%s ← %s" % [c["name"], _hexw(int(c["new"]), w)] if c["kind"] == "io" \
 					else "%s: %s → %s" % [c["name"], _hexw(int(c["old"]), w), _hexw(int(c["new"]), w)]
+				_tag = {"role": "edge", "name": "mem"}
 				_text(r.position + Vector2(8, y) * _scale, line2, 12, C_CHANGED, mono)
 				y += 18
 		_:
@@ -1262,6 +1313,7 @@ func _draw_box(id: String, active: bool, changes: Array) -> void:
 		var ir: bool = b[4].begins_with("IR")
 		var o: String = Backend.hex16(c["old"]) if ir else Backend.hex32(c["old"])
 		var n: String = Backend.hex16(c["new"]) if ir else Backend.hex32(c["new"])
+		_tag = {"role": "edge", "name": b[4]}
 		_text(Vector2(r.position.x, r.end.y + 13 * _scale), "%s → %s" % [o, n], 11, C_CHANGED, mono)
 
 
@@ -1308,9 +1360,11 @@ func _draw_regfile(r: Rect2, changes: Array) -> void:
 			colr = C_CHANGED
 		elif reads.has(nm):
 			colr = C_EDGE_ACTIVE
+		_tag = {"role": "value", "name": nm, "value": int(values.get(nm, 0)), "on": colr == C_CHANGED}
 		_text(r.position + Vector2(col_x, y) * _scale, "%-3s %08X" % [nm, int(values.get(nm, 0))], 11.5, colr, mono)
 	var y2 := 36.0 + 7 * 16.0 + 14
 	for c in changes.slice(0, 1):
+		_tag = {"role": "edge", "name": "regfile"}
 		_text(r.position + Vector2(118, y2) * _scale, "%s → %s" % [c["name"], Backend.hex32(c["new"])], 11, C_CHANGED, mono)
 
 

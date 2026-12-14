@@ -24,7 +24,7 @@ TESTS = os.path.join(ROOT, 'tests')
 # The modules that take longest go first, so a long one does not start last
 # and leave the other workers idle (measured 2026-12-09; others in name order).
 SLOW_FIRST = ('test_hwtest', 'test_discover_agent', 'test_discover_coverage', 'test_hwfacts',
-              'test_pull_latency_code', 'test_fault_agreement', 'test_gui_flows', 'test_gui_dual')
+              'test_pull_latency_code', 'test_fault_agreement', 'test_gui_flows', 'test_selfcheck', 'test_gui_dual')
 
 
 def modules(filters):

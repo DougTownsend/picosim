@@ -395,6 +395,26 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(s.cmd('set_c_opt', level='O9')[-1]['type'], 'error')
         self.assertEqual(s.s.prog.compiler['opt'], 'O0')
 
+    def test_set_c_opt_failed_build_keeps_the_old_level(self):
+        """A build that fails at the new level leaves the old program
+        loaded, so the stored level must stay the old one too."""
+        d = tempfile.mkdtemp()
+        try:
+            prog = os.path.join(d, 'count.c')
+            shutil.copy(COUNT, prog)
+            s = Srv(prog)
+            before = cview.opt_level(prog)
+            with open(prog, 'a') as f:
+                f.write('\nthis is not C;\n')
+            new = 'O2' if before != 'O2' else 'O0'
+            msgs = s.cmd('set_c_opt', level=new)
+            self.assertTrue(any(m['type'] == 'load_error' for m in msgs), msgs)
+            self.assertFalse(any('built again' in str(m) for m in msgs), msgs)   # nothing was built
+            self.assertEqual(cview.opt_level(prog), before)
+            self.assertEqual(s.s.prog.compiler['opt'], before)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == '__main__':
     unittest.main()

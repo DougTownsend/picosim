@@ -1,7 +1,7 @@
 """
 UF2 builder for the ARMv6-M simulator.
 
-Compiles a user .s file (plus a C wrapper that initialises the Pico hardware)
+Compiles a user .s or .c file (plus a C wrapper that initialises the Pico hardware)
 into a .uf2 image that can be drag-dropped onto a Raspberry Pi Pico.
 
 Usage (called from sim.py --uf2):
@@ -212,17 +212,74 @@ def _write_if_changed(path, content):
         f.write(content)
 
 
-def build_uf2(s_file):
+def _cmake_path(p):
+    """A path CMake reads the same on every OS (forward slashes, quoted)."""
+    return '"' + os.path.abspath(p).replace("\\", "/") + '"'
+
+
+def stage_sources(src_file, src_root, opt=None):
+    """Write the program's files into the build tree's source folder.
+
+    Every build has both an assembly file (asm_main.s) and a C file
+    (c_main.c); the one the student did not write is a placeholder, so the
+    CMake project never changes shape.  picosim_user.cmake (read by
+    CMakeLists.txt) gives a C program its include folders (picosim.h and the
+    program's own folder) and the -O level chosen in picosim, so the board
+    runs the code the simulator ran.
     """
-    Build a .uf2 from *s_file* and place it alongside the source file.
+    from . import cview
+    placeholder_c = "/* this build is an assembly program (asm_main.s) */\ntypedef int picosim_no_c;\n"
+    placeholder_s = "@ this build is a C program (c_main.c)\n"
+    if cview.is_c(src_file):
+        level = cview.normalise_opt(opt or cview.opt_level(src_file))
+        c_src = open(src_file, encoding="utf-8", errors="replace").read()
+        # The SDK's main() starts USB, then calls asm_main: the student's
+        # main is renamed to it, as for assembly.  #line keeps the
+        # compiler's messages on the student's own file and line numbers.
+        c_src = ("#define PICOSIM_HARDWARE 1\n#define main asm_main\n"
+                 f'#line 1 "{os.path.abspath(src_file).replace(chr(92), "/")}"\n' + c_src)
+        _write_if_changed(os.path.join(src_root, "c_main.c"), c_src)
+        _write_if_changed(os.path.join(src_root, "asm_main.s"), placeholder_s)
+        flags = ";".join(["-" + level, *cview.C_FLAGS_HARDWARE])
+        user = ("# written by picosim/uf2.py for the program being built: a C program\n"
+                f"target_include_directories(firmware PRIVATE {_cmake_path(cview.include_dir())} "
+                f"{_cmake_path(os.path.dirname(os.path.abspath(src_file)))})\n"
+                f'set_source_files_properties(c_main.c PROPERTIES COMPILE_OPTIONS "{flags}")\n')
+        _write_if_changed(os.path.join(src_root, "picosim_user.cmake"), user)
+        return
+
+    # Assembly: rename `main:` -> `asm_main:` and inject `.global asm_main`
+    # so C's linker can see the symbol across object files.
+    asm_src = open(src_file).read()
+    asm_src = re.sub(r'(?m)^(main)(:)', r'asm_main\2', asm_src)
+    asm_src = re.sub(
+        r'(?m)^(asm_main:)',
+        r'.global asm_main\n.type asm_main, %function\n\1',
+        asm_src,
+    )
+    # Let programs tell the real Pico from the simulator (.ifdef
+    # PICOSIM_HARDWARE), e.g. to use a delay long enough to see an LED blink.
+    asm_src = ".set PICOSIM_HARDWARE, 1\n" + asm_src
+    _write_if_changed(os.path.join(src_root, "asm_main.s"), asm_src)
+    _write_if_changed(os.path.join(src_root, "c_main.c"), placeholder_c)
+    _write_if_changed(os.path.join(src_root, "picosim_user.cmake"),
+                      "# written by picosim/uf2.py for the program being built: an assembly program\n")
+
+
+def build_uf2(s_file, opt=None):
+    """
+    Build a .uf2 from *s_file* (a .s or .c program) and place it alongside
+    the source file.  *opt* is a C program's -O level ('O0', 'Og', 'O2';
+    default: the one chosen in picosim, as cview.opt_level gives it).
 
     The build tree is kept at ~/.cache/picosim/build between runs.  cmake and
-    ninja track dependencies, so only asm_main.s and the final link are redone
-    on subsequent calls — the SDK objects and picotool download are cached.
+    ninja track dependencies, so only the program and the final link are
+    redone on subsequent calls — the SDK objects and picotool download are
+    cached.
     """
     s_file = os.path.abspath(s_file)
     if not os.path.isfile(s_file):
-        print(f"Error: assembly file not found: {s_file}", file=sys.stderr)
+        print(f"Error: program file not found: {s_file}", file=sys.stderr)
         return False
 
     sdk = ensure_pico_sdk()
@@ -275,19 +332,7 @@ def build_uf2(s_file):
     _write_if_changed(os.path.join(src_root, "peripherals.s"),
                       open(peripherals, "rb").read())
 
-    # Write the processed assembly — rename `main:` → `asm_main:` and inject
-    # `.global asm_main` so C's linker can see the symbol across object files.
-    asm_src = open(s_file).read()
-    asm_src = re.sub(r'(?m)^(main)(:)', r'asm_main\2', asm_src)
-    asm_src = re.sub(
-        r'(?m)^(asm_main:)',
-        r'.global asm_main\n.type asm_main, %function\n\1',
-        asm_src,
-    )
-    # Let programs tell the real Pico from the simulator (.ifdef
-    # PICOSIM_HARDWARE), e.g. to use a delay long enough to see an LED blink.
-    asm_src = ".set PICOSIM_HARDWARE, 1\n" + asm_src
-    _write_if_changed(os.path.join(src_root, "asm_main.s"), asm_src)
+    stage_sources(s_file, src_root, opt)
 
     env = os.environ.copy()
     env["PICO_SDK_PATH"] = sdk
@@ -429,10 +474,10 @@ def board_chip(picotool=None, volume=None):
     return None
 
 
-def flash_uf2(s_file):
-    """Build *s_file* and upload its UF2 image to a connected Pico."""
+def flash_uf2(s_file, opt=None):
+    """Build *s_file* (.s or .c) and upload its UF2 image to a connected Pico."""
     s_file = os.path.abspath(s_file)
-    if not build_uf2(s_file):
+    if not build_uf2(s_file, opt):
         return False
 
     uf2_file = os.path.splitext(s_file)[0] + ".uf2"

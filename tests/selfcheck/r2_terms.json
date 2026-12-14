@@ -1,0 +1,233 @@
+{
+ "about": "R2 taught-before-shown: jargon terms and the Level whose glossary teaches them (gui/scripts/guide.gd _glossary). Seeded from the glossary's Level 1-4 blocks (Level 1 terms are listed so a later move to a higher level is a one-line change); ordinary English words (Bus, Flash, Word, State, Stage, Pointer, Mask, Floating, Latency, Pipeline as a noun in prose...) are left out or matched only in a jargon form, so a hit means a real term. 'case': false matches any case. 'allow' lists a term shown early on purpose, with a piece of the sentence it appears in (matched against that sentence only) and why.",
+ "terms": [
+  {
+   "term": "Literal pool",
+   "level": 1,
+   "case": false
+  },
+  {
+   "term": "ALU",
+   "level": 1
+  },
+  {
+   "term": "Clock cycle",
+   "level": 1,
+   "regex": "\\b([Cc]lock )?[Cc]ycles?\\b"
+  },
+  {
+   "term": "BOOTSEL",
+   "level": 2
+  },
+  {
+   "term": "GPIO",
+   "level": 2
+  },
+  {
+   "term": "Halfword",
+   "level": 2,
+   "regex": "\\b[Hh]alfwords?\\b"
+  },
+  {
+   "term": "Little-endian",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "Memory-mapped I/O",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "Pull-up / pull-down",
+   "level": 2,
+   "regex": "\\b[Pp]ull-(up|down)\\b"
+  },
+  {
+   "term": "SIO",
+   "level": 2
+  },
+  {
+   "term": "Thumb bit",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "UF2",
+   "level": 2
+  },
+  {
+   "term": "HardFault",
+   "level": 2
+  },
+  {
+   "term": "Opcode",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "Sign-extend",
+   "level": 2,
+   "regex": "\\b([Ss]ign-extend\\w*|SEXT)\\b"
+  },
+  {
+   "term": "Zero-extend",
+   "level": 2,
+   "regex": "\\b([Zz]ero-extend\\w*|ZEXT)\\b"
+  },
+  {
+   "term": "Calling convention",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "Leaf function",
+   "level": 2,
+   "case": false
+  },
+  {
+   "term": "Clock edge",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "Combinational logic",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "Control signal",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "FSM",
+   "level": 3
+  },
+  {
+   "term": "Datapath",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "LD.CC",
+   "level": 3,
+   "regex": "\\bLD\\.\\w+"
+  },
+  {
+   "term": "IR / IR2",
+   "level": 3,
+   "regex": "\\bIR2?\\b"
+  },
+  {
+   "term": "MAR",
+   "level": 3
+  },
+  {
+   "term": "MDR",
+   "level": 3
+  },
+  {
+   "term": "Multiplexer (mux)",
+   "level": 3,
+   "regex": "\\b([Mm]ultiplexers?|[Mm]ux(es)?|\\w*MUX)\\b"
+  },
+  {
+   "term": "Register file",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "Sequential logic",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "Tri-state buffer",
+   "level": 3,
+   "case": false
+  },
+  {
+   "term": "FSM state names",
+   "level": 3,
+   "regex": "\\b(FETCH2?_(ADDR|MEMORY|IR)|DECODE|EVALUATE_ADDRESS|FETCH_OPERANDS|EXECUTE_(COMMIT|PC)|STORE_RESULT|WRITEBACK|SVC_CALL|EXCEPTION_CHECK|EXC_ENTRY_SP|VECTOR_(ADDRESS|READ)|LOAD_HANDLER_PC|EXC_RETURN_CHECK|TAIL_CHAIN)\\b"
+  },
+  {
+   "term": "APB",
+   "level": 3
+  },
+  {
+   "term": "XIP",
+   "level": 3
+  },
+  {
+   "term": "AHB-Lite",
+   "level": 4
+  },
+  {
+   "term": "CPI",
+   "level": 4
+  },
+  {
+   "term": "IOPORT",
+   "level": 4
+  },
+  {
+   "term": "Wait state",
+   "level": 4,
+   "case": false
+  },
+  {
+   "term": "Hazard",
+   "level": 4,
+   "case": false
+  },
+  {
+   "term": "Pipeline register",
+   "level": 4,
+   "case": false
+  },
+  {
+   "term": "Pipeline",
+   "level": 4,
+   "regex": "\\b[Pp]ipelined?\\b"
+  },
+  {
+   "term": "Refill",
+   "level": 4,
+   "case": false
+  },
+  {
+   "term": "Stall",
+   "level": 4,
+   "regex": "\\b[Ss]tall(s|ed)?\\b"
+  },
+  {
+   "term": "Throughput",
+   "level": 4,
+   "case": false
+  },
+  {
+   "term": "Speed-up",
+   "level": 4,
+   "case": false
+  }
+ ],
+ "allow": [
+  {
+   "term": "Datapath",
+   "text": "Tour the datapath  13_datapath_tour.s3",
+   "why": "the examples table: an example's title, or a topic it links to, in the row that names the example's level"
+  },
+  {
+   "term": "GPIO",
+   "text": "09_watch_alu.s1Hex, binary and ASCII, Flags and branches, Building blocksBytes and words  10_bytes_words.s2",
+   "why": "the examples table: an example's title, or a topic it links to, in the row that names the example's level"
+  },
+  {
+   "term": "GPIO",
+   "text": "Blink faster  14_fast_blink.s4Performance formulas, GPIO:",
+   "why": "the examples table: an example's title, or a topic it links to, in the row that names the example's level"
+  }
+ ]
+}

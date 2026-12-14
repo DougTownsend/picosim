@@ -27,12 +27,29 @@ const MAX_SHOWN := 200000
 const KEEP_SHOWN := 150000
 var font: Font
 var _status_is_note := false   # a plain note (the Pico's port), not a warning
+## G3-a: until a program prints or waits for a key, the console is one line
+## (main.gd decides when it opens; a click on the strip opens it too).
+signal opened                      # the student clicked the folded strip
+var folded := false
+var body: VBoxContainer
+var strip: Button
 
 
 func _ready() -> void:
 	font = Backend.mono_font()
 
+	strip = Button.new()
+	strip.flat = true
+	strip.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	strip.text = "▸ Serial console · nothing printed yet"
+	strip.tooltip_text = "Show the serial console. It opens by itself when your program prints or waits for a key."
+	strip.focus_mode = Control.FOCUS_NONE
+	strip.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	strip.visible = false
+	strip.pressed.connect(func(): set_folded(false); opened.emit())
+	add_child(strip)
 	var v := VBoxContainer.new()
+	body = v
 	add_child(v)
 	# The title is never clipped, so its width (with Clear and "?") is the
 	# least the box can shrink to.  The status gets a line of its own that
@@ -144,6 +161,16 @@ func _apply_palette() -> void:
 
 func set_compact(on: bool) -> void:
 	out.custom_minimum_size.y = 60 if on else 90
+
+
+## One line (the strip) or the whole console.  The caller lays the panel out
+## again: a folded console should not take the room of an open one.
+func set_folded(on: bool) -> void:
+	if on == folded:
+		return
+	folded = on
+	strip.visible = on
+	body.visible = not on
 
 
 func append_system(text: String) -> void:

@@ -14,7 +14,11 @@ add_executable(firmware
     wrapper_main.c
     peripherals.s
     asm_main.s
+    c_main.c            # the student's C program, or a placeholder (uf2.py)
 )
+
+# Written by uf2.py for each build: a C program's include folders and -O level.
+include(${CMAKE_CURRENT_SOURCE_DIR}/picosim_user.cmake OPTIONAL)
 
 target_link_libraries(firmware
     pico_stdlib

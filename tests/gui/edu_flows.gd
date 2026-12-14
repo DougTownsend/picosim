@@ -101,10 +101,13 @@ func _run() -> void:
 	await level_changes_keep_the_cpu()
 	await streamed_walkthrough()
 	await inside_views()
+	await one_narrator()
 	await stretch_goals()
 	await review_fixes()
+	await console_strip()
 	await console_fit()
 	await console_trim()
+	await c_view()
 	print("done: %d failing" % fails)
 	quit(fails)
 
@@ -486,6 +489,46 @@ func inside_views() -> void:
 	d.select_component("")
 
 
+# ── G1-a: Explain owns the words and the one step counter ───────────────────
+
+func one_narrator() -> void:
+	L.set_level(3)
+	await frames(2)
+	# partway through an instruction, at least two cycles in
+	for i in 12:
+		if st().get("in_insn", false) and int(st().get("cycle_index", 0)) >= 2:
+			break
+		var c := int(st()["cycles"])
+		B.send("step_cycle")
+		await until(func(): return int(st()["cycles"]) != c)
+	await frames(3)
+	var ep = main.explain_panel
+	if not ep.is_open:
+		ep.set_open(true)
+		await frames(2)
+	check("G1-a: Explain's header counts the step and its cycles", ep.hint.text.begins_with("step ") and ep.hint.text.contains("datapath cycles done"), ep.hint.text)
+	check("G1-a: the Registers panel keeps only the next state", main.regs_panel.info_label.text.begins_with("Next state:") and not main.regs_panel.info_label.text.contains("\n"), main.regs_panel.info_label.text)
+	var cp = main.cycle_panel
+	check("G1-a: the inspector shows register transfers, not prose", not cp.desc.text.contains(" phase. "), cp.desc.text)
+	var got := {}
+	var on_past := func(m: Dictionary): got.merge(m, true)
+	B.explain_cycle_received.connect(on_past)
+	cp.selected = 0
+	cp.follow_latest = false
+	cp._show_selected()
+	await until(func(): return got.has("explain"))
+	await frames(2)
+	check("G1-a: clicking an earlier cycle makes Explain tell it", ep.body.text.contains("Looking back"), ep.body.text.left(120))
+	var c2 := int(st()["cycles"])
+	B.send("step_cycle")
+	await until(func(): return int(st()["cycles"]) != c2)
+	await frames(3)
+	check("G1-a: a step brings Explain back to the live step", not ep.body.text.contains("Looking back") and ep._past.is_empty())
+	B.explain_cycle_received.disconnect(on_past)
+	var line: String = main.pipe_view.get_script().caption_line({"cycle": 7, "E": {"text": "adds r2, r0, r1"}})
+	check("G1-a: the pipeline caption is one line", not line.contains("\n") and line.contains("Pipeline cycle 7"), line)
+
+
 # ── Stretch goals in the challenge strip ────────────────────────────────────
 
 func stretch_goals() -> void:
@@ -607,7 +650,8 @@ func review_fixes() -> void:
 	await until(func(): return refused[0] or str(st().get("action", "")) == "edit", 3.0)
 	await frames(3)
 	B.error_received.disconnect(on_err)
-	if refused[0]:
+	if refused[0]:   # the Memory tab redraws after the error arrives: wait for it, not a fixed time
+		await until(func(): return mv.inspector.text.contains("Not written"), 3.0)
 		check("A3: a flash edit is refused, and the Memory tab says so", mv.inspector.text.contains("Not written"), mv.inspector.text)
 	else:
 		print("SKIP A3: the backend does not refuse flash edits yet (byte was %d)" % before)
@@ -672,6 +716,36 @@ func console_trim() -> void:
 
 # ── the serial console fits at its smallest ─────────────────────────────────
 
+# ── G3-a: the console is one line until the program prints ──────────────────
+
+func console_strip() -> void:
+	var cp = main.console_panel
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return loaded("04_memory.s"))
+	await frames(3)
+	check("G3-a: a program that never prints shows the console as one line", cp.folded and cp.strip.visible and not cp.body.visible)
+	check("G3-a: …that takes little room", cp.size.y < 60, cp.size.y)
+	await key(KEY_SPACE)
+	await until(func(): return st().get("halted", false) and not st().get("running", false))
+	await frames(2)
+	check("G3-a: running it to the end leaves it folded", cp.folded)
+	B.send("load", {"path": ex_dir.path_join("01_hello.s")})
+	await until(func(): return loaded("01_hello.s"))
+	await frames(2)
+	check("G3-a: a program that calls putchar opens it when loaded", not cp.folded and cp.body.visible)
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return loaded("04_memory.s"))
+	await frames(2)
+	check("G3-a: another program folds it again", cp.folded)
+	cp.strip.pressed.emit()
+	await frames(2)
+	check("G3-a: clicking the strip opens it", not cp.folded and cp.body.visible)
+	B.send("load", {"path": ex_dir.path_join("04_memory.s")})
+	await until(func(): return int(st().get("steps", -1)) == 0)
+	await frames(2)
+	check("G3-a: …and it stays open when the same program is loaded again", not cp.folded)
+
+
 func console_fit() -> void:
 	var cp = main.console_panel
 	var parent: Node = cp.get_parent()
@@ -698,3 +772,77 @@ func console_fit() -> void:
 	parent.move_child(cp, idx)
 	box.queue_free()
 	await frames(2)
+
+
+# ── The C view: the C tab, Step C line, the -O choice ───────────────────────
+
+func c_view() -> void:
+	var cs := (Welcome.examples() as Array).filter(func(e): return e.get("c", false))
+	check("C view: the C examples are listed", cs.size() >= 3 and str(cs[0]["title"]).ends_with("(C)"), cs.size())
+	check("C view: their topic links to the guide page", Welcome.topic_id("C and the compiler") == "cview")
+	L.set_level(2)
+	await frames(2)
+	var mp = main.mem_panel
+	var cpn = mp.c_panel
+	var c_file := ex_dir.path_join("c/03_count_loop.c")
+	var got := {}
+	var on_view := func(m: Dictionary): got.merge({"view": m}, true)
+	B.c_view_received.connect(on_view)
+	B.send("load", {"path": c_file})
+	check("C view: a .c example loads", await until(func(): return loaded("03_count_loop.c"), 20.0))
+	await until(func(): return got.has("view"))
+	await frames(3)
+	check("C view: the C tab is shown and open", not mp.tabs.is_tab_hidden(mp.C_TAB) and mp.tabs.current_tab == mp.C_TAB)
+	check("C view: every C line is listed", cpn.c_items.size() == (cpn.view.get("source", []) as Array).size(), cpn.c_items.size())
+	check("C view: the compiler's instructions are listed", cpn.a_items.size() >= 10, cpn.a_items.size())
+	check("C view: the build line names the compiler and -Og", cpn.info.text.contains("arm-none-eabi-gcc") and cpn.info.text.contains("-Og"), cpn.info.text.left(160))
+	B.send("run_to_main")
+	await until(func(): return cpn._cur_line > 0)
+	await frames(2)
+	var first: int = cpn._cur_line
+	check("C view: at main, ▶ is on a C line and an instruction", first > 0 and cpn.a_items.has(cpn._cur_addr), [first, cpn._cur_addr])
+	var steps := int(st()["steps"])
+	cpn.btn_step.pressed.emit()
+	await until(steps_changed(steps))
+	await until(func(): return cpn._cur_line != first)
+	await frames(2)
+	check("C view: Step C line goes to another line", cpn._cur_line != first and cpn._cur_line > 0, cpn._cur_line)
+	check("C view: …and says how many instructions it ran", cpn.info.text.contains("Line %d" % first) and cpn.info.text.contains("instruction"), cpn.info.text)
+	var second: int = cpn._cur_line
+	steps = int(st()["steps"])
+	cpn.btn_step.pressed.emit()
+	await until(steps_changed(steps))
+	await frames(2)
+	steps = int(st()["steps"])
+	cpn.btn_back.pressed.emit()
+	await until(steps_changed(steps))
+	await frames(3)
+	check("C view: ◀ C line goes back to the line before", cpn._cur_line == second, [cpn._cur_line, second])
+	check("C view: …and says so", cpn.info.text.contains("Stepped back"), cpn.info.text)
+	var at_key: int = cpn._cur_line
+	steps = int(st()["steps"])
+	await key(KEY_L)
+	await until(steps_changed(steps))
+	await frames(2)
+	check("C view: the L key steps a C line", cpn._cur_line != at_key, [at_key, cpn._cur_line])
+	steps = int(st()["steps"])
+	await key(KEY_L, true)
+	await until(steps_changed(steps))
+	await frames(2)
+	check("C view: Shift+L steps back one", cpn._cur_line == at_key, [at_key, cpn._cur_line])
+	cpn._pick(second, true, false)
+	check("C view: clicking a line lights it", cpn._picked == second)
+	got.clear()
+	cpn._on_opt(0)                                   # -O0
+	await until(func(): return got.has("view") and str(got["view"].get("opt", "")) == "O0", 20.0)
+	await frames(2)
+	check("C view: picking -O0 builds it again at -O0", str(cpn.view.get("opt", "")) == "O0" and cpn.info.text.contains("-O0"), cpn.view.get("opt"))
+	check("C view: the choice is saved for the file", cpn.saved_opt(c_file) == "O0", cpn.saved_opt(c_file))
+	check("C view: the menu shows it", cpn.opt_select.get_item_text(cpn.opt_select.selected) == "-O0")
+	cpn._on_opt(1)                                   # back to -Og
+	await until(func(): return str(cpn.view.get("opt", "")) == "Og", 20.0)
+	B.c_view_received.disconnect(on_view)
+	B.send("load", {"path": ex_dir.path_join("01_hello.s")})
+	await until(func(): return loaded("01_hello.s"))
+	await frames(2)
+	check("C view: an assembly program hides the C tab", mp.tabs.is_tab_hidden(mp.C_TAB) and mp.tabs.current_tab != mp.C_TAB)

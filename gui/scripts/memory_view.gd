@@ -63,6 +63,13 @@ var text_scale := 1.0
 var view_addr := Backend.OS_END     # the 256-byte window the server sends
 var data := PackedByteArray()
 var _key = null                     # what the drawings were last built from
+## What the last draws put on screen, read back by the R1 self-check
+## (tests/gui/selfcheck/disasm_memory_c.gd); nothing here reads them.
+var drawn_rows: Array = []          # the grid's row address texts, top to bottom
+var drawn_cells := {}               # address -> the text drawn in its cell (Bytes / Words / Characters)
+var drawn_mode := -1                # the mode the grid was drawn in
+var drawn_stack: Array = []         # the stack's word boxes, top to bottom: [address, value]
+var drawn_stack_hidden := 0         # words left out ("▲ n more words above")
 
 var map: Control
 var grid: Control
@@ -712,6 +719,9 @@ func _notes_by_row() -> Dictionary:
 
 func _draw_grid(c: Control) -> void:
 	c.draw_rect(Rect2(Vector2.ZERO, c.size), Palette.c("surface"))
+	drawn_rows.clear()
+	drawn_cells.clear()
+	drawn_mode = mode
 	if data.is_empty() or not st.get("loaded", false):
 		c.draw_string(font, Vector2(10, 24 * text_scale), "Load a program to see its memory.",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, _fs(14), Palette.c("dim"))
@@ -755,6 +765,7 @@ func _draw_grid(c: Control) -> void:
 				c.draw_line(Vector2(tx, y + nh - 2), Vector2(tx, y + nh + 3), col_c, 2.0)
 			y += nh
 		c.draw_string(mono, Vector2(4, y + rh - 7 * text_scale), Backend.addr(row_addr), HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, dim)
+		drawn_rows.append(Backend.addr(row_addr))
 		var col := 0
 		while col < ROW:
 			var a := row_addr + col
@@ -798,6 +809,7 @@ func _draw_grid(c: Control) -> void:
 				2:
 					var v := _byte(a)
 					s = _char(v)
+			drawn_cells[a] = s
 			var sw := mono.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 			c.draw_string(mono, Vector2(cell.position.x + (cell.size.x - sw) / 2.0, y + rh - 7 * text_scale), s,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col_t)
@@ -1172,6 +1184,8 @@ func _guess(v: int) -> String:
 
 func _draw_stack(c: Control) -> void:
 	c.draw_rect(Rect2(Vector2.ZERO, c.size), Palette.c("surface"))
+	drawn_stack.clear()
+	drawn_stack_hidden = 0
 	if not st.get("loaded", false):
 		return
 	var s := text_scale
@@ -1199,6 +1213,7 @@ func _draw_stack(c: Control) -> void:
 		var keep := maxi(1, room - popped.size() - 1)
 		hidden = shown.size() - keep
 		shown = shown.slice(0, keep)
+	drawn_stack_hidden = maxi(hidden, 0)     # what the "▲ n more" line says (none when not above 0)
 	if hidden > 0:
 		c.draw_string(font, Vector2(8, y + 14 * s), "▲ %d more word%s above, up to 0x20042000" % [hidden, "s" if hidden != 1 else ""],
 			HORIZONTAL_ALIGNMENT_LEFT, c.size.x - 12, fs2, dim)
@@ -1218,6 +1233,7 @@ func _draw_stack(c: Control) -> void:
 			y += 15 * s
 		last_fn = str(w[3])
 		_stack_box(c, Rect2(6, y, c.size.x - 12, box_h - 4), w, changed.has(a), acc.get(a, ""), a == (sp & ~3))
+		drawn_stack.append([a, int(w[1])])
 		y += box_h
 	for w in popped:
 		_stack_box(c, Rect2(6, y, c.size.x - 12, box_h - 4), w, false, "read", false)

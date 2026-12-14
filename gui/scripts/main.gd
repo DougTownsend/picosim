@@ -80,6 +80,9 @@ var pico_overlay: Control
 var pico_home: Control
 var _board_used := false         # the program has touched I/O, or the student opened the board
 var _board_path := ""            # the file _board_used is about
+var _console_used := false       # G3-a: the program has printed or read a key, or the student opened the console
+var bottom_split: HSplitContainer   # the cycle inspector (Levels 3-4) beside the console
+var bottom_col: VBoxContainer       # bottom_split, then the folded console's strip under it
 var panels: Control              # everything under the toolbar except the welcome page
 var welcome: Control
 var level_bar: PanelContainer     # "New at Level N" strip, after raising the level
@@ -138,6 +141,7 @@ var _demo_core := 0              # --demo-core=1: pick core 1's tab before the s
 var _demo_cycles := 0
 var _demo_steps := 0              # --demo-steps N: press Step N times
 var _demo_back := 0               # --demo-back N: then Step back N times
+var _demo_c_lines := 0            # --demo-c-lines N: Skip to main, then Step C line N times
 var _demo_run := -1               # --demo-run CPS: press Run at that speed (0 = Max)
 var _demo_click_pin := 0
 var _demo_component := ""
@@ -164,6 +168,7 @@ func _ready() -> void:
 	Backend.machine_waiting.connect(_on_machine_wait)
 	Backend.connected.connect(_on_backend_connected)
 	Backend.state_changed.connect(_restart_note_shown)
+	Backend.console_output.connect(func(_t, source): if source != "system": _open_console())
 	Backend.disconnected.connect(func(): _set_status("Simulator backend disconnected", true))
 	Backend.restarting.connect(func(_left): _set_status("Simulator backend stopped: starting a new one…", true))
 	_set_status("Connecting to simulator…", false)
@@ -190,6 +195,8 @@ func _ready() -> void:
 			_demo_steps = int(args[i + 1])
 		if args[i] == "--demo-back" and i + 1 < args.size():
 			_demo_back = int(args[i + 1])
+		if args[i] == "--demo-c-lines" and i + 1 < args.size():
+			_demo_c_lines = int(args[i + 1])
 		if args[i] == "--demo-run" and i + 1 < args.size():
 			_demo_run = int(args[i + 1])
 		if args[i] == "--demo-click-pin" and i + 1 < args.size():
@@ -245,6 +252,11 @@ func _process(_delta: float) -> void:
 			Backend.send("step_back")
 		_demo_steps = 0
 		_demo_back = 0
+	if _demo_c_lines > 0 and Backend.state.get("loaded", false) and not mem_panel.c_panel.view.is_empty():
+		Backend.send("run_to_main")
+		for i in _demo_c_lines:
+			Backend.send("step_c_line")
+		_demo_c_lines = 0
 	if _demo_goto != "" and walk_panel._items.size() > 0:
 		walk_panel._goto(int(_demo_goto.get_slice(":", 0)), int(_demo_goto.get_slice(":", 1)))
 		_demo_goto = ""
@@ -362,7 +374,7 @@ func _build_ui() -> void:
 	right_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	explain_split.add_child(right_split)
 	explain_split.collapsed = not explain_panel.is_open
-	explain_panel.toggled_open.connect(func(on): explain_split.collapsed = not on)
+	explain_panel.toggled_open.connect(func(on): explain_split.collapsed = not on; _fit_console())
 
 	# the multi-cycle datapath and the 2-stage pipeline share one area
 	# … with the walkthrough beside it (walk_panel.gd)
@@ -401,10 +413,16 @@ func _build_ui() -> void:
 		h.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 4)
 		h.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 
+	bottom_col = VBoxContainer.new()
+	bottom_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bottom_col.add_theme_constant_override("separation", 2)
+	right_split.add_child(bottom_col)
 	var bottom := HSplitContainer.new()
 	bottom.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_split.add_child(bottom)
-	# the cycle inspector, or in the pipeline the explanation of the cycle shown
+	bottom_col.add_child(bottom)
+	bottom_split = bottom
+	# the cycle inspector (multi-cycle only: the pipeline's one-line caption
+	# sits under its drawing)
 	cycle_area = MarginContainer.new()
 	cycle_area.custom_minimum_size.x = 600
 	cycle_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -414,10 +432,11 @@ func _build_ui() -> void:
 	cycle_area.add_child(cycle_panel)
 	caption_panel = PanelContainer.new()
 	caption_panel.visible = false
-	cycle_area.add_child(caption_panel)
+	diagram_col.add_child(caption_panel)
 	pipe_caption = RichTextLabel.new()
 	pipe_caption.bbcode_enabled = true
-	pipe_caption.scroll_active = true
+	pipe_caption.scroll_active = false
+	pipe_caption.fit_content = true      # one line (G1-a): Explain tells the cycle
 	pipe_caption.selection_enabled = true
 	pipe_caption.add_theme_font_override("mono_font", Backend.mono_font())
 	var room := StyleBoxEmpty.new()
@@ -429,10 +448,13 @@ func _build_ui() -> void:
 	cap_help.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	caption_panel.add_child(cap_help)
 	cycle_panel.cycle_selected.connect(diagram.show_cycle)
+	cycle_panel.cycle_selected.connect(_on_cycle_picked)
+	Backend.explain_cycle_received.connect(func(m): explain_panel.show_past(m.get("explain")))
 	console_panel = ConsolePanel.new()
 	console_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	console_panel.custom_minimum_size.x = 280
 	bottom.add_child(console_panel)
+	console_panel.opened.connect(func(): _console_used = true; _fit_console())
 	diagram_area.visible = false
 	diagram_split.visible = false
 	cycle_area.visible = false
@@ -466,7 +488,7 @@ func _build_ui() -> void:
 	file_dialog = FileDialog.new()
 	file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	file_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	file_dialog.filters = PackedStringArray(["*.s ; ARM assembly", "*.elf ; ELF binary"])
+	file_dialog.filters = PackedStringArray(["*.s ; ARM assembly", "*.c ; C (picosim compiles it and shows the instructions)", "*.elf ; ELF binary"])
 	file_dialog.use_native_dialog = true
 	file_dialog.title = "Open assembly program"
 	file_dialog.file_selected.connect(func(p): Backend.send("load", {"path": p}))
@@ -538,7 +560,7 @@ func _build_toolbar() -> Control:
 	btn_cycle = _button("Step cycle", "Advance one clock cycle. Key: C (F11)", _step_cycle)
 	btn_insn = _button("Step instruction", "Run one instruction, then stop. Key: S (F10)", _step_insn)
 	btn_over = _button("Step over", "Run a whole function call (bl) and stop at the line after it. Key: O\nAny other instruction is just stepped", func(): Backend.send("step_over"))
-	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction. Key: B\nPartway through an instruction it goes back one cycle", func(): Backend.send("step_back"))
+	btn_back = _button("◀ Step back", "Undo the last step: go back one instruction. Key: B", _step_back)
 	btn_run = _button("Run", "Run the program by itself, or pause it. Key: Space (F5)", _toggle_run)
 	btn_run.custom_minimum_size.x = 70
 	for b in [btn_open, examples_menu, btn_reload, btn_settings, _sep()]:
@@ -821,10 +843,13 @@ func _fill_examples() -> void:
 		var e: Dictionary = list[i]
 		var tag := "" if Level.at_least(int(e["level"])) else "   (Level %d)" % int(e["level"])
 		var ch := Welcome.topic_tag(e)   # the guide page it mostly teaches
+		if e.get("c", false) and (i == 0 or not list[i - 1].get("c", false)):
+			pop.add_separator("In C: what the compiler makes")
 		pop.add_item(str(e["title"]) + ("   · " + ch if ch != "" else "") + tag, i)
 		var tip := Welcome.topic_tip(e)
-		pop.set_item_tooltip(i, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
-		pop.set_item_metadata(i, e["path"])
+		var at := pop.get_item_index(i)
+		pop.set_item_tooltip(at, str(e["about"]) + ("\n" + tip if tip != "" else "") + "\nRuns the example as it is; Edit my copy (below, once it is open) lets you change it.")
+		pop.set_item_metadata(at, e["path"])
 	if list.is_empty():
 		pop.add_item("no examples folder found")
 		pop.set_item_disabled(0, true)
@@ -1010,6 +1035,8 @@ func _apply_level() -> void:
 	var lv: int = Level.current
 	level_select.select(lv - 1)
 	level_select.text = "Level %d" % lv
+	btn_back.tooltip_text = "Undo the last step: go back one instruction. Key: B" + \
+		("\nPartway through an instruction it goes back one clock cycle" if lv >= 3 else "")
 	if lv < 4 and (machine_select.selected == 1 or _pipe_pending):
 		machine_select.select(0)
 		_on_machine(0)
@@ -1301,6 +1328,12 @@ func _step_insn() -> void:
 	Backend.send("step_insn")
 
 
+## Step back: one instruction, or from Level 3 (where clock cycles are
+## taught) one clock cycle when partway through an instruction.
+func _step_back() -> void:
+	Backend.send("step_back", {} if Level.at_least(3) else {"whole": true})
+
+
 func _toggle_run() -> void:
 	if Backend.state.get("running", false):
 		Backend.send("pause")
@@ -1421,6 +1454,7 @@ func _apply_machine() -> void:
 	pipe_view.visible = pipe
 	cycle_panel.visible = not pipe
 	caption_panel.visible = pipe
+	_fit_console()      # also shows the cycle inspector, or not
 	btn_cycle.tooltip_text = "Advance one pipeline cycle. Key: C (F11)" if pipe else "Advance one clock cycle. Key: C (F11)"
 	btn_insn.tooltip_text = "Go to the next instruction's first Execute cycle. Key: S (F10)" if pipe else "Run one instruction, then stop. Key: S (F10)"
 	caption_panel.add_theme_stylebox_override("panel", Palette.panel_box("panel", 6, 10))
@@ -1429,10 +1463,54 @@ func _apply_machine() -> void:
 func _on_diagram_toggled(on: bool) -> void:
 	diagram_area.visible = on
 	diagram_split.visible = on
-	cycle_area.visible = on
 	btn_diagram.text = "Hide CPU Diagram" if on else "Show CPU Diagram"
 	console_panel.set_compact(on)
 	explain_panel.set_diagram_shown(on)
+	_fit_console()
+
+
+## G1-a: a cycle picked in the cycle inspector is told by Explain; the
+## newest cycle (or none) is the live explanation.
+func _on_cycle_picked(h: Dictionary) -> void:
+	var i: int = cycle_panel.selected
+	if h.is_empty() or i < 0 or i >= cycle_panel.history.size() - 1:
+		if not explain_panel._past.is_empty():
+			explain_panel.show_past({})
+		return
+	Backend.send("explain_cycle", {"index": i})
+
+
+## G3-a: the console is one line until the program prints or waits for a key
+## (or the student opens it); then it stays open for that program.
+func _open_console() -> void:
+	if _console_used:
+		return
+	_console_used = true
+	_fit_console()
+
+
+## Lays out the bottom of the right column.  The cycle inspector is there
+## with the multi-cycle diagram; a folded console is one line under it (or
+## the whole bottom), giving its room away; on the pipeline (no inspector:
+## its one-line caption is under the drawing) only the console is there,
+## as small as it can be, so the drawing gets the height.
+func _fit_console() -> void:
+	console_panel.set_folded(not _console_used)
+	var f: bool = console_panel.folded
+	var diag: bool = diagram_split.visible
+	cycle_area.visible = diag and not _pipeline()
+	var under: bool = f and cycle_area.visible      # the strip goes under the inspector
+	var home: Node = bottom_col if under else bottom_split
+	var at: Node = console_panel.get_parent()
+	if at != home and (at == bottom_col or at == bottom_split):   # (a test may have it elsewhere)
+		console_panel.reparent(home, false)
+	console_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN if f else Control.SIZE_FILL
+	console_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var give_up: bool = f and not diag and explain_panel.is_open
+	var no_inspector: bool = diag and not cycle_area.visible
+	bottom_col.size_flags_vertical = Control.SIZE_SHRINK_END if give_up or no_inspector else Control.SIZE_EXPAND_FILL
+	bottom_split.visible = cycle_area.visible or console_panel.get_parent() == bottom_split
+	right_split.size_flags_vertical = Control.SIZE_FILL if give_up else Control.SIZE_EXPAND_FILL
 
 
 func _on_pico_fullscreen(on: bool) -> void:
@@ -1484,12 +1562,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 
 
-## S, B, O, C and Space (the letter keys for stepping).  True if it was one.
+## S, B, O, C, L and Space (the letter keys for stepping).  True if it was one.
 func _step_key(k: InputEventKey) -> bool:
 	var plain := not (k.is_command_or_control_pressed() or k.alt_pressed)
-	if not plain or not Backend.state.get("loaded", false) or not k.keycode in [KEY_S, KEY_O, KEY_C, KEY_B, KEY_SPACE]:
+	if not plain or not Backend.state.get("loaded", false) or not k.keycode in [KEY_S, KEY_O, KEY_C, KEY_B, KEY_L, KEY_SPACE]:
 		return false
-	if k.echo and not k.keycode in [KEY_S, KEY_C, KEY_B]:
+	if k.keycode == KEY_L and mem_panel.c_panel.view.is_empty():
+		return false                    # L is a C program's key only
+	if k.echo and not k.keycode in [KEY_S, KEY_C, KEY_B, KEY_L]:
 		return true                     # held: no repeats, but the key is still ours
 	if mode_select.selected != 0:
 		return false
@@ -1497,11 +1577,15 @@ func _step_key(k: InputEventKey) -> bool:
 		KEY_S:
 			if not btn_insn.disabled: _step_insn()
 		KEY_B:
-			if not btn_back.disabled: Backend.send("step_back")
+			if not btn_back.disabled: _step_back()
 		KEY_O:
 			if Level.at_least(2) and not btn_over.disabled: Backend.send("step_over")
 		KEY_C:
 			if Level.at_least(3) and not btn_cycle.disabled: _step_cycle()
+		KEY_L:   # the C view: Step C line, Shift+L ◀ C line
+			var cp = mem_panel.c_panel
+			var b: Button = cp.btn_back if k.shift_pressed else cp.btn_step
+			if not b.disabled: b.pressed.emit()
 		KEY_SPACE:
 			if not btn_run.disabled or Backend.state.get("running", false): _toggle_run()
 	return true
@@ -1510,6 +1594,14 @@ func _step_key(k: InputEventKey) -> bool:
 # ── backend events ──────────────────────────────────────────────────────────
 
 func _on_state(st: Dictionary) -> void:
+	# Show the panels (or the welcome page) before updating them: a panel
+	# that is hidden skips the update (the Memory tab, the cycle inspector),
+	# so the first program loaded would otherwise wait for the next step.
+	var loaded: bool = st.get("loaded", false)
+	var opening := loaded == welcome.visible
+	if opening:
+		welcome.visible = not loaded
+		panels.visible = loaded
 	core_tabs.update_state(st)
 	_show_core_badge(st)
 	var vst := _view_state(st)
@@ -1524,6 +1616,9 @@ func _on_state(st: Dictionary) -> void:
 		_board_used = true
 	pico_view.set_compact(not _board_used)
 	pico_view.update_state(st)
+	if not _console_used and (st.get("waiting_input", false) or st.get("fault") != null \
+			or st.get("mode", "sim") == "pico"):
+		_open_console()
 	console_panel.update_state(st)
 	cycle_panel.update_state(vst)
 	explain_panel.update_state(mst)
@@ -1535,16 +1630,13 @@ func _on_state(st: Dictionary) -> void:
 	pipe_view.update_state(st)
 	var p = st.get("pipe")
 	if p is Dictionary:
-		var cap := PipelineView.caption(p)
+		var cap := PipelineView.caption_line(p)
 		if cap != pipe_caption.text:   # parsing BBCode again is the costly part
 			var scroll := pipe_caption.get_v_scroll_bar().value
 			pipe_caption.text = cap
 			pipe_caption.get_v_scroll_bar().value = scroll
 	_update_controls()
-	var loaded: bool = st.get("loaded", false)
-	if loaded == welcome.visible:
-		welcome.visible = not loaded
-		panels.visible = loaded
+	if opening:
 		if loaded:
 			var cfg := ConfigFile.new()
 			cfg.load(SETTINGS)
@@ -1706,8 +1798,11 @@ func _on_program(prog: Dictionary) -> void:
 	if str(prog["path"]) != _board_path:
 		_board_path = str(prog["path"])
 		_board_used = false
+		_console_used = false
 	_board_used = _board_used or prog.get("uses_io", false)
 	pico_view.set_compact(not _board_used)
+	_console_used = _console_used or prog.get("uses_console", false)
+	_fit_console()
 	btn_settings.visible = not prog.get("settings", []).is_empty()
 	btn_settings.text = "⚙ Settings •" if settings_dialog.changed() else "⚙ Settings"
 	btn_settings.tooltip_text = "This program's settings, such as which pins your LED and button are on" + \
@@ -1756,6 +1851,7 @@ func _on_load_failed(path: String, message: String, errors: Array) -> void:
 
 func _on_error(message: String) -> void:
 	_set_status(message, true)
+	_open_console()
 	console_panel.append_system(message + "\n")
 
 
@@ -1786,7 +1882,7 @@ func _on_palette() -> void:
 	_style_board_note()
 	caption_panel.add_theme_stylebox_override("panel", Palette.panel_box("panel", 6, 10))
 	if Backend.state.get("pipe") is Dictionary:
-		pipe_caption.text = PipelineView.caption(Backend.state["pipe"])
+		pipe_caption.text = PipelineView.caption_line(Backend.state["pipe"])
 	_set_status(status_label.text, _status_bad)
 
 
@@ -1843,6 +1939,7 @@ func _update_controls() -> void:
 	btn_back.disabled = not (loaded and sim) or not st.get("can_back", false) or blocked
 	btn_run.disabled = not (loaded and sim) or halted or blocked
 	btn_run.text = "Pause" if st.get("running", false) else "Run"
+	mem_panel.c_panel.set_buttons(not btn_insn.disabled and not st.get("running", false), not btn_back.disabled)
 	var pico_ctl := not sim and Level.at_least(2)
 	_dim_for_board(pico_ctl)
 	sim_controls.visible = not pico_ctl
@@ -1852,4 +1949,5 @@ func _update_controls() -> void:
 	btn_flash.visible = pico_ctl
 	hw_help.visible = pico_ctl and guide != null
 	btn_connect.text = "Disconnect" if st.get("serial") != null else "Connect"
-	btn_flash.disabled = not loaded or not str(st.get("path", "")).ends_with(".s")
+	var flash_path := str(st.get("path", "")).to_lower()
+	btn_flash.disabled = not loaded or not (flash_path.ends_with(".s") or flash_path.ends_with(".c"))

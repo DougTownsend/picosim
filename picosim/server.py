@@ -104,7 +104,7 @@ SIM_COMMANDS = frozenset({
     'set_options', 'run_to_main', 'step_over', 'set_machine', 'set_speed', 'pause', 'set_bp',
     'clear_bp', 'toggle_bp', 'set_reg', 'set_flag', 'write_mem', 'view_mem', 'gpio_set',
     'console_input', 'state', 'perf', 'heat', 'heat_baseline', 'walkthrough', 'inside',
-    'pipe_walkthrough', 'set_mode', 'hw_info', 'hw_discover_status', 'hw_discover_detail',
+    'pipe_walkthrough', 'set_mode', 'hw_info', 'explain_cycle', 'hw_discover_status', 'hw_discover_detail',
     'hw_discover_open_case', 'cores'})
 SIM_COMMANDS |= {'c_view', 'step_c_line', 'step_back_c_line'}   # the C view (cview.py)
 FILE_COMMANDS = frozenset({'load', 'set_settings', 'heat_export', 'hw_export'})
@@ -136,6 +136,7 @@ ARG_TYPES = {
     'step_c_line': {'limit': _NUM},
     'heat': {'layer': _TEXT},
     'inside': {'block': _TEXT, 'bit': _NUM, 'cycle': _NUM, 'what_if': _NUM},
+    'explain_cycle': {'index': _NUM},
 }
 
 # The RP2040 has two cores (Stage 5).  These commands read or change one
@@ -167,6 +168,8 @@ def _arg_problem(cmd, msg):
             return f"'{key}' must be {want}"
     return None
 
+# A call to the OS's console functions, as `symbolic` shows it ("bl putchar").
+_CONSOLE_CALL = re.compile(r'^bl\s+(putchar|getchar)$')
 _BRANCH = re.compile(r'^(b|bl|b(?:eq|ne|hs|cs|lo|cc|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al))(\s+)#(0x[0-9a-f]+|\d+)$')
 
 
@@ -793,6 +796,7 @@ class Server:
         c = self.core
         listing = []
         uses_io = False          # a literal of the program's own is a peripheral address
+        uses_console = False     # the program's own code calls putchar or getchar (G3-a)
         addrs = sorted(p.asm_map)
         for i, addr in enumerate(addrs):
             text = p.asm_map[addr]
@@ -810,15 +814,17 @@ class Server:
                 wide = c.is_32bit_thumb(hw)
                 raw = f"{hw:04X}" + (f" {c.read16(addr + 2):04X}" if wide else '')
             line, src = p.source.get(addr, (0, ''))
+            shown = symbolic(text, p.sym_map)
+            uses_console |= not in_os(addr) and _CONSOLE_CALL.search(shown) is not None
             if text.startswith('.') and not src.startswith('.'):
                 line, src = 0, ''          # a literal pool: not the ldr line that made it
             listing.append({'addr': addr, 'raw': raw, 'text': text,
-                            'shown': symbolic(text, p.sym_map),
+                            'shown': shown,
                             'label': p.sym_map.get(addr, ''), 'line': line, 'source': tidy_source(src),
                             'os': in_os(addr)})
         self.send({'type': 'program', 'path': p.path, 'main': p.main_addr,
                    'listing': listing, 'settings': prog_settings.describe(p.path),
-                   'regions': self.regions(), 'uses_io': uses_io,
+                   'regions': self.regions(), 'uses_io': uses_io, 'uses_console': uses_console,
                    'challenge': self.challenge and {'task': self.challenge['task'],
                                                     'checks': [t for t, _ in self.challenge['checks']],
                                                     'hint': self.challenge.get('hint', ''),
@@ -1491,10 +1497,15 @@ class Server:
             return (c.steps - 1, c.cycle_index)
         return (c.steps, 0)
 
-    def _back_target(self):
-        """Where one Step back goes, or None at the very start."""
+    def _back_target(self, whole=False):
+        """Where one Step back goes, or None at the very start.  `whole`
+        (Levels 1-2, where clock cycles are not taught yet): partway through
+        an instruction (waiting in getchar for a key), undo the last whole
+        instruction instead of one clock cycle."""
         c = self.core
         done, k = self._pos()
+        if whole:
+            k = 0
         if k > 1:
             return (done, k - 1)                 # one cycle back, same instruction
         if k == 1:
@@ -1637,7 +1648,7 @@ class Server:
             return
         self.running = False
         self.stop_at = None
-        target = self._back_target()
+        target = self._back_target(bool(msg.get('whole')))
         if target is None:
             return self.error("Already at the start of the program: there is nothing to step back to.")
         before = self._pos()
@@ -2065,6 +2076,12 @@ class Server:
             v['why'] = 'Step a cycle (F11) or an instruction to look inside this block.'
         self.send({'type': 'inside', **v})
 
+    def cmd_explain_cycle(self, msg):
+        """G1-a: Explain's words for an earlier cycle of the instruction on
+        hand ({index}, as the cycle inspector numbers them, from 0)."""
+        e = explain.past_cycle(self, int(msg.get('index', -1)))
+        self.send({'type': 'explain_cycle', 'index': msg.get('index'), 'explain': e})
+
     def cmd_view_mem(self, msg):
         n = int(msg.get('len', HEX_DEFAULT[1]))
         self.hexview = (int(msg['addr']) & 0xFFFFFFFF, max(0, min(n, HEX_MAX)))
@@ -2361,12 +2378,15 @@ class Server:
         from . import cview
         if not self.path or not cview.is_c(self.path):
             return self.error("set_c_opt: the loaded program is not a C file")
+        old_level, old_prog = cview.opt_level(self.path), self.prog
         try:
             level = cview.set_opt_level(self.path, msg.get('level'))
         except ValueError as e:
             return self.error(f"set_c_opt: {e}")
         self.cmd_load({'path': self.path, 'quiet': True})
-        if self.prog is not None and getattr(self.prog, 'compiler', None):
+        if self.prog is old_prog:      # the build failed: the old program (and its level) stays
+            cview.set_opt_level(self.path, old_level)
+        elif self.prog is not None and getattr(self.prog, 'compiler', None):
             self.console(f"[built again at -{level}: {self.prog.compiler.get('command', '')}]\n",
                          'system')
         self.cmd_c_view({})
@@ -2626,20 +2646,23 @@ class Server:
             self.send_state()
 
     def cmd_flash(self, msg):
-        if not self.path or not self.path.endswith('.s'):
-            return self.error("flashing needs a loaded .s file")
+        from . import cview
+        if not self.path or not (self.path.endswith('.s') or cview.is_c(self.path)):
+            return self.error("flashing needs a loaded .s or .c file")
         if self.flash_thread and self.flash_thread.is_alive():
             return self.error("flash already in progress")
         self.close_serial()
         self.console(f"[building and flashing {os.path.basename(self.path)}...]\n", 'system')
         path = prog_settings.effective_source(self.path)   # with the student's settings
+        # a C program is built at the -O level chosen in picosim (the C tab)
+        opt = cview.opt_level(self.path) if cview.is_c(self.path) else None
 
         def work():
             from .uf2 import flash_uf2
             buf = io.StringIO()
             try:
                 with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                    ok = flash_uf2(path)
+                    ok = flash_uf2(path, opt)
             except Exception as e:     # report, don't kill the server
                 buf.write(f"{e}\n")
                 ok = False

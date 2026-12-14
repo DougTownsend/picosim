@@ -94,6 +94,9 @@ var _ci: CanvasItem = self
 var _vp: SubViewport
 var _painter: Control
 var _vp_scale := 0.0
+## What the last paint drew, recorded as it drew it (read-only, for the R1
+## self-check tests/gui/selfcheck): describe() / describe_texts().
+var _drawn := {"compact": false, "texts": [], "pins": {}, "led": false}
 
 
 func _ready() -> void:
@@ -202,6 +205,7 @@ func _gpio(i: int) -> Dictionary:
 func _text(pos: Vector2, s: String, size: float, col: Color, f: Font = null, center := false) -> void:
 	var fnt := f if f != null else font
 	var fs := _fs(size)
+	_drawn["texts"].append(s)
 	if center:
 		pos.x -= fnt.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x / 2.0
 	_ci.draw_string(fnt, pos, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
@@ -269,10 +273,12 @@ func _draw() -> void:
 
 
 func _paint() -> void:
+	_drawn = {"compact": compact, "texts": [], "pins": {}, "led": false}
 	_ci.draw_rect(Rect2(Vector2.ZERO, size), C_BG)
 	if compact:
 		var fs := 14
 		var y := (size.y + font.get_ascent(fs) - font.get_descent(fs)) / 2.0
+		_drawn["texts"].append_array(["▸ Raspberry Pi Pico board", "this program has not used any pins yet · click to show the board"])
 		_ci.draw_string(font, Vector2(10, y), "▸ Raspberry Pi Pico board", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, C_TEXT)
 		var w := font.get_string_size("▸ Raspberry Pi Pico board   ", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		_ci.draw_string(font, Vector2(10 + w, y), "this program has not used any pins yet · click to show the board",
@@ -373,6 +379,7 @@ func _draw_components() -> void:
 	# on-board LED (GP25), next to the USB connector
 	var led := _gpio(25)
 	var lit: bool = led.get("level") != null and int(led["level"]) == 1
+	_drawn["led"] = lit
 	if lit:
 		_ci.draw_circle(_p(190, 352), 26 * _scale, Color(0.22, 0.95, 0.35, 0.18))
 		_ci.draw_circle(_p(190, 352), 15 * _scale, Color(0.22, 0.95, 0.35, 0.35))
@@ -479,6 +486,8 @@ func _draw_pin(num: int, changed: Dictionary) -> void:
 	var tag := "out" if is_out else ("in" if level != null else "")
 	if tag != "":
 		_text(_p(pos.x, label_y + (-12 if top else 13)), tag, 9, Palette.c("accent") if not is_out else C_DIM, null, true)
+	_drawn["pins"][gp] = {"tag": tag, "badge": "" if level == null else ("1" if int(level) == 1 else "0"),
+		"ring": changed.has(gp)}
 
 	# live value badge on the pad
 	if level != null:
@@ -529,6 +538,17 @@ func _draw_legend() -> void:
 		_ci.draw_circle(_p(x, y - 4), 6 * _scale, item[0])
 		_text(_p(x + 11, y), item[1], 11, C_DIM)
 		x += 95
+
+
+## What the board last drew: {compact, texts, pins: {gpio: {tag ("out",
+## "in" or ""), badge ("1", "0" or "" for none), ring (just changed)}},
+## led (lit)}.  Read-only, for the R1 self-check.
+func describe() -> Dictionary:
+	return _drawn.duplicate(true)
+
+
+func describe_texts() -> Array:
+	return _drawn["texts"].duplicate()
 
 
 static func _io_name(addr: int) -> String:
