@@ -29,8 +29,8 @@ const EncodingText := preload("res://scripts/encoding_text.gd")
 
 const LIMIT := 500                    # steps fetched (the walkthrough stops there)
 const CYCLE_KEYS := {"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
-	"FETCH OPERANDS": "cyan", "EXECUTE": "stage_e", "STORE RESULT": "green"}   # Execute as on the pipeline; red = flush/taken
-const PIPE_KEYS := {"FETCH": "stage_f", "EXECUTE": "stage_e", "DECODE": "stage_d", "TAKEN": "red"}
+	"FETCH OPERANDS": "cyan", "EXECUTE": "stage_e_text", "STORE RESULT": "store"}   # Execute as on the pipeline; red = flush/taken
+const PIPE_KEYS := {"FETCH": "stage_f", "EXECUTE": "stage_e_text", "DECODE": "stage_d", "TAKEN": "red"}
 
 var title: Label
 var info: Label

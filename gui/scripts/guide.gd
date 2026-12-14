@@ -846,7 +846,7 @@ func _add_topics() -> void:
 		_sub("Two instructions at once") +
 		"On the multi-cycle datapath one instruction uses the whole CPU until it is finished. The M0+ splits the work into two stages that run at the same time:\n" +
 		"• [color=" + _c("stage_f") + "][b]FETCH[/b][/color] (left) — reads the next instruction from memory at the address in the PC.\n" +
-		"• [color=" + _c("stage_e") + "][b]DECODE + EXECUTE[/b][/color] (right) — decodes the instruction fetched in the previous cycle, reads its registers, uses the ALU or memory, and writes the result back.\n" +
+		"• [color=" + _c("stage_e_text") + "][b]DECODE + EXECUTE[/b][/color] (right) — decodes the instruction fetched in the previous cycle, reads its registers, uses the ALU or memory, and writes the result back.\n" +
 		"• [b]IF/EX[/b] — the pipeline register between them. It holds the fetched instruction until Execute is free.\n" +
 		"So while one instruction executes, the one after it is already being fetched. When nothing gets in the way, an instruction finishes every cycle.\n" +
 		_sub("Instruction tokens") +
@@ -879,7 +879,7 @@ func _add_topics() -> void:
 		"• Breakpoints stop the run when the instruction is in Fetch, just before it executes.\n" +
 		"The status bar shows the pipeline cycle and the instructions so far. The diagram's title also gives the CPI (cycles per instruction).\n" +
 		_sub("The instruction strip") +
-		"Under the stages are the last 8 cycles: one row per instruction, one column per cycle, with the current cycle highlighted. Blue cells are [color=" + _c("stage_f") + "]Fetch[/color] and green cells are [color=" + _c("stage_e") + "]Execute[/color]. An outlined cell means [i]waiting[/i] in IF/EX, or a branch [i]refilling[/i]. A ✕ cell is a flushed instruction. When nothing stalls, every row starts one column after the one above it. This is the staircase pattern of a pipeline: each instruction is one step behind the one before.\n" +
+		"Under the stages are the last 8 cycles: one row per instruction, one column per cycle, with the current cycle highlighted. Blue cells are [color=" + _c("stage_f") + "]Fetch[/color] and green cells are [color=" + _c("stage_e_text") + "]Execute[/color]. An outlined cell means [i]waiting[/i] in IF/EX, or a branch [i]refilling[/i]. A ✕ cell is a flushed instruction. When nothing stalls, every row starts one column after the one above it. This is the staircase pattern of a pipeline: each instruction is one step behind the one before.\n" +
 		_sub("The explanation panel") +
 		"In pipeline mode, the cycle inspector under the diagram is replaced by one line: the pipeline cycle and the instruction in Execute. " + _link("explain", "Explain this step") + " tells the cycle: what each stage holds, its Table 81 row and cycle count, and why it waits, refills or is flushed.\n" +
 		_sub("Where the pipeline loses cycles") +
@@ -1146,7 +1146,7 @@ func _summaries() -> Dictionary:
 	d["components"] = "Every block on the multi-cycle datapath diagram, in the order data usually flows, with what it does, how it works and when it is used. The same card opens when you click a block on the diagram."
 	d["pipeintro"] = "The real Pico's processor, the Cortex-M0+, overlaps instructions in a [b]2-stage pipeline[/b]: while one instruction is decoded and executed, the next one is already being fetched. When nothing gets in the way, an instruction finishes every clock cycle (CPI = 1), instead of every 5 to 7 cycles as on the multi-cycle datapath.\n\n" + \
 		"Two things cost extra cycles: instructions that need Execute for more than one cycle (loads, stores, PUSH, POP and BL), and taken branches, where the instruction fetched behind the branch is thrown away ([b]flushed[/b]). Pipelining changes only [i]when[/i] things happen, never the results."
-	d["pipeline"] = "Pick [b]2-stage pipeline[/b] in the machine menu to see the Pico's own processor. The left stage is [color=" + _c("stage_f") + "]Fetch[/color] and the right one [color=" + _c("stage_e") + "]Decode + Execute[/color], joined by the IF/EX pipeline register. Each instruction in flight is a colored token that moves across as you step, and FLUSH turns red when a taken branch throws away the wrong instruction. The registers show the state after the instruction in Execute has finished.\n\n" + \
+	d["pipeline"] = "Pick [b]2-stage pipeline[/b] in the machine menu to see the Pico's own processor. The left stage is [color=" + _c("stage_f") + "]Fetch[/color] and the right one [color=" + _c("stage_e_text") + "]Decode + Execute[/color], joined by the IF/EX pipeline register. Each instruction in flight is a colored token that moves across as you step, and FLUSH turns red when a taken branch throws away the wrong instruction. The registers show the state after the instruction in Execute has finished.\n\n" + \
 		"The [b]Walkthrough[/b] beside the diagram lists every instruction your program runs, with its pipeline cycles and ▶ on the one in Execute: click one to read why it takes the cycles it does, and " + _k("Go here") + " jumps the pipeline there."
 	d["pipecycles"] = _k("Step cycle") + " (" + _k("C") + " or " + _k("F11") + ") moves the pipeline one clock cycle; " + _k("Step instruction") + " (" + _k("S") + " or " + _k("F10") + ") jumps to the next instruction's first Execute cycle. Under the stages, the instruction strip shows the last 8 cycles as a staircase, and Explain this step says what each stage holds and why it waits, refills or is flushed.\n\n" + \
 		"A perfect 2-stage pipeline gets CPI = 1. Instructions that take several Execute cycles, and taken branches (1 extra cycle each on the M0+), are where cycles are lost. With only one Execute stage there are no data hazards."
@@ -2367,7 +2367,7 @@ func _pipe_intro() -> String:
 	t += _sub("The Cortex-M0+'s two stages")
 	t += "The M0+ splits each instruction into two [b]stages[/b] that work at the same time, each on a different instruction:\n"
 	t += "• [color=%s][b]Fetch[/b][/color] reads the [i]next[/i] instruction from memory.\n" % _c("stage_f")
-	t += "• [color=%s][b]Decode + Execute[/b][/color] decodes and runs the [i]current[/i] one.\n" % _c("stage_e")
+	t += "• [color=%s][b]Decode + Execute[/b][/color] decodes and runs the [i]current[/i] one.\n" % _c("stage_e_text")
 	t += "Between them sits a [b]pipeline register[/b] (IF/EX) that hands the fetched instruction on. When nothing gets in the way, one instruction finishes every cycle: [b]CPI = 1[/b] (cycles per instruction).\n"
 	t += _sub("Latency and throughput")
 	t += "• [b]Latency[/b]: how long one instruction takes from start to finish. Pipelining does not shorten it.\n"
@@ -2375,8 +2375,8 @@ func _pipe_intro() -> String:
 	t += _sub("A real example")
 	t += "One pass round the loop of [b]Add up a list in memory[/b], as the Performance window lays it out on the RP2040 (F = fetch, W = fetched and waiting in IF/EX, E = execute, R = a taken branch refilling, ✕ = fetched but thrown away):\n"
 	var f := "[color=%s][b]F[/b][/color]" % _c("stage_f")
-	var e := "[color=%s][b]E[/b][/color]" % _c("stage_e")
-	var r := "[color=%s][b]R[/b][/color]" % _c("stage_e")
+	var e := "[color=%s][b]E[/b][/color]" % _c("stage_e_text")
+	var r := "[color=%s][b]R[/b][/color]" % _c("stage_e_text")
 	var x := "[color=%s][b]✕[/b][/color]" % _c("red")
 	var w := "[color=%s]W[/color]" % _c("stage_f")
 	t += _grid(["Instruction", "1", "2", "3", "4", "5", "6", "7"], [

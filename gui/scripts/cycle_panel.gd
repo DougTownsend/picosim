@@ -16,7 +16,7 @@ const StateInfo := preload("res://scripts/state_info.gd")
 ## Palette key for each phase's color.
 const PHASE_KEYS := {
 	"FETCH": "accent", "DECODE": "purple", "EVALUATE ADDRESS": "yellow",
-	"FETCH OPERANDS": "cyan", "EXECUTE": "stage_e", "STORE RESULT": "green",   # Execute as on the pipeline
+	"FETCH OPERANDS": "cyan", "EXECUTE": "stage_e_text", "STORE RESULT": "store",   # Execute as on the pipeline
 	"EXCEPTION": "sel",
 }
 

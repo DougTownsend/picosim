@@ -242,7 +242,7 @@ func _build(e: Dictionary) -> String:
 		if now.has("pipe_stages") and _st.get("pipe") is Dictionary:
 			var stx: Dictionary = PipelineView.stage_text(_st["pipe"])
 			t += "• [color=%s][b]Decode + Execute[/b][/color]: %s\n• [color=%s][b]Fetch[/b][/color]: %s\n" % [
-				Palette.hex("stage_e"), stx["E"], Palette.hex("stage_f"), stx["F"]]
+				Palette.hex("stage_e_text"), stx["E"], Palette.hex("stage_f"), stx["F"]]
 		if now.has("fault"):
 			t += "[color=%s]%s[/color]\n" % [Palette.hex("error"), _esc(str(now["fault"]))]
 	var nxt = e.get("next")
