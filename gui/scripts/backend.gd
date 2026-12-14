@@ -11,6 +11,8 @@ extends Node
 ## {"cmd": "hello", "token": …}; the server ignores everything until then
 ## and closes a connection without it (picosim/server.py).
 
+const AppPaths := preload("res://scripts/app_paths.gd")
+
 signal connected
 signal disconnected
 ## The backend stopped and a new one is being started (restarts left after this one).
@@ -62,6 +64,13 @@ var online := false
 var _server_pid := -1
 var _retry := 0.0
 var _connect_attempts := 0
+## A server we start listens on a port the OS picks (--port 0) and writes it
+## to this file: a guessed port can be taken (another picosim, another
+## program), and then the new server cannot start and we would connect to
+## whatever has the port.  "" when the port came from the command line.
+var _port_file := ""
+var _port_wait := 0.0
+const PORT_WAIT := 60.0          # seconds to wait for the file (a slow first import)
 var _token := ""                 # this run's secret (PICOSIM_TOKEN)
 ## A server that stops (a crash in the core, the GUI stalled past the
 ## server's send timeout) is replaced by a new one, at most this many times
@@ -81,29 +90,55 @@ func _ready() -> void:
 	# keep it out of the programs the GUI starts (the text editor)
 	OS.unset_environment("PICOSIM_TOKEN")
 	if port == 0:
-		_spawn_server()
-	_try_connect()
+		_spawn_server()              # connects once the server says its port
+	else:
+		_try_connect()
 
 
 func _spawn_server() -> void:
-	port = 47000 + randi() % 2000
+	port = 0
+	_port_wait = 0.0
+	DirAccess.make_dir_recursive_absolute(OS.get_user_data_dir())
+	_port_file = OS.get_user_data_dir().path_join("server-port-%d-%d.txt" % [OS.get_process_id(), randi()])
+	if FileAccess.file_exists(_port_file):
+		DirAccess.remove_absolute(_port_file)
 	_token = Crypto.new().generate_random_bytes(32).hex_encode()
-	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
-	var python := OS.get_environment("PICOSIM_PYTHON")
-	if python == "":
-		python = "python" if OS.get_name() == "Windows" else "python3"
+	var why := AppPaths.clear_quarantine()
+	if why != "":
+		error_received.emit.call_deferred(why)
+		return
+	var repo := AppPaths.app_dir()
+	var python := AppPaths.python()
+	var bundled := AppPaths.bundle_dir() != ""
 	# the server inherits the secret and PYTHONPATH from our environment, only
 	# for its start (no /usr/bin/env, which Windows does not have)
-	var old_path := OS.get_environment("PYTHONPATH")
-	OS.set_environment("PICOSIM_TOKEN", _token)
+	var env := {"PICOSIM_TOKEN": _token}
 	var sep := ";" if OS.get_name() == "Windows" else ":"
-	OS.set_environment("PYTHONPATH", repo if old_path == "" else repo + sep + old_path)
-	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", str(port)])
-	OS.unset_environment("PICOSIM_TOKEN")
-	if old_path == "":
-		OS.unset_environment("PYTHONPATH")
+	var old_path := OS.get_environment("PYTHONPATH")
+	if bundled:
+		# the package's own Python: none of the user's Python settings, and no
+		# .pyc files written into the (possibly read-only) package
+		env["PYTHONPATH"] = repo
+		env["PYTHONHOME"] = ""
+		env["PYTHONNOUSERSITE"] = "1"
+		env["PYTHONDONTWRITEBYTECODE"] = "1"
+		env["PICOSIM_GCC"] = AppPaths.gcc()
+		env["PICOSIM_PACKAGED"] = "1"
 	else:
-		OS.set_environment("PYTHONPATH", old_path)
+		env["PYTHONPATH"] = repo if old_path == "" else repo + sep + old_path
+	var saved := {}
+	for k in env:
+		saved[k] = OS.get_environment(k) if OS.has_environment(k) else null
+		if env[k] == "":
+			OS.unset_environment(k)
+		else:
+			OS.set_environment(k, env[k])
+	_server_pid = OS.create_process(python, ["-m", "picosim.server", "--port", "0", "--port-file", _port_file])
+	for k in saved:
+		if saved[k] == null:
+			OS.unset_environment(k)
+		else:
+			OS.set_environment(k, saved[k])
 
 
 ## Start a new server in place of the one that stopped and connect to it.
@@ -146,11 +181,31 @@ func _process(delta: float) -> void:
 			online = false
 			disconnected.emit()
 			_restart_server()
+		elif port == 0:
+			_wait_for_port(delta)
 		elif _connect_attempts < 100:
 			_retry -= delta
 			if _retry <= 0.0:
 				_retry = 0.1
 				_try_connect()
+
+
+## The port the server we started listens on, from its --port-file; then
+## connect.  Gives up after PORT_WAIT (the server could not start): we stay
+## disconnected, as when no Python is found.
+func _wait_for_port(delta: float) -> void:
+	if _port_file == "" or _port_wait > PORT_WAIT:
+		return
+	_port_wait += delta
+	if not FileAccess.file_exists(_port_file):
+		return
+	var p := int(FileAccess.get_file_as_string(_port_file).strip_edges())
+	DirAccess.remove_absolute(_port_file)
+	_port_file = ""
+	if p > 0:
+		port = p
+		_connect_attempts = 0
+		_try_connect()
 
 
 func _read() -> void:

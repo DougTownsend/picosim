@@ -1,4 +1,5 @@
 extends PanelContainer
+const AppPaths := preload("res://scripts/app_paths.gd")
 ## The challenge strip under the toolbar.  A program whose header declares
 ## "@ Challenge:" and "@ Expect:" lines (see picosim/challenge.py) shows its
 ## task here while it runs; when it finishes, the strip turns green if every
@@ -129,7 +130,7 @@ func _stretch_text(stretch: Dictionary, dim: String) -> String:
 static func _is_original(path: String) -> bool:
 	if path == "":
 		return false
-	var ex_dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
+	var ex_dir := AppPaths.examples_dir()
 	return path.get_base_dir().simplify_path() == ex_dir
 
 

@@ -39,12 +39,11 @@ FORMS = {
     'LDR r1,[r0] APB': ('ldr r1, [r0]', 4, '0x40014000', ''),   # the chip read SYSINFO: same APB timing
 }
 
-# Understood, not yet modelled (plan: "Step 0 result")
-KNOWN = {
-    ('BL', -2): 'the chip takes it before a 32-bit BL starts',
-    ('LDR r1,[r0] APB', -1): 'after a slow APB load the next instruction is not interruptible',
-    ('LDR r1,[r0] APB', 0): 'after a slow APB load the next instruction is not interruptible',
-}
+# Understood, not yet modelled (plan: "Step 0 result").  Empty since
+# 2026-12-12: BL is abandoned before its last cycle; after an APB load the
+# next instruction runs before an exception that became takeable in the
+# load's wait states.
+KNOWN = {}
 
 
 def _prog(form, k):

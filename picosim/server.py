@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import threading
 import time
@@ -224,6 +225,24 @@ def changed_bytes(before, after, base=0, block=256):
         if x != y:
             out.update(base + a + i for i in range(len(y)) if x[i] != y[i])
     return out
+
+
+def _flash_missing():
+    """In the one-download package (PICOSIM_PACKAGED, set by the GUI), what
+    Flash still needs, in one sentence; None when it can build.  The package
+    simulates and assembles on its own; building for a real Pico needs the
+    Pico SDK and an Arm toolchain with its C library, which it does not ship
+    (docs/internal/research-plan.md R4b)."""
+    if not os.environ.get('PICOSIM_PACKAGED'):
+        return None
+    from . import uf2
+    sdk_ok = os.path.isdir(uf2._sdk_path()) or shutil.which('git')   # uf2 clones it with Git
+    if sdk_ok and uf2._arm_gcc() and uf2._has_newlib(uf2._arm_gcc()):
+        return None
+    return ("Flashing a real Pico needs two more downloads that this package does not include: "
+            "Git (picosim fetches the Raspberry Pi Pico SDK with it) and the Arm GNU Toolchain "
+            "(installation.md, steps 4 and 5). Everything else, the simulator included, works "
+            "without them.")
 
 
 class Server:
@@ -642,6 +661,9 @@ class Server:
             'insn_addr': cur, 'insn_text': self.prog.asm_map.get(cur, '???'),
             'running': self.running, 'cps': self.cps,
             'waiting_input': self.waiting_input,
+            # a Step over still inside its call (a loop waiting for a pin, or a
+            # call that never returns): the GUI says so, so it does not look frozen
+            'in_call': self.running and self.stop_at is not None and not self.waiting_input,
             'keys_typed': len(self.keys_used) + len(self.inp),
             'breakpoints': sorted(self.breakpoints),
             'history': self.history,
@@ -1518,6 +1540,8 @@ class Server:
             addr = {r['seq']: r['addr'] for r in c.recent(512)}
             while t > first and in_os(addr.get(t + 1, OS_END)):
                 t -= 1
+        if t < first and whole and c.in_insn:
+            return (done, 0)                     # partway through the first one: back to its start
         return (t, 0) if t >= first else None
 
     def _replay(self, target, keys=None):
@@ -1577,17 +1601,23 @@ class Server:
             new.run_to_main()
 
         ncpu = new.cpu
+        partial = []                         # the cycles run of the instruction it stops in
 
         def advance(pos):
             # the live machine's order (run_cores; core 1 catches up after
             # each core-0 instruction), so both cores come out as they were
             done, k = pos
-            if nc.in_insn:                       # finish a partial instruction first
-                while nc.in_insn:
-                    nc.step_cycle()
-                nc.check_halt()
-                if not nc.halted:
-                    ncpu.catch_up()
+            if nc.in_insn:
+                here = self._pos(nc)
+                if here[0] == done and here[1] <= k:
+                    k -= here[1]                 # a later cycle of the same instruction (an edit
+                                                 # was journaled partway through it): go on in it
+                else:                            # finish a partial instruction first
+                    while nc.in_insn:
+                        nc.step_cycle()
+                    nc.check_halt()
+                    if not nc.halted:
+                        ncpu.catch_up()
             while done > nc.steps and not nc.halted:
                 if not ncpu.run_cores(RUN_SHARED_MAX, core0_steps=min(done, nc.steps + JUMP_CHUNK)):
                     break
@@ -1597,6 +1627,9 @@ class Server:
                     ncpu.before_insn(nc)         # as one_cycle (T5 contention)
                 info = nc.step_cycle()
                 ncpu.raise_held()
+                if info['index'] == 0:
+                    partial.clear()
+                partial.append(info)
                 if info['last']:
                     nc.check_halt()
                     if not nc.halted:
@@ -1620,6 +1653,9 @@ class Server:
                     nc.set_mem_byte(data[0] + i, b)
         if self._pos(nc) != target:
             yield from advance(target)
+        # partway through an instruction: its cycles so far, as Step cycle
+        # recorded them (the Cycle by cycle panel and the CPU diagram show them)
+        new.replay_history = list(partial) if nc.in_insn else []
         return new, ''.join(out), used
 
     def _replayed_pipe(self, new):
@@ -1749,7 +1785,9 @@ class Server:
         self.fault = None
         self.exit_code = None
         self.waiting_input = False
-        self.history = []
+        self.history = list(getattr(new, 'replay_history', []))
+        self._push_k = sum(1 for i in self.history for ch in i['changes']
+                           if ch['kind'] == 'mem' and ch['width'] == 4)
         self.pipe = self._replayed_pipe(new)
         nc = self.core
         self.changed = {REG_NAMES[i] for i in range(16) if nc.regs[i] != before_regs[i]}
@@ -2651,6 +2689,11 @@ class Server:
             return self.error("flashing needs a loaded .s or .c file")
         if self.flash_thread and self.flash_thread.is_alive():
             return self.error("flash already in progress")
+        missing = _flash_missing()
+        if missing:                    # the one-download package ships without the Pico SDK
+            self.console(missing + "\n", 'system')
+            self.send({'type': 'flash_done', 'ok': False})
+            return
         self.close_serial()
         self.console(f"[building and flashing {os.path.basename(self.path)}...]\n", 'system')
         path = prog_settings.effective_source(self.path)   # with the student's settings
@@ -2788,6 +2831,9 @@ class Server:
 
     def cmd_hw_discover_flash(self, msg):
         """msg: action 'backup' or 'restore' (campaign F's flash guard)."""
+        missing = _flash_missing()
+        if missing:                    # the one-download package ships without the Pico SDK
+            return self._discover_refused(missing, 'flashed')
         err = self.hw.discover_flash(str(msg.get('action', '')))
         if err:
             self._discover_refused(err, 'flashed')
@@ -2827,6 +2873,8 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="picosim GUI backend server")
     ap.add_argument('--port', type=int, default=0)
+    ap.add_argument('--port-file', help="write the port listened on here (a GUI that started "
+                    "us with --port 0 reads it: no guessed port that may be taken)")
     ap.add_argument('file', nargs='?')
     args = ap.parse_args(argv)
     # The GUI that started us put the secret in the environment; take it out
@@ -2835,6 +2883,11 @@ def main(argv=None):
     srv = Server(args.port, token)
     srv.path = os.path.abspath(args.file) if args.file else None
     print(f"picosim server listening on 127.0.0.1:{srv.port}", flush=True)
+    if args.port_file:            # whole or not at all: the GUI never reads half a number
+        tmp = args.port_file + '.tmp'
+        with open(tmp, 'w') as f:
+            f.write(f"{srv.port}\n")
+        os.replace(tmp, args.port_file)
     if not token:                 # started by hand: say the secret to whoever started it
         print(f"connect with the hello: {{\"cmd\": \"hello\", \"token\": \"{srv.token}\"}}",
               flush=True)

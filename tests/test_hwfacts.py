@@ -103,6 +103,43 @@ class ReplayTest(unittest.TestCase):
                 self.assertIn(want.pop(hw), notes)
         self.assertEqual(want, {})
 
+    @unittest.skipUnless(all(os.path.exists(os.path.join(HWFACTS, 'replay', f'encodings-{b}.json'))
+                             for b in ('B1', 'B4', 'B5')), "no B1/B4/B5 replay data")
+    def test_real_hardfaults_after_a_branch_are_compared(self):
+        """The chip took a HardFault where the case branched to (stacked PC
+        outside the slot and sled): picosim must stop at the same address
+        with the same registers, flags and Thumb bit.  A fetch from a region
+        in an execute-never region (the APB, the system region) is compared
+        too; a lockup records no state and stays pending."""
+        import copy
+        from picosim.discover import formats as F
+        from picosim.discover.facts import read_replay
+        want = {('B1', 18409): 'match',             # blx sp: 0x20040F00, bit 0 clear (INVSTATE)
+                ('B1', 18281): 'match',             # bx sp
+                ('B1', 51200): 'match',             # ldm r0!, {}: 0x3401D400, bit 0 clear
+                ('B1', 52224): 'match',             # ldm r4!, {}: a fetch at 0x46C0E7A8 (faults on a Pico)
+                ('B1', 17647): 'match',             # add pc, sp, pc: a fetch from the APB (execute-never)
+                ('B4', 1073801584): 'match',       # blx r0: a fetch at 0xE0100000 (execute-never)
+                ('B5', 1342233265): check.PENDING[0]}   # mrs: the chip locked up
+        for b in ('B1', 'B4', 'B5'):
+            recs, meta = read_replay(os.path.join(HWFACTS, 'replay', f'encodings-{b}.json'))
+            lay = F.LAYOUTS[meta['layout']]
+            sw = 0 if meta['flags'] & F.HF_NO_SCRATCH else meta['scratch_words']
+            for c, r in recs:
+                if (b, c['id']) not in want:
+                    continue
+                st = check.compare(c, r, lay, sw)
+                self.assertEqual(st[0], want.pop((b, c['id'])), (b, c['id'], st))
+                if st[0] == 'match':                # the comparison is not vacuous
+                    flips = [('f_xpsr', 1 << 24), ('f_r0', 1), ('f_lr', 4)]
+                    if c['id'] not in (52224, 17647, 1073801584):   # fetch cases: a moved PC is Stage 2
+                        flips.append(('f_pc', 2))
+                    for field, flip in flips:
+                        r2 = copy.deepcopy(r)
+                        r2[field] ^= flip
+                        self.assertEqual(check.compare(c, r2, lay, sw)[0], 'differs', (b, c['id'], field))
+        self.assertEqual(want, {})
+
 
 @unittest.skipUnless(HAVE_STANDIN, "the stand-in needs Unicorn")
 class CheckerTest(unittest.TestCase):

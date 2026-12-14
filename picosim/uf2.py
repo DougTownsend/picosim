@@ -115,7 +115,8 @@ def _arm_bin_dir():
     """Directory of the ARM toolchain to build with, or ``None``.
 
     Tries $PICO_TOOLCHAIN_PATH, the compiler on PATH and Arm GNU Toolchain
-    installs in /Applications (newest first), and picks the first one that
+    installs in /Applications (macOS) or Program Files (Windows), newest
+    first, and picks the first one that
     has the C library; failing that, the one on PATH (the build then
     explains what is missing).
     """
@@ -127,7 +128,11 @@ def _arm_bin_dir():
     if on_path:
         cands.append(os.path.dirname(os.path.realpath(on_path)))
     cands += sorted(glob.glob("/Applications/ArmGNUToolchain/*/arm-none-eabi/bin"), reverse=True)
-    ext = ".exe" if os.name == "nt" else ""
+    for pf in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if pf:                                   # Arm's Windows installer's default folder
+            cands += sorted(glob.glob(os.path.join(pf, "Arm GNU Toolchain arm-none-eabi", "*", "bin")),
+                            reverse=True)
+    ext = _EXE
     for d in cands:
         gcc = os.path.join(d, "arm-none-eabi-gcc" + ext)
         if os.path.isfile(gcc) and os.path.isfile(os.path.join(d, "arm-none-eabi-g++" + ext)) \
@@ -136,16 +141,19 @@ def _arm_bin_dir():
     return os.path.dirname(os.path.realpath(on_path)) if on_path else None
 
 
+_EXE = ".exe" if os.name == "nt" else ""
+
+
 def _arm_gcc():
     """Return the ARM GCC executable used by the Pico SDK build."""
     d = _arm_bin_dir()
-    return os.path.join(d, "arm-none-eabi-gcc") if d else None
+    return os.path.join(d, "arm-none-eabi-gcc" + _EXE) if d else None
 
 
 def _arm_gxx():
     """Return the ARM G++ executable used by the Pico SDK build."""
     d = _arm_bin_dir()
-    gxx = os.path.join(d, "arm-none-eabi-g++") if d else None
+    gxx = os.path.join(d, "arm-none-eabi-g++" + _EXE) if d else None
     return gxx if gxx and os.path.isfile(gxx) else None
 
 

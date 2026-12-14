@@ -964,6 +964,7 @@ class Dual:
         self.arbiter = Arbiter(priority=lambda: 0)       # BUS_PRIORITY: the stand-in has no BUSCTRL
         self.sio = PicoSIO(core_id=lambda: self.active, on_write=self.core1_wake)
         self._plan = [None, None]
+        self._sched = None             # Python's loop: the C++ one (R3) needs picosim's C++ cores
         self._held_fault = None
         self._fast_run = False
         self._core1_waiting = False

@@ -108,6 +108,7 @@ func _run() -> void:
 	await console_fit()
 	await console_trim()
 	await c_view()
+	await step_over_in_call()
 	print("done: %d failing" % fails)
 	quit(fails)
 
@@ -846,3 +847,30 @@ func c_view() -> void:
 	await until(func(): return loaded("01_hello.s"))
 	await frames(2)
 	check("C view: an assembly program hides the C tab", mp.tabs.is_tab_hidden(mp.C_TAB) and mp.tabs.current_tab != mp.C_TAB)
+
+
+# ── a Step over that does not come back (12-11 D4 "no state" look) ──────────
+
+func step_over_in_call() -> void:
+	var p := tmp.path_join("forever.s")
+	write(p, ".syntax unified\n.cpu cortex-m0plus\n.thumb\n.text\n.global main\n.thumb_func\nmain:\n    bl spin\n    bx lr\n.thumb_func\nspin:\n    b spin\n")
+	L.current = 2
+	L.changed.emit()
+	await frames(5)
+	B.send("load", {"path": p})
+	check("a call that never returns loads", await until(func(): return loaded("forever.s")))
+	B.send("run_to_main")
+	await until(func(): return int(st()["pc"]) == int(B.program["main"]) and not st().get("running", false))
+	await frames(3)
+	await key(KEY_O)
+	check("Step over keeps running inside the call", await until(func(): return st().get("in_call", false)))
+	await frames(3)
+	check("the status says it is still in the call", main.status_label.text.contains("not back yet"), main.status_label.text)
+	check("…and Run has become Pause", main.btn_run.text == "Pause", main.btn_run.text)
+	B.send("pause")
+	check("Pause stops it", await until(func(): return not st().get("running", false)))
+	await frames(3)
+	check("the note goes away once paused", not main.status_label.text.contains("not back yet"), main.status_label.text)
+	L.current = 1
+	L.changed.emit()
+	await frames(5)

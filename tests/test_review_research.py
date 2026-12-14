@@ -184,7 +184,7 @@ class ProvenanceTest(unittest.TestCase):
     def test_report_counts_calibration_apart(self):
         with open(os.path.join(HW, 'report.md')) as f:
             text = f.read()
-        self.assertIn('97239 match, 90 timing calibration', text)
+        self.assertIn('97274 match, 90 timing calibration', text)
         self.assertIn('Checked with picosim commit:', text)
         self.assertIn('| Recorded with picosim |', text)
 

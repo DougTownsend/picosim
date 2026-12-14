@@ -54,13 +54,15 @@ for a clean commit and the board.
   copied from that run's `state.json`, whose SHA-256 matches
   `raw_index.json`. `write_replay` records it from now on. `report.md`
   gives each dataset's commit. The current report was regenerated
-  on 2026-11-30 from a working tree with uncommitted changes on top of
-  2a7b32f, so no commit reproduces it; it must be regenerated from a clean
-  commit before it is cited. `check` records the commit from now on.
+  on 2026-12-14 from the clean commit 6cf3e70, so that commit reproduces
+  it. (Each dataset's own "Recorded with" commit can still say
+  "uncommitted changes": that is the picosim that ran on the board when
+  the data was recorded, and it cannot change.) `check` records the commit from now on.
 - **Calibration cases.** The 90 timing calibration cases (an empty body that
   sets each batch's baseline) used to be counted inside "match". The report
-  now counts them separately: 97,238 cases match and 97,239 were compared
-  (the one known difference is the 97,239th).
+  now counts them separately: 97,274 cases match and 97,274 were compared
+  (at the time 97,238 matched and one known difference, since fixed, was the
+  97,239th; the 35 HardFault cases have been compared since 2026-12-13).
 - **Differences from what.** A `*.differences` fact counts disagreements
   with whatever that campaign compared against, which is not always
   picosim. Each such fact now has `compared_with`. The 19 in

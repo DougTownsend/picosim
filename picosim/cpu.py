@@ -153,10 +153,24 @@ def _pico_has(addr):
     return None
 
 
-def unmapped_reason(addr):
+# Execute-never regions of the ARMv6-M default memory map (ARMv6-M ARM B3.1):
+# Peripheral, Device and System.  Running code there is a HardFault on the
+# chip, whatever a load does there.  Recorded on a Pico: the B1 fault cases
+# that branched to 0x40054F04, 0x40028008, 0xE0100000 and 0xE55CE576
+# (hwfacts/report.md).
+XN_REGIONS = ((0x40000000, 0x60000000), (0xA0000000, 0x100000000))
+
+
+def unmapped_reason(addr, access='data'):
     """(reason, what the Pico does there) for an address picosim has nothing
     at: MODEL_LIMIT and what the Pico has there, or HARDWARE_FAULT and a
-    sentence on the Pico's HardFault."""
+    sentence on the Pico's HardFault.  access 'fetch': running code there."""
+    if access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+        measured = 0x40000000 <= addr < 0x60000000 or addr >= 0xE0000000
+        return HARDWARE_FAULT, ("On the Pico this is a HardFault too: code cannot run at this address, "
+                                "because the Cortex-M0+ never fetches instructions from the peripheral, "
+                                "device or system regions (execute-never" +
+                                ("; recorded on a Pico)." if measured else ")."))
     m = _measured(addr)
     if m is not None:
         lo, hi, r32 = m
@@ -200,7 +214,7 @@ def unmapped_message(addr, write, insn_addr, access='data'):
     """Why an access to `addr` failed, in words a student can act on, and
     whether the Pico would fail there too (unmapped_reason()).
     access: 'fetch' (running code there), 'data' (a load or store) or 'debug'."""
-    reason, what = unmapped_reason(addr)
+    reason, what = unmapped_reason(addr, access)
     if access not in ('fetch', 'data'):
         pico = (f" On the Pico this address is {what}; picosim does not simulate it."
                 if reason == MODEL_LIMIT else "")
@@ -236,6 +250,8 @@ def unmapped_message(addr, write, insn_addr, access='data'):
     else:
         hint = (" Memory is ROM at 0x00000000, flash at 0x10000000 and SRAM at 0x20000000; "
                 "is the address in the register what you meant?")
+    if access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+        return f"Bus fault: {where}, where no code can run. {what}"
     return f"Bus fault: {where}, where picosim has nothing.{hint} {what}"
 
 
@@ -404,6 +420,15 @@ class CPU:
         self.busctrl = BusCtrl()
         self.arbiter = Arbiter(priority=(lambda b=self.busctrl: b.value))
         self._plan = [None, None]       # per core: [its instruction's accesses, the next one's index]
+        # The two-core loop of run_cores in C++ (R3): the same rules, about
+        # 40x faster.  PICOSIM_PY_SCHED=1 runs the Python loop below instead
+        # (the reference tests/test_sched_native.py compares it with).
+        self._sched = None
+        if hasattr(_core_mod, 'Sched') and os.environ.get('PICOSIM_PY_SCHED') != '1':
+            from .arbiter import APB_BUSY_LOAD, APB_BUSY_STORE
+            self._sched = _core_mod.Sched()
+            self._sched.apb_busy_load, self._sched.apb_busy_store = APB_BUSY_LOAD, APB_BUSY_STORE
+            self._sched.priority = (lambda b=self.busctrl: b.value)
         # The server's "is a key waiting?" (None: always, as the CLI's stdin
         # and Step back's replay).  A core about to call getchar with no key
         # does not run; the run stops with waiting_key set (as core 0's
@@ -426,10 +451,14 @@ class CPU:
         if block is None:
             c = self.cores[self.bus.active_core]
             raise SimulatorError(unmapped_message(addr, write, c.insn_addr, c.access),
-                                 reason=unmapped_reason(addr)[0])
+                                 reason=unmapped_reason(addr, c.access)[0])
         return block
 
     def _periph_read(self, addr, nbytes):
+        c = self.cores[self.bus.active_core]
+        if c.access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+            # running code in an I/O block: a HardFault on the chip (execute-never)
+            raise SimulatorError(unmapped_message(addr, False, c.insn_addr, 'fetch'), reason=HARDWARE_FAULT)
         b = self._block(addr, False)
         try:
             if nbytes == 4: v = b.read32(addr)
@@ -607,6 +636,15 @@ class CPU:
                 if not woke or c0.halted:
                     break                                   # ended, a stop, getchar, or asleep for good
                 continue
+            if self._sched is not None:
+                k, why = self._run_both(c0, c1, max_steps - n, n, stops, core0_steps)
+                n += k
+                if why == 2:
+                    self.waiting_key = True                 # a getchar with no key: wait for one
+                    return n
+                if why == 1:
+                    continue                                # core 1 stopped: core 0 alone
+                break
             self.bus.interleave = True
             a, b = (c0, c1) if self._first(c0, c1) is c0 else (c1, c0)
             if a.sleeping and not a.sleep_to(b.m0_cycles):
@@ -636,6 +674,34 @@ class CPU:
         if not c0.halted:
             n += self.catch_up()
         return n
+
+    _PORT_IDX = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 'ROM': 6, 'APB': 7}
+    _PORT_KEY = {v: k for k, v in _PORT_IDX.items()}
+
+    def _run_both(self, c0, c1, max_steps, n_before, stops, core0_steps):
+        """run_cores' two-core loop in C++ (Sched.run_both), with the
+        arbiter's state handed over and back.  Returns (instructions, why)."""
+        a, s, P, K = self.arbiter, self._sched, self._PORT_IDX, self._PORT_KEY
+        s.load_arbiter([(P[p], t, c) for p, (t, c) in a.granted.items()],
+                       [(P[p], c, t) for (p, c), t in a.last.items()],
+                       a.apb_free, tuple(a.waits),
+                       [(c, t, w, P[p]) for c, t, w, p in a.log])
+        try:
+            return s.run_both(c0, c1, max_steps, n_before, stops is not None, list(stops or ()),
+                              -1 if core0_steps is None else core0_steps, self.key_waiting)
+        except Exception as e:                              # a fault: say which core
+            if s.fault_core == 1 and e.args and isinstance(e.args[0], str) \
+                    and not e.args[0].startswith('Core 1'):
+                e.args = (f"Core 1: {e.args[0]}",) + e.args[1:]
+            raise
+        finally:
+            g, last, apb, waits, log = s.store_arbiter()
+            a.granted = {K[p]: (t, c) for p, t, c in g}
+            a.last = {(K[p], c): t for p, c, t in last}
+            a.apb_free = apb
+            a.waits = list(waits)
+            a.log = [(c, t, w, K[p]) for c, t, w, p in log]
+            self._plan = [None, None]
 
     def progress_mark(self):
         """Changes whenever either core moves (an instruction or time asleep)."""

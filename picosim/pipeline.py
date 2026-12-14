@@ -181,7 +181,7 @@ class Pipeline:
                 group, row = timing.pico_row(hw1, hw2)[:2]
             except (RuntimeError, ValueError, IndexError):
                 group, row = '', ''
-            return {'id': fc[i], 'addr': r['addr'], 'text': ' '.join(str(r['text']).split()),
+            return {'id': fc[i], 'seq': r['seq'], 'addr': r['addr'], 'text': ' '.join(str(r['text']).split()),
                     'row': r['row'] or row, 'group': group, 'flushed': r['flushed'],
                     'pending': r.get('pending', False), 'start': r['start'],
                     'cycles': r['cycles'], 'exec': r['exec'], 'refill': r['refill'],

@@ -2,11 +2,11 @@
 
 Evidence: recorded RP2040 captures (hwfacts/replay: measured on the chip, replayed with no board).
 
-Checked with picosim commit: 72ee9b63c0 (uncommitted changes, diff cbe66402574e). Each dataset's row gives the picosim that recorded it on the chip.
+Checked with picosim commit: 6cf3e70cad. Each dataset's row gives the picosim that recorded it on the chip.
 
 Verdict: **PASS**: no new differences.
 
-97623 cases: 97239 match, 90 timing calibration (an empty body that sets the timing baseline: nothing to compare), 0 differ (0 known, 0 new in 0 kinds not yet known), 36 pending: exception model, 1 pending: Stage 2, 1 not compared: memory the agent never set, 256 skipped. Compared: 97239 of 97623.
+97623 cases: 97274 match, 90 timing calibration (an empty body that sets the timing baseline: nothing to compare), 0 differ (0 known, 0 new in 0 kinds not yet known), 1 pending: exception model, 1 pending: Stage 2, 1 not compared: memory the agent never set, 256 skipped. Compared: 97274 of 97623.
 
 Compared in part (12293 cases): 2565 cases loaded memory the agent never set (those registers not compared); 9728 cases stored into ROM (dropped, as on the chip; for students picosim stops there on purpose).
 
@@ -14,10 +14,10 @@ Compared in part (12293 cases): 2565 cases loaded memory the agent never set (th
 
 | Dataset | Run | Recorded with picosim | SHA-256 | Cases | Compared | Match | Differ (known / new) | In part | Pending | Not compared | Skipped | Calibration |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| encodings-B1.json | 20261111-002711 | 9677665741 (uncommitted changes) | 78c8e5d445f2 | 59386 | 59105 | 59105 | 0 (0 / 0) | 12286 | 24 | 1 | 256 | 0 |
+| encodings-B1.json | 20261203-154836 | 72ee9b63c0 (uncommitted changes, diff 7d7b02d9aeba) | f4588e25803d | 59386 | 59128 | 59128 | 0 (0 / 0) | 12286 | 1 | 1 | 256 | 0 |
 | encodings-B2.json | 20261110-145854 | 9677665741 (uncommitted changes) | c0679124587b | 19393 | 19393 | 19393 | 0 (0 / 0) | 3 | 0 | 0 | 0 | 0 |
-| encodings-B3.json | 20261110-152202 | 9677665741 (uncommitted changes) | ff7d76527122 | 5400 | 5397 | 5397 | 0 (0 / 0) | 1 | 3 | 0 | 0 | 0 |
-| encodings-B4.json | 20261112-144025 | 06a9f61f34 (uncommitted changes) | d7d359e52251 | 3110 | 3101 | 3101 | 0 (0 / 0) | 2 | 9 | 0 | 0 | 0 |
+| encodings-B3.json | 20261110-152202 | 9677665741 (uncommitted changes) | ff7d76527122 | 5400 | 5400 | 5400 | 0 (0 / 0) | 1 | 0 | 0 | 0 | 0 |
+| encodings-B4.json | 20261112-144025 | 06a9f61f34 (uncommitted changes) | d7d359e52251 | 3110 | 3110 | 3110 | 0 (0 / 0) | 2 | 0 | 0 | 0 | 0 |
 | encodings-B5.json | 20261112-144532 | 06a9f61f34 (uncommitted changes) | 18fbad1f267f | 6676 | 6675 | 6675 | 0 (0 / 0) | 1 | 1 | 0 | 0 | 0 |
 | timing-D1-S0-halfword.json | 20261110-143420 | 73db057219 (uncommitted changes) | 68515637c512 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
 | timing-D1-S0-word.json | 20261110-143420 | 73db057219 (uncommitted changes) | 74411ff5d331 | 242 | 236 | 236 | 0 (0 / 0) | 0 | 0 | 0 | 0 | 6 |
@@ -36,12 +36,7 @@ Compared in part (12293 cases): 2565 cases loaded memory the agent never set (th
 
 | Encoding | Cases | Example | What | Known |
 |---|---|---|---|---|
-| BLX Rm | 12 | `e947` r0–r3 0x00000088, 0x00000AE4, 0x000007C4, 0x00000280 NZCV 1011 (case 18409 of encodings-B1) | a HardFault at 0x20040F00 | not compared yet |
-| BX Rm | 11 | `6947` r0–r3 0x00000E40, 0x00000ED0, 0x00000314, 0x00000934 NZCV 1000 (case 18281 of encodings-B1) | a HardFault at 0x20040F00 | not compared yet |
-| LDM Rn{!},{list} | 10 | `00c8` r0–r3 0x00002D58, 0x000006F8, 0x00000388, 0x000006C8 NZCV 0100 (case 51200 of encodings-B1) | a HardFault at 0x3401D400 | not compared yet |
-| ADD PC,SP,PC | 1 | `ef44` r0–r3 0x00000EB0, 0x00000F38, 0x00000AF8, 0x000008E8 NZCV 1011 (case 17647 of encodings-B1) | a HardFault at 0x40054F04 | not compared yet |
-| ADD PC,PC | 1 | `ff44` r0–r3 0x000008F8, 0x000001A8, 0x00000724, 0x00000508 NZCV 0101 (case 17663 of encodings-B1) | a HardFault at 0x40028008 | not compared yet |
-| MRS Rd,spec_reg | 1 | `e7f3818d` r0–r3 0xCF3FC4B9, 0x52C1ABB9, 0xF60D1A08, 0xFE7F32B7 NZCV 1011 (case 1342233265 of encodings-B5) | the chip: lockup | not compared yet |
+| MRS Rd,spec_reg | 1 | `e7f3818d` r0–r3 0xCF3FC4B9, 0x52C1ABB9, 0xF60D1A08, 0xFE7F32B7 NZCV 1011 (case 1342233265 of encodings-B5) | the chip locked up (a fault it could not take, so no state was recorded); picosim does not model lockup | not compared yet |
 
 ## Pending: stage 2
 

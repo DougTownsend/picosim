@@ -30,6 +30,7 @@ const SCHEMES := {
 		"glow_head": "ffffff", "shadow": "00000080", "gnd": "6b7280",
 		# pipeline stages + single-series bars (dataviz reference slots 1-3, dark steps)
 		"stage_f": "3987e5", "stage_d": "d95926", "stage_e": "199e70", "on_stage": "ffffff",
+		"stage_e_text": "199e70", "store": "f28bc0",   # Execute as text; Store Result phase (pink)
 		"core0": "4b9cf5", "core1": "f08a3c",   # Stage 5: core 0 blue, core 1 orange
 	},
 	"dark": {
@@ -42,6 +43,7 @@ const SCHEMES := {
 		"pc_row": "f2cc6033", "sig_bg": "333333", "glow": "bfe6ff", "glow_ctrl": "f0c8ff",
 		"glow_head": "ffffff", "shadow": "00000099", "gnd": "737373",
 		"stage_f": "3987e5", "stage_d": "d95926", "stage_e": "199e70", "on_stage": "ffffff",
+		"stage_e_text": "199e70", "store": "f28bc0",   # Execute as text; Store Result phase (pink)
 		"core0": "4b9cf5", "core1": "f08a3c",   # Stage 5: core 0 blue, core 1 orange
 		# control theme
 		"btn": "2b2b2b", "btn_hover": "353535", "btn_pressed": "1f3048", "input": "121212",
@@ -50,13 +52,14 @@ const SCHEMES := {
 	"light": {
 		"bg": "c4c8cd", "panel": "d3d6da", "panel_alt": "c6cacf", "surface": "dadde0", "card": "d6d9dc",
 		"box": "cdd1d5", "box_active": "bccde3", "edge": "8f969f", "wire": "a3a9b1", "bus": "818994",
-		"text": "1b1e22", "dim": "4d535b", "muted": "3c4249", "gnd": "4d535b",
-		"accent": "0b5cb5", "purple": "6f42c1", "yellow": "7a5100", "cyan": "156a70", "red": "b81f29",
-		"green": "17702f", "changed": "8f5400", "sel": "e36209", "error": "cf222e", "serial": "17702f",
-		"label": "0d6660", "bp": "d1242f", "focus": "0b5cb5", "sp_bg": "aec5e6", "pc_bg": "dcc787",
+		"text": "1b1e22", "dim": "4a5058", "muted": "3c4249", "gnd": "4d535b",
+		"accent": "094e99", "purple": "5e38a4", "yellow": "6d4800", "cyan": "11575c", "red": "9c1a22",
+		"green": "0e5c24", "changed": "754400", "sel": "e36209", "error": "cf222e", "serial": "0e5c24",
+		"label": "0a5951", "bp": "d1242f", "focus": "094e99", "sp_bg": "aec5e6", "pc_bg": "dcc787",
 		"pc_row": "f2b8244a", "sig_bg": "c5cad1", "glow": "0a3d91", "glow_ctrl": "4c2a99",
 		"glow_head": "0a3069", "shadow": "0000002e",
 		"stage_f": "2a78d6", "stage_d": "eb6834", "stage_e": "1baf7a", "on_stage": "111418",
+		"stage_e_text": "095b3f", "store": "8a1f6e",   # text tones: >= 4.6:1 on every light background (2026-12-14: all light text colours)
 		"core0": "0b5cb5", "core1": "b54d00",
 		# control theme
 		"btn": "cbcfd3", "btn_hover": "c0c4c9", "btn_pressed": "b9cce4", "input": "dcdfe2",

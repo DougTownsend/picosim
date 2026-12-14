@@ -254,15 +254,41 @@ class HeaderTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_GCC, 'arm-none-eabi-gcc is not installed')
 class ExamplesTest(unittest.TestCase):
-    def test_examples_pass_at_every_level(self):
-        for level in cview.OPT_LEVELS:
-            for path in (COUNT, MEMORY, FUNCTION):
-                cview.set_opt_level(path, level)
-                try:
-                    res = grade_file(path)
-                finally:
-                    cview._chosen.pop(os.path.abspath(path), None)
-                self.assertTrue(res['passed'], (level, res))
+    # the challenge's answer: (old, new) edits to each example
+    ANSWERS = {COUNT: [('i != 6', 'i != 10')],
+               MEMORY: [('int numbers[4] = {10, 20, 30, 40};', 'int numbers[5] = {10, 20, 30, 40, 50};'),
+                        ('i < 4', 'i < 5')],
+               FUNCTION: [('print_digit(twice(3));', 'print_digit(twice(4));')]}
+
+    def _grade(self, path, level):
+        cview.set_opt_level(path, level)
+        try:
+            return grade_file(path)
+        finally:
+            cview._chosen.pop(os.path.abspath(path), None)
+
+    def test_examples_need_work(self):
+        """Unchanged, no example passes at any level; with its answer it
+        passes at every level, and only -O2 meets the Stretch goal."""
+        d = tempfile.mkdtemp()
+        try:
+            for path, edits in self.ANSWERS.items():
+                with open(path) as f:
+                    src = f.read()
+                for old, new in edits:
+                    self.assertIn(old, src)
+                    src = src.replace(old, new)
+                done = os.path.join(d, os.path.basename(path))
+                with open(done, 'w') as f:
+                    f.write(src)
+                for level in cview.OPT_LEVELS:
+                    self.assertFalse(self._grade(path, level)['passed'], (path, level))
+                    res = self._grade(done, level)
+                    self.assertTrue(res['passed'], (path, level, res))
+                    met = all(g.startswith('✓') for g in res['stretch']['goals'])
+                    self.assertEqual(met, level == 'O2', (path, level, res['stretch']))
+        finally:
+            shutil.rmtree(d, True)
 
     def test_each_has_an_assembly_twin(self):
         for path in (COUNT, MEMORY, FUNCTION):

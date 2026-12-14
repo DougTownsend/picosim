@@ -764,7 +764,7 @@ func _add_topics() -> void:
 	_topic("discovery", "Hardware facts", _h("Hardware facts") +
 		"The last group in the Testing window. Where the tests above check programs, the [b]discovery campaigns[/b] measure the chip itself, one subject each, and record every result as a [i]fact[/i] with where it came from. picosim is already built from these facts, and they show exactly where it and the real RP2040 still differ.\n" +
 		_sub("What already matches") +
-		"In the recorded measurements, picosim matches the chip on every case it compares but one. That covers the registers, flags and memory that each 16-bit instruction encoding leaves, and the Pico cycles each instruction takes in SRAM. picosim's timings for the slower peripherals (a load takes 4 Pico cycles, a store 5) and its GPIO pull timings were measured on the chip too. The one known difference: MRS reading MSP while the program runs on PSP, because picosim has only one stack pointer. Faults and exception entry are not compared yet. [code]python3 -m picosim.discover check[/code] writes the current counts to [code]hwfacts/report.md[/code].\n" +
+		"In the recorded measurements, picosim matches the chip on every case it compares, and none differ. That covers the registers, flags and memory that each 16-bit instruction encoding leaves, and the Pico cycles each instruction takes in SRAM. picosim's timings for the slower peripherals (a load takes 4 Pico cycles, a store 5) and its GPIO pull timings were measured on the chip too. The timer and GPIO interrupt delays were measured on the chip and modelled from those measurements. When the chip took a HardFault, picosim stops at the same place, with the same registers and flags. [code]python3 -m picosim.discover check[/code] writes the current counts to [code]hwfacts/report.md[/code].\n" +
 		_grid(["Campaign", "What it measures"], [
 			["[b]0[/b] Identity", "Which chip, boot ROM and debug parts this is."],
 			["[b]A[/b] Memory map", "Every region and peripheral: what each size of access does there, and how many cycles it takes."],
@@ -846,7 +846,7 @@ func _add_topics() -> void:
 		_sub("Two instructions at once") +
 		"On the multi-cycle datapath one instruction uses the whole CPU until it is finished. The M0+ splits the work into two stages that run at the same time:\n" +
 		"• [color=" + _c("stage_f") + "][b]FETCH[/b][/color] (left) — reads the next instruction from memory at the address in the PC.\n" +
-		"• [color=" + _c("stage_e") + "][b]DECODE + EXECUTE[/b][/color] (right) — decodes the instruction fetched in the previous cycle, reads its registers, uses the ALU or memory, and writes the result back.\n" +
+		"• [color=" + _c("stage_e_text") + "][b]DECODE + EXECUTE[/b][/color] (right) — decodes the instruction fetched in the previous cycle, reads its registers, uses the ALU or memory, and writes the result back.\n" +
 		"• [b]IF/EX[/b] — the pipeline register between them. It holds the fetched instruction until Execute is free.\n" +
 		"So while one instruction executes, the one after it is already being fetched. When nothing gets in the way, an instruction finishes every cycle.\n" +
 		_sub("Instruction tokens") +
@@ -879,7 +879,7 @@ func _add_topics() -> void:
 		"• Breakpoints stop the run when the instruction is in Fetch, just before it executes.\n" +
 		"The status bar shows the pipeline cycle and the instructions so far. The diagram's title also gives the CPI (cycles per instruction).\n" +
 		_sub("The instruction strip") +
-		"Under the stages are the last 8 cycles: one row per instruction, one column per cycle, with the current cycle highlighted. Blue cells are [color=" + _c("stage_f") + "]Fetch[/color] and green cells are [color=" + _c("stage_e") + "]Execute[/color]. An outlined cell means [i]waiting[/i] in IF/EX, or a branch [i]refilling[/i]. A ✕ cell is a flushed instruction. When nothing stalls, every row starts one column after the one above it. This is the staircase pattern of a pipeline: each instruction is one step behind the one before.\n" +
+		"Under the stages are the last 8 cycles: one row per instruction, one column per cycle, with the current cycle highlighted. Blue cells are [color=" + _c("stage_f") + "]Fetch[/color] and green cells are [color=" + _c("stage_e_text") + "]Execute[/color]. An outlined cell means [i]waiting[/i] in IF/EX, or a branch [i]refilling[/i]. A ✕ cell is a flushed instruction. When nothing stalls, every row starts one column after the one above it. This is the staircase pattern of a pipeline: each instruction is one step behind the one before.\n" +
 		_sub("The explanation panel") +
 		"In pipeline mode, the cycle inspector under the diagram is replaced by one line: the pipeline cycle and the instruction in Execute. " + _link("explain", "Explain this step") + " tells the cycle: what each stage holds, its Table 81 row and cycle count, and why it waits, refills or is flushed.\n" +
 		_sub("Where the pipeline loses cycles") +
@@ -1146,7 +1146,7 @@ func _summaries() -> Dictionary:
 	d["components"] = "Every block on the multi-cycle datapath diagram, in the order data usually flows, with what it does, how it works and when it is used. The same card opens when you click a block on the diagram."
 	d["pipeintro"] = "The real Pico's processor, the Cortex-M0+, overlaps instructions in a [b]2-stage pipeline[/b]: while one instruction is decoded and executed, the next one is already being fetched. When nothing gets in the way, an instruction finishes every clock cycle (CPI = 1), instead of every 5 to 7 cycles as on the multi-cycle datapath.\n\n" + \
 		"Two things cost extra cycles: instructions that need Execute for more than one cycle (loads, stores, PUSH, POP and BL), and taken branches, where the instruction fetched behind the branch is thrown away ([b]flushed[/b]). Pipelining changes only [i]when[/i] things happen, never the results."
-	d["pipeline"] = "Pick [b]2-stage pipeline[/b] in the machine menu to see the Pico's own processor. The left stage is [color=" + _c("stage_f") + "]Fetch[/color] and the right one [color=" + _c("stage_e") + "]Decode + Execute[/color], joined by the IF/EX pipeline register. Each instruction in flight is a colored token that moves across as you step, and FLUSH turns red when a taken branch throws away the wrong instruction. The registers show the state after the instruction in Execute has finished.\n\n" + \
+	d["pipeline"] = "Pick [b]2-stage pipeline[/b] in the machine menu to see the Pico's own processor. The left stage is [color=" + _c("stage_f") + "]Fetch[/color] and the right one [color=" + _c("stage_e_text") + "]Decode + Execute[/color], joined by the IF/EX pipeline register. Each instruction in flight is a colored token that moves across as you step, and FLUSH turns red when a taken branch throws away the wrong instruction. The registers show the state after the instruction in Execute has finished.\n\n" + \
 		"The [b]Walkthrough[/b] beside the diagram lists every instruction your program runs, with its pipeline cycles and ▶ on the one in Execute: click one to read why it takes the cycles it does, and " + _k("Go here") + " jumps the pipeline there."
 	d["pipecycles"] = _k("Step cycle") + " (" + _k("C") + " or " + _k("F11") + ") moves the pipeline one clock cycle; " + _k("Step instruction") + " (" + _k("S") + " or " + _k("F10") + ") jumps to the next instruction's first Execute cycle. Under the stages, the instruction strip shows the last 8 cycles as a staircase, and Explain this step says what each stage holds and why it waits, refills or is flushed.\n\n" + \
 		"A perfect 2-stage pipeline gets CPI = 1. Instructions that take several Execute cycles, and taken branches (1 extra cycle each on the M0+), are where cycles are lost. With only one Execute stage there are no data hazards."
@@ -1236,7 +1236,7 @@ func _tour() -> String:
 	rows.append([_k("Speed"), "How fast Run goes, in clock cycles per second ([code]cyc/s[/code]). An instruction takes several clock cycles (about 6 or 7 on average in the Level 1 examples), so the starting speed of 8 cyc/s runs about one instruction a second. [b]Max[/b] runs as fast as possible." + (" On the 2-stage pipeline it counts pipeline cycles instead." if Level.at_least(4) else "")])
 	if Level.at_least(2):
 		rows.append([_k("Simulator") + " menu", "Switch to [b]Pico (USB serial)[/b] to run on a real board: see " + _link("hardware", "Running on a real Pico") + "."])
-	rows.append(["Status text", "How many instructions have run" + (" and clock cycles" if Level.at_least(3) else "") + ", and why the program stopped: [b]program finished[/b], [b]program is waiting for input[/b] (type a key in the console) or [b]CPU fault — program stopped[/b] (read the console)."])
+	rows.append(["Status text", "How many instructions have run" + (" and clock cycles" if Level.at_least(3) else "") + ", and why the program stopped: [b]program finished[/b], [b]program is waiting for input[/b] (type a key in the console) or [b]CPU fault — program stopped[/b] (read the console)." + (" After " + _k("Step over") + ", [b]in the call, not back yet[/b] means the call is still running: it may be waiting for a button, or looping forever. " + _k("Pause") + " stops it." if Level.at_least(2) else "")])
 	rows.append([_k("−") + " " + _k("100%") + " " + _k("+"), "Zoom the whole window. Click the percentage to fit it to the window again."])
 	if Level.at_least(3):
 		rows.append([_k("Show CPU Diagram"), "Show the CPU diagram on the right. See " + _link("diagram", "Datapath diagram") + "."])
@@ -1717,7 +1717,8 @@ func _interrupts() -> String:
 	t += "TIMERAWL ([code]0x40054028[/code]) counts microseconds: one every 125 clock cycles of the 125 MHz Pico. Because picosim counts the Pico's own cycles, a delay that waits on the TIMER takes the same time in picosim and on the board. Reading TIMELR then TIMEHR gives all 64 bits safely.\n"
 	t += _sub("UART0")
 	t += "Set the baud rate (UARTIBRD = 67, UARTFBRD = 52 for 115200 baud), the format (UARTLCR_H = 0x70) and turn it on (UARTCR = 0x301); set GP0's function to 2 (UART). A byte written to UARTDR ([code]0x40034000[/code]) appears in the console. [b]On a real Pico this is pins GP0 and GP1, not the USB console[/b] that putchar uses: you need a USB-serial adapter on GP0 to see it. In picosim, keys typed in the console reach UART RX too.\n"
-	t += _note("Not simulated", "Unprivileged mode (CONTROL bit 0) is stored but not enforced, the MPU's protection is not simulated, and an interrupt waits for the end of an LDM, STM, PUSH or POP (the chip abandons and restarts them).")
+	t += "An interrupt that arrives part-way through an LDM, STM, PUSH, POP or BL stops that instruction, as on the Pico: the handler starts on time and the instruction runs again from the start after the return. Other instructions finish first.\n"
+	t += _note("Not simulated", "Unprivileged mode (CONTROL bit 0) is stored but not enforced, and the MPU's protection is not simulated. An LDM or STM on a peripheral address, and a POP that includes PC, always finish before an interrupt (not measured on the chip).")
 	return t
 
 
@@ -2366,7 +2367,7 @@ func _pipe_intro() -> String:
 	t += _sub("The Cortex-M0+'s two stages")
 	t += "The M0+ splits each instruction into two [b]stages[/b] that work at the same time, each on a different instruction:\n"
 	t += "• [color=%s][b]Fetch[/b][/color] reads the [i]next[/i] instruction from memory.\n" % _c("stage_f")
-	t += "• [color=%s][b]Decode + Execute[/b][/color] decodes and runs the [i]current[/i] one.\n" % _c("stage_e")
+	t += "• [color=%s][b]Decode + Execute[/b][/color] decodes and runs the [i]current[/i] one.\n" % _c("stage_e_text")
 	t += "Between them sits a [b]pipeline register[/b] (IF/EX) that hands the fetched instruction on. When nothing gets in the way, one instruction finishes every cycle: [b]CPI = 1[/b] (cycles per instruction).\n"
 	t += _sub("Latency and throughput")
 	t += "• [b]Latency[/b]: how long one instruction takes from start to finish. Pipelining does not shorten it.\n"
@@ -2374,8 +2375,8 @@ func _pipe_intro() -> String:
 	t += _sub("A real example")
 	t += "One pass round the loop of [b]Add up a list in memory[/b], as the Performance window lays it out on the RP2040 (F = fetch, W = fetched and waiting in IF/EX, E = execute, R = a taken branch refilling, ✕ = fetched but thrown away):\n"
 	var f := "[color=%s][b]F[/b][/color]" % _c("stage_f")
-	var e := "[color=%s][b]E[/b][/color]" % _c("stage_e")
-	var r := "[color=%s][b]R[/b][/color]" % _c("stage_e")
+	var e := "[color=%s][b]E[/b][/color]" % _c("stage_e_text")
+	var r := "[color=%s][b]R[/b][/color]" % _c("stage_e_text")
 	var x := "[color=%s][b]✕[/b][/color]" % _c("red")
 	var w := "[color=%s]W[/color]" % _c("stage_f")
 	t += _grid(["Instruction", "1", "2", "3", "4", "5", "6", "7"], [

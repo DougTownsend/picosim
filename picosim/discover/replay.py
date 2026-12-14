@@ -118,7 +118,10 @@ class _SVC(Exception):
 def run(case, lay, scratch_words, max_steps=None, code=None, lenient_bus=False):
     """Run a case (a load()ed case record with 'code_bytes') in picosim.
     Returns {'end': (kind, hw-equivalent address), 'regs': [16], 'flags':
-    nzcv, 'changed': [(offset, value)], 'error': text, 'profile': [...]}."""
+    nzcv, 'changed': [(offset, value)], 'error': text, 'bus': (hw address,
+    'fetch' or 'data') of an access outside picosim that stopped it, or None,
+    'thumb': False if it stopped where the Pico takes an INVSTATE HardFault
+    (a branch to an address with bit 0 clear), ...}."""
     code = case['code_bytes'] if code is None else code
     m = SimMap(lay, case['slot'])
     slot = m.to_sim(case['slot'])
@@ -145,9 +148,12 @@ def run(case, lay, scratch_words, max_steps=None, code=None, lenient_bus=False):
     core.rom_store_stop = False           # the chip's ROM ignores a store: compare the rest
     mem.load_into(core)
 
+    bus_hit = []                         # (address, 'fetch' or 'data') of the access that stopped it
+
     def bus(*a):
         if lenient_bus:                  # timing only: a peripheral reads as 0
             return 0
+        bus_hit.append((a[0], core.access))
         raise _Bus()
 
     def svc(num):
@@ -186,6 +192,7 @@ def run(case, lay, scratch_words, max_steps=None, code=None, lenient_bus=False):
             break
     else:
         end_sim = ('running', core.pc)
+    core.peripheral_read = core.peripheral_write = None   # bus() holds the core: break the cycle
     kind, pc = end_sim
     if kind == 'fault':
         if pc == slot + len(code) and _udf_at(core, pc):
@@ -202,7 +209,9 @@ def run(case, lay, scratch_words, max_steps=None, code=None, lenient_bus=False):
     return {'end': (kind, m.to_hw(pc)), 'regs': regs,
             'flags': (core.N << 3) | (core.Z << 2) | (core.C << 1) | core.V,
             'changed': changed, 'error': error, 'map': m, 'core': core,
-            'rom_stores': core.rom_stores_dropped}
+            'rom_stores': core.rom_stores_dropped,
+            'bus': (m.to_hw(bus_hit[-1][0]), bus_hit[-1][1]) if bus_hit else None,
+            'thumb': not core.invstate_pending}
 
 
 def _udf_at(core, pc):

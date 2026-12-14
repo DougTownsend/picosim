@@ -1,4 +1,5 @@
 extends CenterContainer
+const AppPaths := preload("res://scripts/app_paths.gd")
 ## Start page shown in place of the panels while no program is loaded: what
 ## picosim is, the bundled examples, "Open your own .s or .c file…" and a link to
 ## the guide.  main.gd shows it and wires the signals.
@@ -65,7 +66,7 @@ const TOPICS := {
 ## branches; Instructions" line (the titles of guide.gd pages, separated by
 ## ";"); [] when it has none.  A C example's header lines start "// @".
 static func examples() -> Array:
-	var dir := ProjectSettings.globalize_path("res://").path_join("../examples").simplify_path()
+	var dir := AppPaths.examples_dir()
 	var out := []
 	for sub in [["", ".s"], ["c", ".c"]]:
 		var d := dir.path_join(sub[0]) if sub[0] != "" else dir

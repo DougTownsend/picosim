@@ -37,6 +37,7 @@ var holder: Control
 var content: VBoxContainer
 var base_size := Vector2.ZERO    # content's minimum size at scale 1
 var ui_scale := 1.0
+var _measured_rows := ""        # which optional rows were shown when base_size was measured
 var _fonts: Array = []           # [control, theme item, base size]
 var _widths: Array = []          # [control, base minimum width]
 var _tip_keys := []              # per register: what its tooltip was last built from
@@ -203,6 +204,7 @@ func _measure() -> void:
 	info_label.custom_minimum_size.y = 20   # one line: the next FSM state
 	change_label.custom_minimum_size.y = 36
 	base_size = content.get_combined_minimum_size()
+	_measured_rows = _rows_shown()
 	info_label.text = old_info
 	holder.custom_minimum_size = base_size
 	ui_scale = -1.0   # make _fit apply the scale again
@@ -368,6 +370,17 @@ func update_state(st: Dictionary) -> void:
 			("Registers · after this cycle's clock edge" if mid else "Registers"))
 		title_label.tooltip_text = "These are the values after the clock edge that ended the last cycle.\nThe CPU diagram shows what each box held during that cycle, and old → new for what the edge loaded." if mid else ""
 	info_label.tooltip_text = "The FSM state the next clock cycle runs. Explain this step says how far through the instruction the CPU is."
+	# The exceptions line, the MAR/MDR/IR row and the next-state line come and
+	# go with the state (a program starts using exceptions, the pipeline comes
+	# on); measure again so the panel's height includes them and the last line
+	# is not cut off at the bottom.
+	if _rows_shown() != _measured_rows:
+		_measure()
+		_fit()
+
+
+func _rows_shown() -> String:
+	return "%s%s%s" % [exc_label.visible, dp_row.visible, info_label.visible]
 
 
 ## One line on exceptions once a program uses them (or from level 3):

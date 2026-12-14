@@ -252,7 +252,7 @@ func check_walk(h, main, s: Dictionary) -> void:
 		var pv = s.get("pipe")
 		var e = pv.get("E") if pv is Dictionary else null
 		if e is Dictionary:
-			n -= 1
+			n = int(e["seq"]) - 1 if e.get("seq") != null else n - 1
 			addr = int(e.get("addr", -1))
 	var row := n
 	if steps.size() > 0 and steps[0] is Dictionary and steps[0].has("at"):
