@@ -2,7 +2,7 @@
 
 Evidence: recorded RP2040 captures (hwfacts/replay: measured on the chip, replayed with no board).
 
-Checked with picosim commit: 471578c71c (uncommitted changes, diff 32ae361e9507). Each dataset's row gives the picosim that recorded it on the chip.
+Checked with picosim commit: 6cf3e70cad. Each dataset's row gives the picosim that recorded it on the chip.
 
 Verdict: **PASS**: no new differences.
 
