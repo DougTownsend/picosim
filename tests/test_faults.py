@@ -198,6 +198,28 @@ class FaultTest(unittest.TestCase):
                     cpu.step()
                 self.assertEqual(cm.exception.reason, MODEL_LIMIT)
 
+    def test_running_code_in_execute_never_regions(self):
+        """Jumping into the peripheral, device or system region is a HardFault
+        on the chip (execute-never), even where a load works: recorded in the
+        B1 fault cases at 0x40054F04, 0x40028008, 0xE0100000, 0xE55CE576."""
+        for target in (0x40054F04, 0x40028008, 0xD0000060, 0xE000E010, 0xE0100000, 0xE55CE576):
+            body = f"ldr r0, ={target | 1:#x}\nbx r0"
+            with self.subTest(target=hex(target)), ProgramFile(body) as path:
+                cpu = load_program(path).cpu
+                with self.assertRaises(SimulatorError) as cm:
+                    cpu._core.run(1000)
+                msg = str(cm.exception)
+                self.assertIn(f"jumped to 0x{target:08X}", msg)
+                self.assertIn("HardFault too", msg)
+                self.assertIn("execute-never", msg)
+                self.assertNotIn("picosim has nothing", msg)   # the TIMER and SIO are simulated
+                self.assertNotIn("Not simulated", msg)
+                self.assertEqual(stop_reason(cm.exception), HARDWARE_FAULT)
+            self.assertEqual(unmapped_reason(target, 'fetch')[0], HARDWARE_FAULT)
+        # a load from the same places is still picosim's limit, not a fault
+        self.assertEqual(unmapped_reason(0x40054F04)[0], MODEL_LIMIT)
+        self.assertEqual(unmapped_reason(0xD0000060)[0], MODEL_LIMIT)
+
     def test_unmapped_reasons_follow_the_chip(self):
         """Every address the chip was probed at (hwfacts/memory_map.json): a
         fault on the chip is HARDWARE_FAULT here; an access that worked on the

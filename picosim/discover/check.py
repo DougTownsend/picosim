@@ -8,7 +8,12 @@ Check picosim against recorded hardware facts, with no board.
 Every recorded case is replayed in picosim (replay.py) and compared:
 
     how it ended    a fault at the instruction, falling through, a branch
-                    into the sled (where), SVC, an endless loop
+                    into the sled (where), SVC, an endless loop, or a
+                    HardFault where a branch went (outside the slot and
+                    sled): picosim must stop at that address too, where it
+                    says the Pico takes a HardFault (INVSTATE, or running
+                    code where the Pico has nothing), with the same Thumb
+                    bit as the chip's stacked xPSR
     registers       R0-R12, SP, LR and the next PC (when both ended alike)
     flags           N Z C V
     memory          the scratch window's changed words
@@ -17,9 +22,16 @@ Every recorded case is replayed in picosim (replay.py) and compared:
 
 Differences are grouped by class (faults, decoder, flags, memory, timing)
 and by encoding, each with its first example, in report.md.  Things picosim
-cannot model yet are 'pending', never failures: exception details (stacked
-xPSR, EXC_RETURN, lockups, interrupts) until it has an exception model, and
-addresses outside its memory map (ROM, flash, SRAM and the I/O it simulates).
+cannot model yet are 'pending', never failures: 'exception model' for a
+lockup (the chip records no state and picosim does not model lockup), a
+hang, another exception taken (interrupts) and an encoding picosim gives no
+time; 'Stage 2' for addresses outside its memory map (ROM, flash, SRAM and
+the I/O it simulates).  Running code in the peripheral, device or system
+region is a HardFault on the chip (execute-never), and picosim says so
+(cpu.XN_REGIONS); if it ever does not, that is a difference.  A
+HardFault is compared by the state it stacked (R0-R12, SP, LR, PC, flags,
+Thumb bit) against picosim's state where it stops; the agent's handler, not the case, does the rest
+(EXC_RETURN), so that is not part of a case.
 
 Two things are compared only in part, and counted as notes in report.md:
 a register that loaded memory the agent never set (the chip's value is
@@ -57,6 +69,7 @@ from . import formats as F
 from . import replay, v6m
 from .runner import ending, MARK_NAMES
 from .replay import HWFACTS
+from ..cpu import unmapped_reason, HARDWARE_FAULT
 
 CLASSES = ('faults', 'decoder', 'flags', 'memory', 'timing')
 PENDING = ('pending: exception model', 'pending: Stage 2')
@@ -89,12 +102,14 @@ def compare(c, r, lay, scratch_words, overhead=None, notes=None):
     hw_end = ending(c, r, lay)
     kind = hw_end[0]
     if kind in MARK_NAMES.values():
-        if kind in ('lockup', 'hang'):
-            return PENDING[0], 'faults', f"the chip: {kind}"
+        if kind == 'lockup':
+            return PENDING[0], 'faults', ("the chip locked up (a fault it could not take, so no state was "
+                                          "recorded); picosim does not model lockup")
+        if kind == 'hang':
+            return PENDING[0], 'faults', "the chip: hang"
         return 'skipped', None, kind
-    if kind in ('exception', 'elsewhere'):
-        return PENDING[0], 'faults', f"the chip took exception {hw_end[1]}" if kind == 'exception' else \
-            f"a HardFault at 0x{hw_end[1]:08X}"
+    if kind == 'exception':
+        return PENDING[0], 'faults', f"the chip took exception {hw_end[1]}"
     if c['kind'] == F.KINDS['timing']:
         return _compare_timing(c, r, lay, overhead, scratch_words)
     sim = replay.run(c, lay, scratch_words, max_steps=64 if kind == 'watchdog' else None)
@@ -108,9 +123,21 @@ def compare(c, r, lay, scratch_words, overhead=None, notes=None):
         if sim['end'][0] == 'running':
             return 'match', None, ''
         return 'differs', 'faults', f"the chip loops forever; picosim: {_end_text(sim)}"
+    hw_pc, sim_pc = hw_end[1], sim['end'][1]
+    if kind == 'elsewhere' and sim['end'][0] == 'fault' and sim_pc == hw_pc and sim_pc != c['slot']:
+        # the chip took a HardFault at an address the case branched to; picosim stopped there too
+        fetch = sim['bus'] is not None and sim['bus'] == (hw_pc, 'fetch')
+        if fetch and unmapped_reason(hw_pc, 'fetch')[0] != HARDWARE_FAULT:
+            return 'differs', 'faults', (f"the chip faults running code at 0x{hw_pc:08X}; picosim stops "
+                                         "there but does not say the Pico takes a HardFault")
+        if sim['bus'] is None or fetch:
+            hw_t = bool(r['f_xpsr'] & (1 << 24))
+            if hw_t != sim['thumb']:
+                return 'differs', 'faults', (f"HardFault at 0x{hw_pc:08X}: Thumb bit chip {int(hw_t)}, "
+                                             f"picosim {int(sim['thumb'])} ({sim['error']})")
+            sim['end'] = ('elsewhere', sim_pc)
     if sim['end'][0] == 'fault' and sim['error'] and sim['error'].startswith('bus fault') and kind != 'fault':
         return PENDING[1], 'faults', "picosim has nothing at an address the case used"
-    hw_pc, sim_pc = hw_end[1], sim['end'][1]
     if kind == 'sled' and not r['f_xpsr'] & (1 << 24):
         hw_text = f"branches to 0x{hw_pc:08X} with the Thumb bit clear, then faults there (INVSTATE)"
     else:
@@ -186,7 +213,8 @@ def _ch(ch, more):
 def _hw_end_text(e):
     k, pc = e
     return {'fault': f"faults at the instruction (0x{pc:08X})", 'fell-through': "runs it and falls through",
-            'sled': f"branches to 0x{pc:08X}", 'svc': "takes SVCall"}.get(k, k)
+            'sled': f"branches to 0x{pc:08X}", 'svc': "takes SVCall",
+            'elsewhere': f"takes a HardFault at 0x{pc:08X}"}.get(k, k)
 
 
 def _end_text(sim):
@@ -194,7 +222,8 @@ def _end_text(sim):
     if k == 'fault':
         return f"stops with an error at 0x{pc:08X}: {sim['error']}"
     return {'fell-through': "runs it and falls through", 'sled': f"branches to 0x{pc:08X}",
-            'svc': "takes SVCall", 'running': "loops forever", 'halted': "halts"}.get(k, k)
+            'svc': "takes SVCall", 'running': "loops forever", 'halted': "halts",
+            'elsewhere': f"stops at 0x{pc:08X}, where the Pico takes a HardFault: {sim['error']}"}.get(k, k)
 
 
 def _compare_timing(c, r, lay, overhead, scratch_words=0):

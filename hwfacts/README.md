@@ -59,8 +59,9 @@ for a clean commit and the board.
   commit before it is cited. `check` records the commit from now on.
 - **Calibration cases.** The 90 timing calibration cases (an empty body that
   sets each batch's baseline) used to be counted inside "match". The report
-  now counts them separately: 97,238 cases match and 97,239 were compared
-  (the one known difference is the 97,239th).
+  now counts them separately: 97,274 cases match and 97,274 were compared
+  (at the time 97,238 matched and one known difference, since fixed, was the
+  97,239th; the 35 HardFault cases have been compared since 2026-12-13).
 - **Differences from what.** A `*.differences` fact counts disagreements
   with whatever that campaign compared against, which is not always
   picosim. Each such fact now has `compared_with`. The 19 in

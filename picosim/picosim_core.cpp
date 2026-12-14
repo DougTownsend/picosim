@@ -619,7 +619,9 @@ public:
     // The peripherals, through the bus's callbacks (0 / dropped with none).
     // The System Control Space (SysTick, NVIC, SCB) is this core's own, in C++.
     uint32_t periph_read(uint32_t addr, int n) {
-        if (is_scs(addr)) {
+        // An instruction fetch goes to the callback, which stops it: the
+        // peripheral, device and system regions are execute-never on the chip.
+        if (is_scs(addr) && !fetching) {
             uint32_t v;
             if (scs_read(addr & ~3u, v)) return (v >> (8 * (addr & 3))) & (n == 4 ? 0xFFFFFFFFu : (1u << (8 * n)) - 1);
         }

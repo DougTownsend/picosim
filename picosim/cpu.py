@@ -153,10 +153,24 @@ def _pico_has(addr):
     return None
 
 
-def unmapped_reason(addr):
+# Execute-never regions of the ARMv6-M default memory map (ARMv6-M ARM B3.1):
+# Peripheral, Device and System.  Running code there is a HardFault on the
+# chip, whatever a load does there.  Recorded on a Pico: the B1 fault cases
+# that branched to 0x40054F04, 0x40028008, 0xE0100000 and 0xE55CE576
+# (hwfacts/report.md).
+XN_REGIONS = ((0x40000000, 0x60000000), (0xA0000000, 0x100000000))
+
+
+def unmapped_reason(addr, access='data'):
     """(reason, what the Pico does there) for an address picosim has nothing
     at: MODEL_LIMIT and what the Pico has there, or HARDWARE_FAULT and a
-    sentence on the Pico's HardFault."""
+    sentence on the Pico's HardFault.  access 'fetch': running code there."""
+    if access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+        measured = 0x40000000 <= addr < 0x60000000 or addr >= 0xE0000000
+        return HARDWARE_FAULT, ("On the Pico this is a HardFault too: code cannot run at this address, "
+                                "because the Cortex-M0+ never fetches instructions from the peripheral, "
+                                "device or system regions (execute-never" +
+                                ("; recorded on a Pico)." if measured else ")."))
     m = _measured(addr)
     if m is not None:
         lo, hi, r32 = m
@@ -200,7 +214,7 @@ def unmapped_message(addr, write, insn_addr, access='data'):
     """Why an access to `addr` failed, in words a student can act on, and
     whether the Pico would fail there too (unmapped_reason()).
     access: 'fetch' (running code there), 'data' (a load or store) or 'debug'."""
-    reason, what = unmapped_reason(addr)
+    reason, what = unmapped_reason(addr, access)
     if access not in ('fetch', 'data'):
         pico = (f" On the Pico this address is {what}; picosim does not simulate it."
                 if reason == MODEL_LIMIT else "")
@@ -236,6 +250,8 @@ def unmapped_message(addr, write, insn_addr, access='data'):
     else:
         hint = (" Memory is ROM at 0x00000000, flash at 0x10000000 and SRAM at 0x20000000; "
                 "is the address in the register what you meant?")
+    if access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+        return f"Bus fault: {where}, where no code can run. {what}"
     return f"Bus fault: {where}, where picosim has nothing.{hint} {what}"
 
 
@@ -435,10 +451,14 @@ class CPU:
         if block is None:
             c = self.cores[self.bus.active_core]
             raise SimulatorError(unmapped_message(addr, write, c.insn_addr, c.access),
-                                 reason=unmapped_reason(addr)[0])
+                                 reason=unmapped_reason(addr, c.access)[0])
         return block
 
     def _periph_read(self, addr, nbytes):
+        c = self.cores[self.bus.active_core]
+        if c.access == 'fetch' and any(lo <= addr < hi for lo, hi in XN_REGIONS):
+            # running code in an I/O block: a HardFault on the chip (execute-never)
+            raise SimulatorError(unmapped_message(addr, False, c.insn_addr, 'fetch'), reason=HARDWARE_FAULT)
         b = self._block(addr, False)
         try:
             if nbytes == 4: v = b.read32(addr)
